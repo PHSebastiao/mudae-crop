@@ -2591,7 +2591,9 @@ button {
 
 /* One ring for the whole Palette: it slides to the selected swatch instead of
    each swatch drawing its own outline. The ring is the selection, so a swatch
-   does not also grow — it only lifts under the pointer before you pick it. */
+   does not also grow — it only lifts under the pointer before you pick it.
+   On select the swatch shrinks inside the ring and a check pops in, so the
+   choice never relies on the ring colour alone. */
 .palette-ring {
   position: absolute;
   top: 0;
@@ -2605,8 +2607,8 @@ button {
   pointer-events: none;
   opacity: 0;
   transition:
-    transform 280ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 140ms ease;
+    transform 200ms cubic-bezier(0.2, 0.4, 0.2, 1),
+    opacity 120ms ease;
 }
 
 .palette-ring[data-visible='true'] {
@@ -2617,17 +2619,19 @@ button {
   width: 26px;
   height: 26px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: linear-gradient(135deg, #e8607a, #8e2740);
   cursor: pointer;
   transition:
-    transform 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    box-shadow 200ms ease;
+    transform 160ms cubic-bezier(0.2, 0.4, 0.2, 1),
+    box-shadow 160ms ease;
 }
 
 .palette-swatch:hover:not(:disabled):not(.selected) {
-  transform: translateY(-1px) scale(1.06);
+  transform: scale(1.1);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
 }
 
@@ -2641,15 +2645,34 @@ button {
 }
 
 /* The ring already frames the selection, and clicking a picked swatch changes
-   nothing, so the pointer stops advertising it. */
+   nothing, so the pointer stops advertising it. The swatch shrinks to leave
+   room for the check without changing the measured hit box. */
 .palette-swatch.selected {
+  transform: scale(0.75);
   cursor: default;
+}
+
+.palette-check {
+  opacity: 0;
+  transform: scale(0.4);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.palette-swatch.selected .palette-check {
+  opacity: 1;
+  transform: scale(1);
+  transition-delay: 50ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .palette-ring,
-  .palette-swatch {
+  .palette-swatch,
+  .palette-check {
     transition-duration: 0ms;
+    transition-delay: 0ms;
   }
 }
 
