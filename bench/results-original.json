@@ -1,0 +1,576 @@
+{
+  "machine": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 5 9600X 6-Core Processor             ",
+    "logicalCpus": 12,
+    "totalMemBytes": 33410097152,
+    "node": "v26.7.0"
+  },
+  "startedAt": "2026-12-23T20:16:38.463Z",
+  "corpus": [
+    {
+      "name": "png-9x14-portrait-450x700.png",
+      "bytes": 148470,
+      "sha256": "103fae23a6dbca0877a1601fff746c43afb46904394f6380510bc3bfcd8de89e",
+      "kind": "png",
+      "width": 450,
+      "height": 700,
+      "transparent": false
+    },
+    {
+      "name": "png-14x9-landscape-700x450.png",
+      "bytes": 129248,
+      "sha256": "0f236467e3033d3c2f5b1e308fdb5a95c85a7beb7369b4227125f6afc3c07545",
+      "kind": "png",
+      "width": 700,
+      "height": 450,
+      "transparent": false
+    },
+    {
+      "name": "png-4x5-portrait-800x1000.png",
+      "bytes": 265526,
+      "sha256": "e0c6457ef2af883879b230c5b8de040a75ff97c0fdd86c18ea1bfcd00e3b1835",
+      "kind": "png",
+      "width": 800,
+      "height": 1000,
+      "transparent": false
+    },
+    {
+      "name": "png-3x4-portrait-900x1200.png",
+      "bytes": 314865,
+      "sha256": "972c083ab0d8f4a677859044f0cb9ace99cde756ac898a4ce4774462f417c3dd",
+      "kind": "png",
+      "width": 900,
+      "height": 1200,
+      "transparent": false
+    },
+    {
+      "name": "png-2x3-portrait-1000x1500.png",
+      "bytes": 372019,
+      "sha256": "8ac36cc25158adac18091f969d1fefb353380c2fe3b2ce14bfdeabb02f89a688",
+      "kind": "png",
+      "width": 1000,
+      "height": 1500,
+      "transparent": false
+    },
+    {
+      "name": "png-1x1-square-800x800.png",
+      "bytes": 234299,
+      "sha256": "f4db24a2ddebd14603e707fb375ddb325f2dbdff45b11289f462977b4d15f6b9",
+      "kind": "png",
+      "width": 800,
+      "height": 800,
+      "transparent": false
+    },
+    {
+      "name": "png-16x9-landscape-1920x1080.png",
+      "bytes": 401026,
+      "sha256": "ee2bf4904e8084e45da3dc4e9fac2de598a014d49a66fb38ce9ba7be948f2dd1",
+      "kind": "png",
+      "width": 1920,
+      "height": 1080,
+      "transparent": false
+    },
+    {
+      "name": "png-21x9-wide-1680x720.png",
+      "bytes": 304010,
+      "sha256": "7c45a9ed5abf3c2488e8802c8d3ca9474ed09bc64ddfe6ea4ced5089adb71bce",
+      "kind": "png",
+      "width": 1680,
+      "height": 720,
+      "transparent": false
+    },
+    {
+      "name": "png-alpha-square-512x512.png",
+      "bytes": 98668,
+      "sha256": "46468448e097f102291fadfec99f619d282fc74ecdc5616d9e9f160659de7db5",
+      "kind": "png",
+      "width": 512,
+      "height": 512,
+      "transparent": true
+    },
+    {
+      "name": "jpeg-12mp-4000x3000.jpg",
+      "bytes": 1692495,
+      "sha256": "7a0dd7b3f2f4fa7b6f294f757a5f615f6325a63105277588a1c48456b1707679",
+      "kind": "jpeg",
+      "width": 4000,
+      "height": 3000,
+      "quality": 85
+    },
+    {
+      "name": "gif-card-450x700-150f.gif",
+      "bytes": 6388160,
+      "sha256": "027fb8d7e23fd39fbf79ce65ebeeaaf121de9155daf1a5313e103d9220f8a54c",
+      "kind": "gif",
+      "width": 450,
+      "height": 700,
+      "frames": 150,
+      "delayMs": 40,
+      "loopCount": 0
+    },
+    {
+      "name": "video-450x700-30fps-2s.mp4",
+      "bytes": 177470,
+      "sha256": "56a1b0436a71e4edd6a9f4fb19db9d97793a694bc81ff2bbb980df1162fbcdb0",
+      "kind": "video",
+      "width": 450,
+      "height": 700,
+      "frames": 60,
+      "fps": 30
+    }
+  ],
+  "decode": {
+    "stills": [
+      {
+        "name": "png-9x14-portrait-450x700.png",
+        "kind": "png",
+        "width": 450,
+        "height": 700,
+        "bytes": 148470,
+        "decode": {
+          "medianMs": 2.138,
+          "minMs": 1.972,
+          "maxMs": 2.512,
+          "meanMs": 2.179,
+          "samplesMs": [2.139, 2.134, 1.972, 2.512, 2.138]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 2.249,
+          "minMs": 2.215,
+          "maxMs": 2.34,
+          "meanMs": 2.268,
+          "samplesMs": [2.215, 2.249, 2.34]
+        }
+      },
+      {
+        "name": "png-14x9-landscape-700x450.png",
+        "kind": "png",
+        "width": 700,
+        "height": 450,
+        "bytes": 129248,
+        "decode": {
+          "medianMs": 2.163,
+          "minMs": 2.119,
+          "maxMs": 2.249,
+          "meanMs": 2.175,
+          "samplesMs": [2.163, 2.249, 2.16, 2.119, 2.184]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 2.338,
+          "minMs": 2.309,
+          "maxMs": 2.418,
+          "meanMs": 2.355,
+          "samplesMs": [2.338, 2.309, 2.418]
+        }
+      },
+      {
+        "name": "png-4x5-portrait-800x1000.png",
+        "kind": "png",
+        "width": 800,
+        "height": 1000,
+        "bytes": 265526,
+        "decode": {
+          "medianMs": 4.436,
+          "minMs": 4.37,
+          "maxMs": 4.702,
+          "meanMs": 4.479,
+          "samplesMs": [4.436, 4.37, 4.495, 4.392, 4.702]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 4.74,
+          "minMs": 4.713,
+          "maxMs": 4.782,
+          "meanMs": 4.745,
+          "samplesMs": [4.782, 4.74, 4.713]
+        }
+      },
+      {
+        "name": "png-3x4-portrait-900x1200.png",
+        "kind": "png",
+        "width": 900,
+        "height": 1200,
+        "bytes": 314865,
+        "decode": {
+          "medianMs": 5.707,
+          "minMs": 5.616,
+          "maxMs": 6.464,
+          "meanMs": 5.838,
+          "samplesMs": [6.464, 5.686, 5.716, 5.707, 5.616]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 6.123,
+          "minMs": 6.102,
+          "maxMs": 6.327,
+          "meanMs": 6.184,
+          "samplesMs": [6.102, 6.123, 6.327]
+        }
+      },
+      {
+        "name": "png-2x3-portrait-1000x1500.png",
+        "kind": "png",
+        "width": 1000,
+        "height": 1500,
+        "bytes": 372019,
+        "decode": {
+          "medianMs": 6.772,
+          "minMs": 6.695,
+          "maxMs": 7.159,
+          "meanMs": 6.886,
+          "samplesMs": [6.772, 6.743, 6.695, 7.063, 7.159]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 6.983,
+          "minMs": 6.95,
+          "maxMs": 7.013,
+          "meanMs": 6.982,
+          "samplesMs": [6.983, 6.95, 7.013]
+        }
+      },
+      {
+        "name": "png-1x1-square-800x800.png",
+        "kind": "png",
+        "width": 800,
+        "height": 800,
+        "bytes": 234299,
+        "decode": {
+          "medianMs": 4.311,
+          "minMs": 4.275,
+          "maxMs": 4.396,
+          "meanMs": 4.328,
+          "samplesMs": [4.396, 4.357, 4.311, 4.275, 4.301]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 5.052,
+          "minMs": 4.622,
+          "maxMs": 6.302,
+          "meanMs": 5.325,
+          "samplesMs": [5.052, 6.302, 4.622]
+        }
+      },
+      {
+        "name": "png-16x9-landscape-1920x1080.png",
+        "kind": "png",
+        "width": 1920,
+        "height": 1080,
+        "bytes": 401026,
+        "decode": {
+          "medianMs": 11.028,
+          "minMs": 10.905,
+          "maxMs": 11.409,
+          "meanMs": 11.097,
+          "samplesMs": [11.124, 11.017, 10.905, 11.409, 11.028]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 11.293,
+          "minMs": 11.139,
+          "maxMs": 11.497,
+          "meanMs": 11.31,
+          "samplesMs": [11.497, 11.293, 11.139]
+        }
+      },
+      {
+        "name": "png-21x9-wide-1680x720.png",
+        "kind": "png",
+        "width": 1680,
+        "height": 720,
+        "bytes": 304010,
+        "decode": {
+          "medianMs": 6.412,
+          "minMs": 6.353,
+          "maxMs": 7.04,
+          "meanMs": 6.546,
+          "samplesMs": [6.353, 6.394, 6.412, 6.53, 7.04]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 6.644,
+          "minMs": 6.593,
+          "maxMs": 6.836,
+          "meanMs": 6.691,
+          "samplesMs": [6.644, 6.593, 6.836]
+        }
+      },
+      {
+        "name": "png-alpha-square-512x512.png",
+        "kind": "png",
+        "width": 512,
+        "height": 512,
+        "bytes": 98668,
+        "decode": {
+          "medianMs": 1.037,
+          "minMs": 0.944,
+          "maxMs": 2.762,
+          "meanMs": 1.358,
+          "samplesMs": [1.085, 2.762, 1.037, 0.963, 0.944]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 1.114,
+          "minMs": 1.045,
+          "maxMs": 1.201,
+          "meanMs": 1.12,
+          "samplesMs": [1.114, 1.045, 1.201]
+        }
+      },
+      {
+        "name": "jpeg-12mp-4000x3000.jpg",
+        "kind": "jpeg",
+        "width": 4000,
+        "height": 3000,
+        "bytes": 1692495,
+        "decode": {
+          "medianMs": 54.193,
+          "minMs": 51.585,
+          "maxMs": 55.21,
+          "meanMs": 53.594,
+          "samplesMs": [54.193, 54.262, 51.585, 52.721, 55.21]
+        },
+        "importWithNodeCanvas": {
+          "medianMs": 52.358,
+          "minMs": 52.35,
+          "maxMs": 57.722,
+          "meanMs": 54.143,
+          "samplesMs": [52.358, 52.35, 57.722]
+        }
+      }
+    ],
+    "gif": {
+      "name": "gif-card-450x700-150f.gif",
+      "width": 450,
+      "height": 700,
+      "frames": 150,
+      "decodeGif": {
+        "medianMs": 596.705,
+        "minMs": 588.409,
+        "maxMs": 611.19,
+        "meanMs": 598.768,
+        "samplesMs": [611.19, 588.409, 596.705]
+      },
+      "rawFrameBytes": 189000000,
+      "rawFrameMiB": 180.24,
+      "rawFrameMiB200": 240.33,
+      "memoryBeforeGif": {
+        "rssMiB": 716.51,
+        "heapUsedMiB": 20.11,
+        "arrayBuffersMiB": 374.3
+      },
+      "memoryAfterGif": {
+        "rssMiB": 1085.79,
+        "heapUsedMiB": 20,
+        "arrayBuffersMiB": 372.46
+      }
+    }
+  },
+  "render": {
+    "cardPng450x700": {
+      "medianMs": 2.493,
+      "minMs": 2.085,
+      "maxMs": 3.708,
+      "meanMs": 2.501,
+      "samplesMs": [
+        2.805, 2.257, 2.327, 2.215, 2.129, 2.181, 2.663, 2.289, 2.822, 2.464, 2.118, 2.088, 2.139,
+        2.728, 2.305, 2.157, 2.278, 2.204, 2.136, 2.318, 2.776, 2.751, 2.868, 2.631, 2.944, 3.021,
+        2.886, 3.708, 2.399, 2.351, 2.129, 2.475, 2.547, 2.085, 2.159, 2.135, 2.211, 2.178, 2.157,
+        2.584, 2.749, 2.671, 2.658, 2.738, 2.709, 2.18, 2.346, 2.511, 2.147, 2.112, 2.723, 2.848,
+        2.784, 2.784, 2.725, 2.657, 2.803, 2.805, 2.79, 2.706
+      ]
+    },
+    "jpeg12mp450x700": {
+      "medianMs": 3.734,
+      "minMs": 2.929,
+      "maxMs": 5.66,
+      "meanMs": 3.707,
+      "samplesMs": [
+        3.328, 3.819, 3.828, 3.787, 3.655, 3.816, 4.197, 3.998, 3.953, 3.775, 5.66, 4.093, 4.101,
+        3.967, 3.893, 4.261, 3.855, 4.034, 3.418, 3.389, 4.113, 3.992, 4.018, 4.314, 4.054, 3.752,
+        3.627, 3.524, 3.751, 3.297, 3.046, 3.207, 3.207, 3.752, 3.668, 3.458, 3.884, 3.546, 4.054,
+        3.968, 3.818, 3.565, 3.342, 3.538, 3.479, 3.669, 3.254, 3.215, 3.101, 3.058, 3.97, 3.721,
+        3.683, 3.553, 3.566, 3.583, 3.746, 3.252, 2.929, 3.349
+      ]
+    },
+    "jpeg12mpHalfMp": {
+      "medianMs": 4.582,
+      "minMs": 4.07,
+      "maxMs": 6.444,
+      "meanMs": 4.773,
+      "samplesMs": [
+        4.493, 4.232, 4.15, 4.262, 4.232, 4.126, 4.139, 4.57, 4.151, 4.07, 4.21, 4.477, 5.237,
+        5.327, 5.382, 5.347, 5.219, 4.559, 4.446, 4.509, 4.7, 4.497, 4.526, 4.545, 4.569, 4.684,
+        6.444, 5.356, 5.053, 5.21, 5.488, 5.375, 5.533, 5.257, 5.283, 5.177, 5.171, 5.278, 5.208,
+        5.153, 5.088, 5.27, 5.152, 5.124, 5.111, 5.032, 4.347, 4.706, 4.317, 4.233, 4.272, 4.463,
+        4.606, 4.155, 4.483, 4.575, 4.472, 4.149, 4.576, 4.589
+      ]
+    }
+  },
+  "pngExport": {
+    "cardPng": {
+      "medianMs": 35.217,
+      "minMs": 30.716,
+      "maxMs": 55.086,
+      "meanMs": 37.997,
+      "samplesMs": [
+        31.383, 55.086, 40.397, 36.074, 49.304, 48.414, 35.683, 34.752, 30.894, 32.268, 30.716,
+        30.999
+      ],
+      "bytes": 142291,
+      "width": 450,
+      "height": 700
+    },
+    "jpeg12mp": {
+      "medianMs": 44.723,
+      "minMs": 41.783,
+      "maxMs": 50.662,
+      "meanMs": 45.308,
+      "samplesMs": [
+        46.273, 42.227, 44.181, 41.783, 42.068, 43.181, 45.264, 50.662, 50.334, 46.52, 48.484,
+        42.716
+      ],
+      "bytes": 350302,
+      "width": 450,
+      "height": 700
+    }
+  },
+  "gifExport": {
+    "corpusBytes": 6388160,
+    "sourceFrames": 150,
+    "mainThread150": {
+      "ms": 4893.872,
+      "bytes": 5227465,
+      "framesWritten": 150
+    },
+    "mainThread100": {
+      "ms": 3167.053,
+      "bytes": 3497409,
+      "framesWritten": 100
+    },
+    "poolSize": 4,
+    "workerWarmupMs": 135.85,
+    "workerPool150": {
+      "ms": 1658.606,
+      "bytes": 5227465,
+      "sameBytesAsMainThread": true
+    },
+    "workerPool100": {
+      "ms": 1059.913,
+      "bytes": 3497409,
+      "sameBytesAsMainThread": true
+    },
+    "processRssBeforeGifExport": {
+      "rssMiB": 942.43,
+      "heapUsedMiB": 20.67,
+      "arrayBuffersMiB": 376.49
+    },
+    "processRssAfterGifExport": {
+      "rssMiB": 1595.25,
+      "heapUsedMiB": 21.23,
+      "arrayBuffersMiB": 570.43
+    }
+  },
+  "memory": {
+    "processSession": {
+      "initial": {
+        "rssMiB": 159.12,
+        "heapUsedMiB": 41.48,
+        "arrayBuffersMiB": 1.83
+      },
+      "afterGifDecode": {
+        "rssMiB": 1085.79,
+        "heapUsedMiB": 20,
+        "arrayBuffersMiB": 372.46
+      },
+      "afterGifExport": {
+        "rssMiB": 1595.25,
+        "heapUsedMiB": 21.23,
+        "arrayBuffersMiB": 570.43
+      }
+    },
+    "cleanGifProbe": {
+      "name": "gif-card-450x700-150f.gif",
+      "gcAvailable": true,
+      "baseline": {
+        "rssMiB": 160.6,
+        "heapUsedMiB": 20.47,
+        "arrayBuffersMiB": 12.63
+      },
+      "afterDecode": {
+        "rssMiB": 381.28,
+        "heapUsedMiB": 51.48,
+        "arrayBuffersMiB": 189.55
+      },
+      "afterDecodeDrop": {
+        "rssMiB": 379.45,
+        "heapUsedMiB": 18.61,
+        "arrayBuffersMiB": 187.14
+      },
+      "afterCanvases": {
+        "rssMiB": 568.63,
+        "heapUsedMiB": 18.38,
+        "arrayBuffersMiB": 6.47
+      },
+      "decodeRssDeltaMiB": 220.68,
+      "decodeHeapDeltaMiB": 31.01,
+      "framesRssDeltaMiB": 408.03,
+      "rawFrameBytes": 189000000,
+      "rawFrameMiB": 180.24,
+      "frames": 150,
+      "compositeMs": 722.27
+    }
+  },
+  "pendingManual": [
+    {
+      "measure": "Abrir até o primeiro quadro (Windows)",
+      "target": "200 ms",
+      "status": "pendente, manual",
+      "how": "marcação no início e no primeiro present com a janela Tauri 0.4.1 aberta"
+    },
+    {
+      "measure": "Memória com prancheta vazia",
+      "target": "80 MB",
+      "status": "pendente, manual",
+      "how": "contador do sistema com a janela aberta (WebView2)"
+    },
+    {
+      "measure": "Memória com 20 blocos e um GIF de 200 quadros",
+      "target": "600 MB",
+      "status": "pendente, manual",
+      "how": "contador do sistema com 20 blocos carregados; a memória só dos quadros RGBA do corpus é relatada abaixo"
+    },
+    {
+      "measure": "CPU parado, sem reprodução",
+      "target": "0 quadros desenhados",
+      "status": "pendente, manual",
+      "how": "contador do pkg/ui"
+    },
+    {
+      "measure": "Ponteiro até a tela durante o gesto",
+      "target": "1 quadro a 60 Hz",
+      "status": "pendente, manual",
+      "how": "registro de tempo por evento na janela"
+    },
+    {
+      "measure": "Enviar textura 450×700",
+      "target": "2 ms",
+      "status": "pendente (Portão G3 / WebView2)",
+      "how": "mede-se na implementação em Blood; o original desenha em canvas da WebView2"
+    },
+    {
+      "measure": "GIF com alvo de tamanho (Optimize / gifsicle)",
+      "target": "4 s",
+      "status": "pendente, manual",
+      "how": "gifsicle-wasm-browser exige Worker de navegador (WebView2) e não roda no Node; medir na janela com Optimize ligado"
+    },
+    {
+      "measure": "Tamanho do GIF com qualidade visual equivalente (SSIM)",
+      "target": "≤90% do original no conjunto",
+      "status": "pendente (reescrita em Blood)",
+      "how": "comparar o GIF gerado pela reescrita contra o corpus e o original"
+    },
+    {
+      "measure": "Executável sem auxiliares",
+      "target": "15 MB",
+      "status": "pendente / CI da reescrita",
+      "how": "medir o binário da reescrita no CI"
+    }
+  ]
+}
