@@ -1,0 +1,5 @@
+/// Workspace mínimo desta branch: só o pacote `brejelinha`, que aqui contém o
+/// framework de idiomas. O esqueleto da #29 amplia `members` com os demais pacotes.
+Workspace {
+    members: ["brejelinha"]
+}

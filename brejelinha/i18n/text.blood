@@ -1,0 +1,93 @@
+/// Frases ainda não resolvidas: uma `TextRef` guarda a chave e os parâmetros,
+/// nunca uma língua. Assim uma frase já na tela (aviso, erro, rótulo) é
+/// resolvida de novo no `draw` seguinte e a troca de idioma a repinta na hora.
+namespace brejelinha.i18n
+
+/// Valor de um parâmetro nomeado. Texto já formatado ou outra `TextRef`, que é
+/// resolvida no mesmo idioma da frase que a contém.
+pub enum Arg {
+    Text { value: str },
+    Ref { value: TextRef },
+}
+
+/// Um par `{nome}` e o valor que o substitui.
+pub struct Param {
+    pub name: str,
+    pub value: Arg,
+}
+
+/// Chave + parâmetros. Não contém o idioma para o qual será resolvida.
+pub struct TextRef {
+    pub key: Key,
+    pub params: Vec<Param>,
+}
+
+/// Quantos anéis de `TextRef` dentro de parâmetros ainda são resolvidos. Além
+/// disso o `{placeholder}` fica no lugar, como no original.
+const MAX_NESTING: u64 = 4
+
+/// Frase sem parâmetros.
+pub fn TextRef.new(key: Key) -> TextRef {
+    TextRef { key, params: [] }
+}
+
+/// Frase com parâmetros já montados.
+pub fn TextRef.with_params(key: Key, move params: Vec<Param>) -> TextRef {
+    TextRef { key, params }
+}
+
+/// Acrescenta um parâmetro de texto.
+pub fn TextRef.text(move t: TextRef, name: str, value: str) -> TextRef {
+    t.params.push(Param { name: name.clone(), value: Arg.Text { value: value.clone() } })
+    t
+}
+
+/// Acrescenta um parâmetro numérico sem sinal.
+pub fn TextRef.uint(move t: TextRef, name: str, value: u64) -> TextRef {
+    let text: str = ""
+    text.push_u64(value)
+    t.text(name, text)
+}
+
+/// Acrescenta um parâmetro numérico com sinal.
+pub fn TextRef.int(move t: TextRef, name: str, value: i64) -> TextRef {
+    let text: str = ""
+    text.push_i64(value)
+    t.text(name, text)
+}
+
+/// Acrescenta um parâmetro que é outra frase chaveada, resolvida no mesmo
+/// idioma (por exemplo, a causa detalhada dentro de "Algo deu errado. {detail}").
+pub fn TextRef.ref(move t: TextRef, name: str, value: TextRef) -> TextRef {
+    t.params.push(Param { name: name.clone(), value: Arg.Ref { value: value.clone() } })
+    t
+}
+
+/// Resolve `text` no idioma pedido, substituindo cada `{nome}` parametrizado.
+/// Parâmetro ausente deixa o `{nome}` no lugar, de propósito.
+pub fn render(locale: Locale, text: TextRef) -> str {
+    render_depth(locale, text, 0)
+}
+
+priv fn render_depth(locale: Locale, text: TextRef, depth: u64) -> str {
+    let out: str = pattern(locale, text.key)
+    for p in text.params {
+        let needle: str = "{"
+        needle.push(p.name)
+        needle.push("}")
+        let replacement: Option<str> = match p.value {
+            .Text { value } => .Some(value.clone()),
+            .Ref { value } => {
+                if depth >= MAX_NESTING {
+                    .None
+                } else {
+                    .Some(render_depth(locale, value, depth + 1))
+                }
+            }
+        }
+        if replacement is .Some(value) {
+            out = out.replace(needle, value)
+        }
+    }
+    out
+}

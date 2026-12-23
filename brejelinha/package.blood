@@ -1,0 +1,6 @@
+/// Pacote do app Brejelinha. Nesta branch contém só o framework de idiomas; o
+/// esqueleto da #29 junta estes arquivos com telas, mensagens e fila de tarefas.
+Package {
+    name: "brejelinha"
+    caps: [.Env, .Fs]
+}
