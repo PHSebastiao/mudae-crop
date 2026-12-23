@@ -1,0 +1,220 @@
+/// Pesos e janelas dos filtros de amostragem (spec §6, issue #37).
+///
+/// Os pesos são inteiros Q12 (soma exata 4096 por eixo) para que o miolo do
+/// render não aloque nem use ponto flutuante. Redução usa Lanczos3 com
+/// suporte esticado pela escala; ampliação usa bicúbica de suporte 2.
+namespace brejelinha.pixels
+
+priv const WEIGHT_ONE: i32 = 4096i32
+pub const WEIGHT_SCALE: i32 = 4096i32
+
+@derive(Copy, Eq, Show)
+priv enum FilterKind {
+    Lanczos
+    Bicubic
+}
+
+/// Uma janela de amostragem em um eixo: começa em `start`, tem `count` pesos
+/// contíguos em `weights[offset..offset+count]` e count 0 marca pixel fora do
+/// retângulo do quadro.
+@derive(Copy, Eq, Show)
+pub struct TapWindow {
+    pub start: u32
+    pub count: u32
+    pub offset: u32
+}
+
+/// Plano de um eixo (pirâmide de meios-tons ou filtro final).
+pub struct AxisPlan {
+    pub windows: Vec<TapWindow>
+    pub weights: Vec<i32>
+}
+
+@inline
+@overflow(wrap)
+priv fn round_shift12(v: i32) -> i32 {
+    if v >= 0i32 { (v + 2048i32) >> 12 } else { -((-v + 2048i32) >> 12) }
+}
+
+@inline(always)
+pub fn clamp_u8(v: i32) -> u8 {
+    if v <= 0i32 { 0u8 } else if v >= 255i32 { 255u8 } else { v.to_u8() }
+}
+
+priv fn sinc(x: f64) -> f64 {
+    if x == 0.0 { return 1.0 }
+    let a = std.f64.PI * x
+    std.f64.sin(a) / a
+}
+
+priv fn kernel(kind: FilterKind, distance: f64) -> f64 {
+    let x = std.f64.abs(distance)
+    match kind {
+        .Lanczos => if x < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 },
+        .Bicubic => if x < 1.0 {
+            ((1.5 * x - 2.5) * x) * x + 1.0
+        } else if x < 2.0 {
+            (((x - 5.0) * x + 8.0) * x - 4.0) * -0.5
+        } else {
+            0.0
+        },
+    }
+}
+
+priv fn nearest_index(center: f64, src_len: u32) -> u32 {
+    if src_len <= 1u32 { return 0u32 }
+    let last = (src_len - 1u32).to_f64()
+    let c = std.num.clamp<f64>(center, 0.0, last)
+    let i = std.f64.floor(c).to_u32()
+    if i >= src_len { src_len - 1u32 } else { i }
+}
+
+/// Monta a janela de um centro de amostra em coordenadas contínuas do eixo
+/// (centros de pixel em i + 0.5), normaliza em Q12 e anexa os pesos em
+/// `weights`. O peso soma exatamente 4096; na borda os taps de fora são
+/// descartados e o restante é renormalizado.
+priv fn make_window(
+    center: f64,
+    src_len: u32,
+    stretch: f64,
+    kind: FilterKind,
+    mut weights: Vec<i32>,
+) -> TapWindow {
+    if src_len == 0u32 {
+        return TapWindow { start: 0u32, count: 0u32, offset: weights.len().to_u32() }
+    }
+    let radius: f64 = match kind {
+        .Lanczos => 3.0,
+        .Bicubic => 2.0,
+    }
+    let reach = radius * stretch
+    let first_f = std.num.max<f64>(0.0, std.f64.floor(center - reach + 0.5))
+    let end_f = std.num.min<f64>(src_len.to_f64(), std.f64.floor(center + reach + 0.5))
+    let first = first_f.to_u32()
+    let end = end_f.to_u32()
+    // Escala garantida pela escolha da pirâmide (<= 2x): a janela cabe em 64
+    // taps com folga; um caso degenerado cai no vizinho mais próximo.
+    if end <= first || (end - first) > 64u32 {
+        let idx = nearest_index(center, src_len)
+        let off = weights.len().to_u32()
+        weights.push(WEIGHT_ONE)
+        return TapWindow { start: idx, count: 1u32, offset: off }
+    }
+    let n = (end - first).to_u64()
+    let raw: [f64; 64] = [0.0f64; 64]
+    let total: f64 = 0.0
+    for k in 0..n {
+        let i = first.to_u64() + k
+        let dist = (i.to_f64() + 0.5 - center) / stretch
+        let w = kernel(kind, dist)
+        raw[k] = w
+        total += w
+    }
+    if total == 0.0 || !std.f64.is_finite(total) {
+        let idx = nearest_index(center, src_len)
+        let off = weights.len().to_u32()
+        weights.push(WEIGHT_ONE)
+        return TapWindow { start: idx, count: 1u32, offset: off }
+    }
+    let q: [i32; 64] = [0i32; 64]
+    let sum_q: i32 = 0i32
+    let best_abs: f64 = -1.0
+    let best_slot: u64 = 0u64
+    for k in 0..n {
+        let ideal = raw[k] / total * 4096.0
+        let rounded = std.f64.round(ideal).to_i32()
+        q[k] = rounded
+        sum_q += rounded
+        let ab = std.f64.abs(ideal)
+        if ab > best_abs {
+            best_abs = ab
+            best_slot = k
+        }
+    }
+    q[best_slot] += WEIGHT_ONE - sum_q
+    let lo: u64 = 0u64
+    let hi = n
+    while lo < hi && q[lo] == 0i32 { lo += 1u64 }
+    while hi > lo && q[hi - 1u64] == 0i32 { hi -= 1u64 }
+    if lo >= hi {
+        let idx = nearest_index(center, src_len)
+        let off = weights.len().to_u32()
+        weights.push(WEIGHT_ONE)
+        return TapWindow { start: idx, count: 1u32, offset: off }
+    }
+    let offset = weights.len().to_u32()
+    for k in lo..hi {
+        weights.push(q[k])
+    }
+    TapWindow {
+        start: first + lo.to_u32(),
+        count: (hi - lo).to_u32(),
+        offset,
+    }
+}
+
+/// Planeja os dois eixos de uma redução/ampliação simples (pirâmide): cada
+/// saída cobre o eixo inteiro com centro `(i + 0.5) * src / dst`.
+pub fn axis_plan(src_len: u32, dst_len: u32, lanczos: bool) -> AxisPlan {
+    let windows: Vec<TapWindow> = Vec.with_capacity(dst_len.to_u64())
+    let weights: Vec<i32> = Vec.with_capacity(dst_len.to_u64() * 8u64)
+    if src_len == 0u32 || dst_len == 0u32 {
+        return AxisPlan { windows, weights }
+    }
+    let kind = if lanczos { FilterKind.Lanczos } else { FilterKind.Bicubic }
+    let scale = src_len.to_f64() / dst_len.to_f64()
+    let stretch = if scale > 1.0 { scale } else { 1.0 }
+    for i in 0..dst_len {
+        let center = (i.to_f64() + 0.5) * scale
+        let win = make_window(center, src_len, stretch, kind, mut weights)
+        windows.push(win)
+    }
+    AxisPlan { windows, weights }
+}
+
+/// Monta um plano de eixo para um filtro final com escala/stretch próprios e
+/// janela vazia fora do retângulo do quadro. `reflect` inverte a coordenada
+/// nos giros que espelham este eixo; `src_len` é o comprimento do eixo no
+/// nível da pirâmide (o mesmo da coordenada normalizada).
+priv fn final_axis_plan(
+    src_len: u32,
+    dst_len: u32,
+    dest_start: i64,
+    dest_span: u64,
+    reflect: bool,
+    stretch: f64,
+    lanczos: bool,
+) -> AxisPlan {
+    let windows: Vec<TapWindow> = Vec.with_capacity(dst_len.to_u64())
+    let weights: Vec<i32> = Vec.with_capacity(dst_len.to_u64() * 8u64)
+    if src_len == 0u32 || dst_len == 0u32 || dest_span == 0u64 {
+        return AxisPlan { windows, weights }
+    }
+    let kind = if lanczos { FilterKind.Lanczos } else { FilterKind.Bicubic }
+    let span_f = dest_span.to_f64()
+    let norm_len = src_len.to_f64()
+    for i in 0..dst_len {
+        let i64v = i.to_i64()
+        if i64v < dest_start || i64v >= dest_start + dest_span.to_i64() {
+            windows.push(TapWindow { start: 0u32, count: 0u32, offset: 0u32 })
+            continue
+        }
+        let local = (i64v - dest_start).to_f64() + 0.5
+        let r = local * norm_len / span_f
+        let coord = if reflect { norm_len - r } else { r }
+        let win = make_window(coord, src_len, stretch, kind, mut weights)
+        windows.push(win)
+    }
+    AxisPlan { windows, weights }
+}
+
+/// Maior contagem de taps entre as janelas de um plano.
+pub fn plan_max_taps(plan: AxisPlan) -> u32 {
+    let max: u32 = 0u32
+    let ws = plan.windows.view_of()
+    for i in 0..ws.len {
+        let c = ws[i].count
+        if c > max { max = c }
+    }
+    max
+}

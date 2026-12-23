@@ -1,0 +1,459 @@
+/// Testes de amostragem, pirâmide, modos de qualidade e orçamento de alocação
+/// do render (issue #37).
+namespace brejelinha.pixels.tests
+
+priv fn samp_unique_3x2() -> brejelinha.pixels.Pixels {
+    let data: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 2u32 {
+        let x: u32 = 0u32
+        while x < 3u32 {
+            data.push((10u32 + x * 20u32).to_u8())
+            data.push((20u32 + y * 40u32).to_u8())
+            data.push((100u32 + x * 10u32 + y * 5u32).to_u8())
+            data.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    brejelinha.pixels.Pixels.new(3u32, 2u32, move data)
+}
+
+priv fn samp_unique_at(x: u32, y: u32) -> (u8, u8, u8) {
+    ((10u32 + x * 20u32).to_u8(), (20u32 + y * 40u32).to_u8(), (100u32 + x * 10u32 + y * 5u32).to_u8())
+}
+
+priv fn samp_pixels_equal(a: brejelinha.pixels.Pixels, b: brejelinha.pixels.Pixels) -> bool {
+    if a.w != b.w || a.h != b.h || a.pixels.len() != b.pixels.len() { return false }
+    for i in 0..a.pixels.len() {
+        if a.pixels[i] != b.pixels[i] { return false }
+    }
+    true
+}
+
+priv fn samp_byte(p: brejelinha.pixels.Pixels, x: u32, y: u32, c: u32) -> u8 {
+    let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4u64 + c.to_u64()
+    p.pixels[i]
+}
+
+test "sampling: native Fit at all four quarter turns maps every pixel exactly" {
+    let px = samp_unique_3x2()
+    for t in 0..4u8 {
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = if t == 1u8 || t == 3u8 {
+            brejelinha.core.Ratio.Custom { w: 2u32, h: 3u32 }
+        } else {
+            brejelinha.core.Ratio.Custom { w: 3u32, h: 2u32 }
+        }
+        doc.crop.mode = brejelinha.core.ScaleMode.Fit
+        doc.crop.quarter_turns = t
+        let info = brejelinha.core.SourceInfo.still(3u32, 2u32)
+        let clean = doc.normalize(info)
+        let (ow, oh) = clean.output_size()
+        let pl = brejelinha.pixels.plan(clean, info, ow, oh)
+        assert pl.lod == 0u32
+        let pyr = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(px.w, px.h, px.pixels.clone()))
+        pyr.ensure(pl.lod)
+        let out = brejelinha.pixels.Pixels.empty(ow, oh)
+        brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+        let ey: u32 = 0u32
+        while ey < oh {
+            let ex: u32 = 0u32
+            while ex < ow {
+                let (sx, sy) = match t {
+                    0u8 => (ex, ey),
+                    1u8 => (ey, 1u32 - ex),
+                    2u8 => (2u32 - ex, 1u32 - ey),
+                    _ => (2u32 - ey, ex),
+                }
+                let (r, g, b) = samp_unique_at(sx, sy)
+                assert samp_byte(out, ex, ey, 0u32) == r
+                assert samp_byte(out, ex, ey, 1u32) == g
+                assert samp_byte(out, ex, ey, 2u32) == b
+                assert samp_byte(out, ex, ey, 3u32) == 255u8
+                ex += 1u32
+            }
+            ey += 1u32
+        }
+    }
+}
+
+test "sampling: Pad note stretches the source into 16:9 and fills bars with pad colour" {
+    let data: Vec<u8> = Vec.filled(8u64 * 8u64 * 4u64, 255u8)
+    let it: u64 = 0u64
+    while it < 64u64 {
+        data[it * 4u64] = 12u8
+        data[it * 4u64 + 1u64] = 34u8
+        data[it * 4u64 + 2u64] = 56u8
+        it += 1u64
+    }
+    let px = brejelinha.pixels.Pixels.new(8u32, 8u32, move data)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.R16x9
+    doc.crop.mode = brejelinha.core.ScaleMode.Pad
+    doc.pad_color = brejelinha.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+    doc.out = brejelinha.core.OutSize.Custom { w: 320u32, h: 180u32, locked: false }
+    let info = brejelinha.core.SourceInfo.still(8u32, 8u32)
+    let clean = doc.normalize(info)
+    let plf = brejelinha.pixels.plan_quality(clean, info, 320u32, 180u32, .Final)
+    let plp = brejelinha.pixels.plan_quality(clean, info, 320u32, 180u32, .Preview)
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    let out_f = brejelinha.pixels.Pixels.empty(320u32, 180u32)
+    let out_p = brejelinha.pixels.Pixels.empty(320u32, 180u32)
+    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out_f)
+    brejelinha.pixels.render_frame_serial(plp, pyr.view_at(plp.lod), mut out_p)
+    assert samp_pixels_equal(out_f, out_p)
+    // Corner is pure pad; the middle is the solid source colour.
+    assert samp_byte(out_f, 0u32, 0u32, 0u32) == 200u8
+    assert samp_byte(out_f, 0u32, 0u32, 1u32) == 100u8
+    assert samp_byte(out_f, 0u32, 0u32, 2u32) == 50u8
+    assert samp_byte(out_f, 0u32, 0u32, 3u32) == 255u8
+    assert samp_byte(out_f, 160u32, 90u32, 0u32) == 12u8
+    assert samp_byte(out_f, 160u32, 90u32, 1u32) == 34u8
+    assert samp_byte(out_f, 160u32, 90u32, 2u32) == 56u8
+    assert samp_byte(out_f, 160u32, 90u32, 3u32) == 255u8
+}
+
+test "sampling: Fit preserves transparency and Pad paints the pad colour behind it" {
+    let px = brejelinha.pixels.Pixels.new(2u32, 2u32, Vec.filled(16u64, 0u8))
+    let info = brejelinha.core.SourceInfo.still(2u32, 2u32)
+    for mode in 0..2u32 {
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = brejelinha.core.Ratio.Square
+        doc.crop.mode = if mode == 0u32 { brejelinha.core.ScaleMode.Fit } else { brejelinha.core.ScaleMode.Pad }
+        doc.pad_color = brejelinha.core.Rgb { r: 200u8, g: 0u8, b: 0u8 }
+        doc.out = brejelinha.core.OutSize.Custom { w: 4u32, h: 4u32, locked: false }
+        let clean = doc.normalize(info)
+        let pl = brejelinha.pixels.plan(clean, info, 4u32, 4u32)
+        let pyr = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(px.w, px.h, px.pixels.clone()))
+        pyr.ensure(pl.lod)
+        let out = brejelinha.pixels.Pixels.empty(4u32, 4u32)
+        brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+        for i in 0..16u64 {
+            if mode == 0u32 {
+                assert out.pixels[i * 4u64 + 3u64] == 0u8
+            } else {
+                assert out.pixels[i * 4u64] == 200u8 && out.pixels[i * 4u64 + 1u64] == 0u8
+                assert out.pixels[i * 4u64 + 2u64] == 0u8 && out.pixels[i * 4u64 + 3u64] == 255u8
+            }
+        }
+    }
+}
+
+test "sampling: Lanczos reduction weights colour by alpha (no transparent colour bleed)" {
+    // Left: opaque red; right: zero-alpha green. Premultiplied Lanczos must
+    // keep the result red; filtering straight bytes would bleed green in.
+    let data: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8]
+    let px = brejelinha.pixels.Pixels.new(2u32, 1u32, move data)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Custom { w: 2u32, h: 1u32 }
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 1u32, h: 1u32, locked: false }
+    let info = brejelinha.core.SourceInfo.still(2u32, 1u32)
+    let clean = doc.normalize(info)
+    let (ow, oh) = clean.output_size()
+    let pl = brejelinha.pixels.plan(clean, info, ow, oh)
+    assert pl.lod == 1u32
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    pyr.ensure(pl.lod)
+    let out = brejelinha.pixels.Pixels.empty(ow, oh)
+    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    assert out.pixels[0] >= 250u8
+    assert out.pixels[1] == 0u8
+    assert out.pixels[2] == 0u8
+    assert out.pixels[3] >= 120u8 && out.pixels[3] <= 135u8
+}
+
+test "sampling: pyramid reduces by half on demand and stops at 1x1" {
+    assert brejelinha.pixels.lod_dims(1024u32, 512u32, 0u32) == (1024u32, 512u32)
+    assert brejelinha.pixels.lod_dims(1024u32, 512u32, 1u32) == (512u32, 256u32)
+    assert brejelinha.pixels.lod_dims(1024u32, 512u32, 2u32) == (256u32, 128u32)
+    assert brejelinha.pixels.lod_dims(5u32, 3u32, 1u32) == (3u32, 2u32)
+    assert brejelinha.pixels.lod_dims(5u32, 3u32, 2u32) == (2u32, 1u32)
+    assert brejelinha.pixels.lod_dims(5u32, 3u32, 9u32) == (1u32, 1u32)
+
+    let px = brejelinha.pixels.Pixels.new(8u32, 8u32, Vec.filled(8u64 * 8u64 * 4u64, 255u8))
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    assert brejelinha.pixels.Pyramid.level_count(pyr) == 1u64
+    pyr.ensure(2u32)
+    assert brejelinha.pixels.Pyramid.level_count(pyr) == 3u64
+    assert pyr.levels[0].w == 8u32 && pyr.levels[1].w == 4u32 && pyr.levels[2].w == 2u32
+    pyr.ensure(20u32)
+    assert brejelinha.pixels.Pyramid.level_count(pyr) == 4u64
+    assert pyr.levels[3].w == 1u32 && pyr.levels[3].h == 1u32
+}
+
+test "sampling: plan.lod is the smallest pyramid level whose crop still covers the output" {
+    let info = brejelinha.core.SourceInfo.still(1024u32, 1024u32)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    let clean = doc.normalize(info)
+    assert clean.crop.rect.w == 1024.0
+
+    let p0 = brejelinha.pixels.plan_quality(clean, info, 1024u32, 1024u32, .Preview)
+    assert p0.lod == 0u32
+    let p1 = brejelinha.pixels.plan_quality(clean, info, 513u32, 513u32, .Preview)
+    assert p1.lod == 0u32
+    let p2 = brejelinha.pixels.plan_quality(clean, info, 512u32, 512u32, .Preview)
+    assert p2.lod == 1u32
+    let p3 = brejelinha.pixels.plan_quality(clean, info, 257u32, 257u32, .Preview)
+    assert p3.lod == 1u32
+    let p4 = brejelinha.pixels.plan_quality(clean, info, 256u32, 256u32, .Preview)
+    assert p4.lod == 2u32
+
+    // Zooming in only uses the crop region, so the level must stay sharper.
+    let zoomed = brejelinha.core.Doc.default()
+    zoomed.ratio = brejelinha.core.Ratio.Square
+    zoomed.crop.mode = brejelinha.core.ScaleMode.Fit
+    zoomed.crop.rect = brejelinha.core.RectF { x: 256.0, y: 256.0, w: 512.0, h: 512.0 }
+    let zclean = zoomed.normalize(info)
+    let pz = brejelinha.pixels.plan_quality(zclean, info, 512u32, 512u32, .Preview)
+    assert pz.lod == 0u32
+}
+
+test "sampling: parallel render_frame matches render_frame_serial on every turn" {
+    let data: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 64u32 {
+        let x: u32 = 0u32
+        while x < 96u32 {
+            data.push((x * 5u32 + y * 3u32).to_u8())
+            data.push((y * 4u32 + x).to_u8())
+            data.push((x * 2u32 + y * 7u32).to_u8())
+            data.push((200u32 + ((x + y) % 55u32)).to_u8())
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let px = brejelinha.pixels.Pixels.new(96u32, 64u32, move data)
+    let info = brejelinha.core.SourceInfo.still(96u32, 64u32)
+    let base = brejelinha.core.Doc.default()
+    base.ratio = brejelinha.core.Ratio.R16x9
+    base.crop.mode = brejelinha.core.ScaleMode.Pad
+    base.pad_color = brejelinha.core.Rgb { r: 7u8, g: 8u8, b: 9u8 }
+    base.out = brejelinha.core.OutSize.Custom { w: 200u32, h: 112u32, locked: false }
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    for t in 0..4u8 {
+        let doc = base.clone()
+        doc.crop.quarter_turns = t
+        let clean = doc.normalize(info)
+        for q in 0..2u32 {
+            let quality = if q == 0u32 { brejelinha.pixels.RenderQuality.Preview } else { brejelinha.pixels.RenderQuality.Final }
+            let pl = brejelinha.pixels.plan_quality(clean, info, 200u32, 112u32, quality)
+            pyr.ensure(pl.lod)
+            let out_s = brejelinha.pixels.Pixels.empty(200u32, 112u32)
+            let out_p = brejelinha.pixels.Pixels.empty(200u32, 112u32)
+            brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out_s)
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                brejelinha.pixels.render_frame(pl, pyr.view_at(pl.lod), mut out_p)
+            }
+            assert samp_pixels_equal(out_s, out_p)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn samp_budget_preview(
+    doc: brejelinha.core.Doc,
+    info: brejelinha.core.SourceInfo,
+    pyramid: brejelinha.pixels.Pyramid,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 {
+    let k: u64 = 0u64
+    let acc: u64 = 0u64
+    while k < 2u64 {
+        let pl = brejelinha.pixels.plan_quality(doc, info, 160u32, 90u32, .Preview)
+        brejelinha.pixels.render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+        acc = acc.wrapping_add(out.pixels[0].to_u64())
+        k += 1u64
+    }
+    acc
+}
+
+@budget(max_heap_allocs: 0)
+priv fn samp_budget_final(
+    pl: brejelinha.pixels.RenderPlan,
+    src: brejelinha.pixels.PixelsView,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 {
+    brejelinha.pixels.render_frame_serial(pl, src, mut out)
+    out.pixels[0].to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn samp_budget_parallel(
+    pl: brejelinha.pixels.RenderPlan,
+    src: brejelinha.pixels.PixelsView,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 needs { std.tasks.Tasks } {
+    brejelinha.pixels.render_frame(pl, src, mut out)
+    out.pixels[0].to_u64()
+}
+
+test "sampling: warmed preview, final and parallel render loops allocate nothing" {
+    let data: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 32u32 {
+        let x: u32 = 0u32
+        while x < 32u32 {
+            data.push((x * 8u32).to_u8()); data.push((y * 8u32).to_u8())
+            data.push(((x + y) * 4u32).to_u8()); data.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let px = brejelinha.pixels.Pixels.new(32u32, 32u32, move data)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.R16x9
+    doc.crop.mode = brejelinha.core.ScaleMode.Pad
+    doc.out = brejelinha.core.OutSize.Custom { w: 160u32, h: 90u32, locked: false }
+    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    let clean = doc.normalize(info)
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    let plp = brejelinha.pixels.plan_quality(clean, info, 160u32, 90u32, .Preview)
+    pyr.ensure(plp.lod)
+    let out = brejelinha.pixels.Pixels.empty(160u32, 90u32)
+    // Warm up outside the budgets.
+    brejelinha.pixels.render_frame_serial(plp, pyr.view_at(plp.lod), mut out)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        brejelinha.pixels.render_frame(plp, pyr.view_at(plp.lod), mut out)
+    }
+    let a = samp_budget_preview(clean, info, pyr, mut out)
+    assert a == out.pixels[0].to_u64() * 2u64
+    let plf = brejelinha.pixels.plan(clean, info, 160u32, 90u32)
+    pyr.ensure(plf.lod)
+    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out)
+    let _ = samp_budget_final(plf, pyr.view_at(plf.lod), mut out)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = samp_budget_parallel(plf, pyr.view_at(plf.lod), mut out)
+    }
+}
+
+priv fn samp_axis_bilinear_f64(c: f64, len: u32) -> (u32, u32, f64) {
+    let u = c - 0.5
+    if u <= 0.0 || len <= 1u32 { return (0u32, 0u32, 0.0) }
+    let last = (len - 1u32).to_f64()
+    if u >= last { return (len - 1u32, len - 1u32, 0.0) }
+    let f = std.f64.floor(u)
+    let i0 = f.to_u32()
+    let t = u - f
+    (i0, i0 + 1u32, t)
+}
+
+priv fn samp_bilinear_f64(
+    px: brejelinha.pixels.PixelsView,
+    cx: f64,
+    cy: f64,
+) -> (i32, i32, i32) {
+    let (x0, x1, tx) = samp_axis_bilinear_f64(cx, px.w)
+    let (y0, y1, ty) = samp_axis_bilinear_f64(cy, px.h)
+    let i00 = (y0.to_u64() * px.w.to_u64() + x0.to_u64()) * 4u64
+    let i10 = (y0.to_u64() * px.w.to_u64() + x1.to_u64()) * 4u64
+    let i01 = (y1.to_u64() * px.w.to_u64() + x0.to_u64()) * 4u64
+    let i11 = (y1.to_u64() * px.w.to_u64() + x1.to_u64()) * 4u64
+    let values: [i32; 3] = [0i32; 3]
+    for c in 0..3u64 {
+        let r0 = px.pixels[i00 + c].to_f64() * (1.0 - tx) + px.pixels[i10 + c].to_f64() * tx
+        let r1 = px.pixels[i01 + c].to_f64() * (1.0 - tx) + px.pixels[i11 + c].to_f64() * tx
+        values[c] = std.f64.round(r0 * (1.0 - ty) + r1 * ty).to_i32()
+    }
+    (values[0], values[1], values[2])
+}
+
+test "sampling: Preview bilinear matches an independent scalar bilinear reference on all turns" {
+    let data: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 4u32 {
+        let x: u32 = 0u32
+        while x < 5u32 {
+            data.push((19u32 + x * 37u32 + y * 11u32).to_u8())
+            data.push((211u32 - x * 17u32 + y * 43u32).to_u8())
+            data.push((5u32 + x * 29u32 + y * 53u32).to_u8())
+            data.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let src = brejelinha.pixels.Pixels.new(5u32, 4u32, move data)
+    let info = brejelinha.core.SourceInfo.still(5u32, 4u32)
+    let pyr = brejelinha.pixels.Pyramid.new(src)
+    let checked: u64 = 0u64
+    for t in 0..4u8 {
+        let ow = if t == 1u8 || t == 3u8 { 12u32 } else { 15u32 }
+        let oh = if t == 1u8 || t == 3u8 { 15u32 } else { 12u32 }
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = if t == 1u8 || t == 3u8 {
+            brejelinha.core.Ratio.Custom { w: 4u32, h: 5u32 }
+        } else {
+            brejelinha.core.Ratio.Custom { w: 5u32, h: 4u32 }
+        }
+        doc.crop.mode = brejelinha.core.ScaleMode.Fit
+        doc.crop.quarter_turns = t
+        doc.out = brejelinha.core.OutSize.Custom { w: ow, h: oh, locked: false }
+        let clean = doc.normalize(info)
+        let pl = brejelinha.pixels.plan_quality(clean, info, ow, oh, .Preview)
+        pyr.ensure(pl.lod)
+        let out = brejelinha.pixels.Pixels.empty(ow, oh)
+        brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+        let rot_w = if t == 1u8 || t == 3u8 { 4u32 } else { 5u32 }
+        let rot_h = if t == 1u8 || t == 3u8 { 5u32 } else { 4u32 }
+        let oy: u32 = 0u32
+        while oy < oh {
+            let ox: u32 = 0u32
+            while ox < ow {
+                let rx = (ox.to_f64() + 0.5) * rot_w.to_f64() / ow.to_f64()
+                let ry = (oy.to_f64() + 0.5) * rot_h.to_f64() / oh.to_f64()
+                let (cx, cy) = match t {
+                    0u8 => (rx, ry),
+                    1u8 => (ry, 4.0 - rx),
+                    2u8 => (5.0 - rx, 4.0 - ry),
+                    _ => (5.0 - ry, rx),
+                }
+                let (er, eg, eb) = samp_bilinear_f64(pyr.view_at(0u32), cx, cy)
+                assert (samp_byte(out, ox, oy, 0u32).to_i32() - er) <= 1i32
+                assert (er - samp_byte(out, ox, oy, 0u32).to_i32()) <= 1i32
+                assert (samp_byte(out, ox, oy, 1u32).to_i32() - eg) <= 1i32
+                assert (eg - samp_byte(out, ox, oy, 1u32).to_i32()) <= 1i32
+                assert (samp_byte(out, ox, oy, 2u32).to_i32() - eb) <= 1i32
+                assert (eb - samp_byte(out, ox, oy, 2u32).to_i32()) <= 1i32
+                checked += 1u64
+                ox += 1u32
+            }
+            oy += 1u32
+        }
+    }
+    assert checked == 720u64
+}
+
+test "sampling: pyramid half reduction handles odd dimensions and preserves solid colour" {
+    let data: Vec<u8> = Vec.filled(5u64 * 3u64 * 4u64, 255u8)
+    let i: u64 = 0u64
+    while i < 15u64 {
+        data[i * 4u64] = 40u8
+        data[i * 4u64 + 1u64] = 80u8
+        data[i * 4u64 + 2u64] = 120u8
+        i += 1u64
+    }
+    let px = brejelinha.pixels.Pixels.new(5u32, 3u32, move data)
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    pyr.ensure(4u32)
+    assert brejelinha.pixels.Pyramid.level_count(pyr) == 4u64
+    assert pyr.levels[1].w == 3u32 && pyr.levels[1].h == 2u32
+    assert pyr.levels[2].w == 2u32 && pyr.levels[2].h == 1u32
+    assert pyr.levels[3].w == 1u32 && pyr.levels[3].h == 1u32
+    let li: u64 = 1u64
+    while li < 4u64 {
+        let lev = pyr.levels[li]
+        let n = lev.w.to_u64() * lev.h.to_u64()
+        let pi: u64 = 0u64
+        while pi < n {
+            assert lev.pixels[pi * 4u64] == 40u8
+            assert lev.pixels[pi * 4u64 + 1u64] == 80u8
+            assert lev.pixels[pi * 4u64 + 2u64] == 120u8
+            assert lev.pixels[pi * 4u64 + 3u64] == 255u8
+            pi += 1u64
+        }
+        li += 1u64
+    }
+}

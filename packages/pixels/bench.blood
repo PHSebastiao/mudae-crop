@@ -1,0 +1,77 @@
+/// Benchmarks do render em `brejelinha.pixels` (issue #37, spec §15).
+///
+/// O bench mede o caminho sem `Tasks` (`render_frame_serial`), que é o mesmo
+/// miolo por faixas chamado por `render_frame`. A prévia de 0,5 MP (567×882)
+/// inclui o `plan_quality` do gesto; o filtro final mede o card 450×700.
+namespace brejelinha.pixels
+
+priv fn bench_source(w: u32, h: u32) -> Pixels {
+    let total = w.to_u64() * h.to_u64() * 4u64
+    let data: Vec<u8> = Vec.filled(total, 255u8)
+    let row = w.to_u64() * 4u64
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        let base = y * row
+        while x < w.to_u64() {
+            let i = base + x * 4u64
+            data[i] = ((x * 7u64) % 256u64).to_u8()
+            data[i + 1u64] = ((y * 5u64 + x * 3u64) % 256u64).to_u8()
+            data[i + 2u64] = ((x + y * 11u64) % 256u64).to_u8()
+            data[i + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
+    }
+    Pixels.new(w, h, move data)
+}
+
+priv fn bench_preview_fixture() -> (brejelinha.core.Doc, brejelinha.core.SourceInfo) {
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Mudae
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    (doc, brejelinha.core.SourceInfo.still(4000u32, 3000u32))
+}
+
+/// Prévia do gesto, 0,5 MP (567×882), modo bilinear sobre o nível reduzido.
+pub fn bench_render_preview_half_mp(mut b: std.perf.Bencher) -> u64 {
+    let (doc, info) = bench_preview_fixture()
+    let clean = doc.normalize(info)
+    let source = bench_source(4000u32, 3000u32)
+    let pyramid = Pyramid.new(move source)
+    let pl0 = plan_quality(clean, info, 567u32, 882u32, .Preview)
+    pyramid.ensure(pl0.lod)
+    let out = Pixels.empty(567u32, 882u32)
+    let len = out.pixels.len()
+    let acc: u64 = 0u64
+    let iter: u64 = 0u64
+    while b.step() {
+        let pl = plan_quality(clean, info, 567u32, 882u32, .Preview)
+        render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+        let idx = (iter * 131u64) % len
+        acc = acc.wrapping_add(out.pixels[idx].to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        iter += 1u64
+    }
+    acc
+}
+
+/// Filtro final de um card Mudae 450×700 (Lanczos na redução).
+pub fn bench_render_final_card_450x700(mut b: std.perf.Bencher) -> u64 {
+    let (doc, info) = bench_preview_fixture()
+    let clean = doc.normalize(info)
+    let source = bench_source(4000u32, 3000u32)
+    let pyramid = Pyramid.new(move source)
+    let pl = plan(clean, info, 450u32, 700u32)
+    pyramid.ensure(pl.lod)
+    let out = Pixels.empty(450u32, 700u32)
+    let len = out.pixels.len()
+    let acc: u64 = 0u64
+    let iter: u64 = 0u64
+    while b.step() {
+        render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+        let idx = (iter * 131u64) % len
+        acc = acc.wrapping_add(out.pixels[idx].to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        iter += 1u64
+    }
+    acc
+}

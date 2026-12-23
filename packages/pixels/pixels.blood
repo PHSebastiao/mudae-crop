@@ -1,12 +1,10 @@
 /// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §6).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 1: `plan`/`render_frame` (amostrar, waifu2x, nitidez, borda),
-///   versões reduzidas pela metade, Lanczos/bicúbica, SIMD de 8 pixels e
-///   paleta em Oklab com até 10 cores (B1, B2, B3, B4, M2–M6);
-/// - Etapa 2: prévia no tamanho exato do monitor e três texturas no bloco ativo;
-/// - Etapa 3: estimativa de tamanho e pontilhado (E3, §8);
-/// - Etapa 6: waifu2x e visualização do resultado (B5).
+/// Etapa 1, issue #37: a amostragem do quadro mora em `render.blood`
+/// (`plan` + `render_frame`), com pirâmide de meios-tons em `pyramid.blood` e
+/// os pesos dos filtros em `filter.blood`. O pacote declara só `.Scheduler`
+/// (faixas de linhas em `std.tasks`); nitidez e borda chegam na #38 e a paleta
+/// em Oklab na #39.
 namespace brejelinha.pixels
 
 /// Lado máximo de saída em pixels (E2, spec §11).
@@ -19,6 +17,64 @@ pub enum Stage {
     Upscale
     Sharpen
     Border
+}
+
+/// Qualidade da amostragem do quadro.
+///
+/// `Preview` é o caminho do gesto: bilinear sobre a versão reduzida mais
+/// próxima que ainda cobre o pedido, sem alocar. `Final` é o caminho de
+/// soltura/exportação: Lanczos em redução e bicúbica em ampliação, com pesos
+/// pré-calculados no plano.
+@derive(Copy, Eq, Show)
+pub enum RenderQuality {
+    Preview
+    Final
+}
+
+/// Raster RGBA8 reto, em linha, com a marca de opacidade medida uma vez.
+pub struct Pixels {
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+    pub opaque: bool
+}
+
+/// Vista emprestada de um `Pixels` (o quadro pode vir de qualquer nível da
+/// pirâmide sem cópia).
+@derive(Copy)
+pub struct PixelsView {
+    pub w: u32
+    pub h: u32
+    pub pixels: [u8]
+    pub opaque: bool
+}
+
+priv fn pixels_are_opaque(pixels: [u8]) -> bool {
+    if pixels.len() % 4u64 != 0u64 { return false }
+    let i: u64 = 3u64
+    while i < pixels.len {
+        if pixels[i] != 255u8 { return false }
+        i += 4u64
+    }
+    true
+}
+
+/// Cria um raster e mede se todo pixel é opaco.
+pub fn Pixels.new(w: u32, h: u32, move pixels: Vec<u8>) -> Pixels {
+    let opaque = pixels_are_opaque(pixels.view_of())
+    Pixels { w, h, pixels, opaque }
+}
+
+/// Aloca um raster zerado do tamanho pedido.
+pub fn Pixels.empty(w: u32, h: u32) -> Pixels {
+    let total = w.to_u64() * h.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    Pixels { w, h, pixels, opaque: false }
+}
+
+/// Vista emprestada do raster.
+pub fn Pixels.view(p: Pixels) -> PixelsView {
+    PixelsView { w: p.w, h: p.h, pixels: p.pixels.view_of(), opaque: p.opaque }
 }
 
 /// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
