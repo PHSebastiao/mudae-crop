@@ -40,6 +40,7 @@ priv fn square_doc(mode: mudae_crop.core.ScaleMode) -> mudae_crop.core.Doc {
     let doc = mudae_crop.core.Doc.default()
     doc.ratio = mudae_crop.core.Ratio.Square
     doc.crop.mode = mode
+    doc.border.width = 0u32
     doc
 }
 
@@ -112,6 +113,7 @@ test "quarter turns rotate the source and swap its bounds" {
     let doc = mudae_crop.core.Doc.default()
     doc.ratio = mudae_crop.core.Ratio.Custom { w: 1u32, h: 2u32 }
     doc.crop.quarter_turns = 1u8
+    doc.border.width = 0u32
     let clean = doc.normalize(mudae_crop.core.SourceInfo.still(4, 2))
     let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 2u32 && out.h == 4u32
@@ -150,6 +152,7 @@ test "card output resamples and keeps the requested size" {
     let src = image.Image { w: 8u32, h: 4u32, pixels }
     let doc = mudae_crop.core.Doc.default()
     doc.out = mudae_crop.core.OutSize.Card { scale: 2u8 }
+    doc.border.width = 0u32
     let clean = doc.normalize(mudae_crop.core.SourceInfo.still(8, 4))
     let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 450u32 && out.h == 700u32

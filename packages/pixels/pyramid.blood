@@ -124,7 +124,9 @@ pub fn reduce_half(src: PixelsView, opaque: bool) -> Pixels {
     let sh = src.h
     if sw <= 1u32 && sh <= 1u32 {
         let data: Vec<u8> = src.pixels.to_vec()
-        return Pixels { w: sw, h: sh, pixels: data, opaque }
+        let ring: Vec<u8> = []
+        let sums: Vec<u64> = []
+        return Pixels { w: sw, h: sh, pixels: data, opaque, sharp_ring: ring, sharp_sums: sums }
     }
     let nw = half_side(sw)
     let nh = half_side(sh)
@@ -195,5 +197,5 @@ pub fn reduce_half(src: PixelsView, opaque: bool) -> Pixels {
         }
         oy += 1u32
     }
-    Pixels { w: nw, h: nh, pixels: out, opaque }
+    Pixels { w: nw, h: nh, pixels: out, opaque, sharp_ring: [], sharp_sums: [] }
 }

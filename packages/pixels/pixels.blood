@@ -2,9 +2,11 @@
 ///
 /// Etapa 1, issue #37: a amostragem do quadro mora em `render.blood`
 /// (`plan` + `render_frame`), com pirâmide de meios-tons em `pyramid.blood` e
-/// os pesos dos filtros em `filter.blood`. O pacote declara só `.Scheduler`
-/// (faixas de linhas em `std.tasks`); nitidez e borda chegam na #38 e a paleta
-/// em Oklab na #39.
+/// os pesos dos filtros em `filter.blood`. A issue #38 acrescenta os estágios
+/// de nitidez (`sharpen.blood`) e borda (`border.blood`) na mesma função de
+/// render, depois da amostragem e do preenchimento; a paleta em Oklab chega
+/// na #39. O pacote declara só `.Scheduler` (faixas de linhas em
+/// `std.tasks`).
 namespace mudae_crop.pixels
 
 /// Lado máximo de saída em pixels (E2, spec §11).
@@ -32,11 +34,16 @@ pub enum RenderQuality {
 }
 
 /// Raster RGBA8 reto, em linha, com a marca de opacidade medida uma vez.
+/// O anel e as somas são o rascunho dos estágios de nitidez/borda; nascem
+/// vazios nos pixels de origem e são pré-dimensionados em `Pixels.empty` para
+/// o render não alocar depois de aquecido.
 pub struct Pixels {
     pub w: u32
     pub h: u32
     pub pixels: Vec<u8>
     pub opaque: bool
+    priv sharp_ring: Vec<u8>
+    priv sharp_sums: Vec<u64>
 }
 
 /// Vista emprestada de um `Pixels` (o quadro pode vir de qualquer nível da
@@ -62,14 +69,23 @@ priv fn pixels_are_opaque(pixels: [u8]) -> bool {
 /// Cria um raster e mede se todo pixel é opaco.
 pub fn Pixels.new(w: u32, h: u32, move pixels: Vec<u8>) -> Pixels {
     let opaque = pixels_are_opaque(pixels.view_of())
-    Pixels { w, h, pixels, opaque }
+    let ring: Vec<u8> = []
+    let sums: Vec<u64> = []
+    Pixels { w, h, pixels, opaque, sharp_ring: ring, sharp_sums: sums }
 }
 
-/// Aloca um raster zerado do tamanho pedido.
+/// Aloca um raster zerado do tamanho pedido, com o rascunho do anel de
+/// nitidez (até 16 linhas) e das somas verticais (3 planos de u64) pronto.
+/// O render aquece sem alocar nesses buffers.
 pub fn Pixels.empty(w: u32, h: u32) -> Pixels {
     let total = w.to_u64() * h.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(total, 0u8)
-    Pixels { w, h, pixels, opaque: false }
+    let rows = std.num.min<u32>(h, SHARP_RING_ROWS)
+    let ring_len = rows.to_u64() * w.to_u64() * 4u64
+    let ring: Vec<u8> = Vec.filled(ring_len, 0u8)
+    let sums_len = w.to_u64() * 4u64 * 3u64
+    let sums: Vec<u64> = Vec.filled(sums_len, 0u64)
+    Pixels { w, h, pixels, opaque: false, sharp_ring: ring, sharp_sums: sums }
 }
 
 /// Vista emprestada do raster.
