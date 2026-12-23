@@ -58,12 +58,18 @@ if has_previous_skeleton; then
     rm -rf -- "$prev_dir"
     git worktree add --detach --quiet "$prev_dir" "$base"
     echo "bench-compare: baseline da revisão anterior $base"
-    (
-        cd "$prev_dir"
-        "$blood_bin" bench --samples "$samples" --hw --save "$baseline"
-    )
-    echo "bench-compare: comparando a revisão atual contra $base (blood bench --compare)"
-    "$blood_bin" bench --samples "$samples" --compare "$baseline" --save "$current"
+    if ( cd "$prev_dir" && "$blood_bin" bench --samples "$samples" --hw --save "$baseline" ); then
+        echo "bench-compare: comparando a revisão atual contra $base (blood bench --compare)"
+        "$blood_bin" bench --samples "$samples" --compare "$baseline" --save "$current"
+    else
+        # Revisão anterior existe mas não compila (ex.: um push que o CI reprovou
+        # e foi corrigido no commit seguinte). Não dá para bench dela; gera a
+        # baseline inicial da revisão atual e exige o compare no próximo push.
+        echo "::notice title=blood bench::Baseline da revisão anterior $base não compila; gerando baseline inicial da revisão atual. O --compare passa a ser exigido no próximo push."
+        rm -f -- "$baseline"
+        "$blood_bin" bench --samples "$samples" --hw --save "$current"
+        exit 0
+    fi
 else
     echo "::notice title=blood bench::Revisão anterior (${base:-ausente}) sem o esqueleto Blood; gerando baseline inicial. O --compare passa a ser exigido no próximo push."
     "$blood_bin" bench --samples "$samples" --hw --save "$current"
