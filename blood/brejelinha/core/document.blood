@@ -1,0 +1,302 @@
+namespace brejelinha.core
+
+pub const MAX_SHARPNESS: u8 = 100
+pub const MIN_FRAME_DELAY_MS: u32 = 20
+pub const MAX_FRAME_DELAY_MS: u32 = 655_350
+pub const MIN_SPEED_PERCENT: u16 = 25
+pub const MAX_SPEED_PERCENT: u16 = 400
+pub const DEFAULT_BORDER_WIDTH: u32 = 1
+pub const DEFAULT_UPSCALE_DENOISE: u8 = 1
+pub const DEFAULT_SPEED_PERCENT: u16 = 100
+
+/// M2 scale modes: Cobrir (Fit), Conter (Pad), Largura total (FullWidth) and
+/// Altura total (FullHeight).
+@derive(Copy, Eq, Show)
+pub enum ScaleMode {
+    Fit
+    Pad
+    FullWidth
+    FullHeight
+}
+
+pub fn ScaleMode.parse(raw: str) -> Option<ScaleMode> {
+    let s = raw.trim()
+    if s == "fit" || s == "cover" || s == "cobrir" { return .Some(.Fit) }
+    if s == "pad" || s == "contain" || s == "conter" { return .Some(.Pad) }
+    if s == "full-width" || s == "full_width" || s == "width" || s == "largura" {
+        return .Some(.FullWidth)
+    }
+    if s == "full-height" || s == "full_height" || s == "height" || s == "altura" {
+        return .Some(.FullHeight)
+    }
+    .None
+}
+
+/// A 90° rotation count; only the low two bits matter.
+@derive(Copy, Eq, Show)
+pub struct Crop {
+    pub rect: RectF
+    pub mode: ScaleMode
+    pub quarter_turns: u8
+}
+
+/// The card output size choice. Card is the canonical Mudae Carta; Custom with
+/// locked = true follows the Frame ratio.
+@derive(Copy, Eq, Show)
+pub enum OutSize {
+    Native
+    Card { scale: u8 }
+    Custom { w: u32, h: u32, locked: bool }
+}
+
+/// Straight sRGB bytes, 0..=255.
+@derive(Copy, Eq, Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn Rgb.white() -> Rgb {
+    Rgb { r: 255u8, g: 255u8, b: 255u8 }
+}
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10u8) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10u8) }
+    else { .None }
+}
+
+/// Parse `#RRGGBB` or `RRGGBB` (case-insensitive), ignoring surrounding space.
+pub fn Rgb.from_hex(raw: str) -> Option<Rgb> {
+    let s = raw.trim()
+    let b: [u8] = s
+    let off: u64 = if b.len == 7u64 && b[0] == '#' {
+        1u64
+    } else if b.len == 6u64 {
+        0u64
+    } else {
+        return .None
+    }
+    let r = hex_digit(b[off])? * 16u8 + hex_digit(b[off + 1u64])?
+    let g = hex_digit(b[off + 2u64])? * 16u8 + hex_digit(b[off + 3u64])?
+    let bl = hex_digit(b[off + 4u64])? * 16u8 + hex_digit(b[off + 5u64])?
+    .Some(Rgb { r, g, b: bl })
+}
+
+/// Border stroke stored in pixels of the 1× card. It has no upper bound: past
+/// the Frame size it fills the Frame solid.
+@derive(Copy, Eq, Show)
+pub struct Border {
+    pub color: Rgb
+    pub width: u32
+}
+
+/// waifu2x settings; off by default, denoise 0..=3, scale 1, 2 or 4.
+@derive(Copy, Eq, Show)
+pub struct Upscale {
+    pub enabled: bool
+    pub denoise: u8
+    pub scale: u8
+}
+
+pub fn Upscale.off() -> Upscale {
+    Upscale { enabled: false, denoise: DEFAULT_UPSCALE_DENOISE, scale: 1u8 }
+}
+
+/// Inclusive frame range of an animation.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u32
+    pub end: u32
+}
+
+/// Playback and export speed, stored as percent: 100 = 1×, range 25..=400.
+@derive(Copy, Eq, Show)
+pub struct Speed {
+    pub percent: u16
+}
+
+pub fn Speed.one() -> Speed {
+    Speed { percent: DEFAULT_SPEED_PERCENT }
+}
+
+/// A single animation frame edit. Only what changed is stored.
+@derive(Copy, Eq, Show)
+pub enum FrameEdit {
+    Remove { index: u32 }
+    Delay { index: u32, delay_ms: u32 }
+}
+
+/// What `Doc.normalize` needs to know about the source: dimensions and frame
+/// count (1 for a still). Pixels live in a separate depot.
+@derive(Copy, Eq, Show)
+pub struct SourceInfo {
+    pub width: u32
+    pub height: u32
+    pub frames: u32
+}
+
+pub fn SourceInfo.still(width: u32, height: u32) -> SourceInfo {
+    SourceInfo { width, height, frames: 1u32 }
+}
+
+/// Everything a person adjusts in a tile. Small, pixel-free and comparable.
+/// Values outside their ranges are repaired only by `Doc.normalize`.
+@derive(Eq)
+pub struct Doc {
+    pub ratio: Ratio
+    pub crop: Crop
+    pub pad_color: Rgb
+    pub border: Border
+    pub sharpness: u8
+    pub upscale: Upscale
+    pub trim: Option<Span>
+    pub speed: Speed
+    pub frame_edits: Vec<FrameEdit>
+    pub out: OutSize
+}
+
+pub fn Doc.default() -> Doc {
+    Doc {
+        ratio: Ratio.Mudae,
+        crop: Crop { rect: RectF.zero(), mode: ScaleMode.Fit, quarter_turns: 0u8 },
+        pad_color: Rgb.white(),
+        border: Border { color: Rgb.white(), width: DEFAULT_BORDER_WIDTH },
+        sharpness: 0u8,
+        upscale: Upscale.off(),
+        trim: .None,
+        speed: Speed.one(),
+        frame_edits: [],
+        out: OutSize.Native,
+    }
+}
+
+priv fn normalized_upscale(upscale: Upscale) -> Upscale {
+    let denoise = std.num.min<u8>(3u8, upscale.denoise)
+    let scale = if upscale.scale <= 1u8 {
+        1u8
+    } else if upscale.scale <= 2u8 {
+        2u8
+    } else {
+        4u8
+    }
+    Upscale { enabled: upscale.enabled, denoise, scale }
+}
+
+priv fn normalized_out(out: OutSize, ratio: Ratio) -> OutSize {
+    match out {
+        .Native => .Native,
+        .Card { scale } => {
+            let s = if scale == 0u8 { 1u8 } else if scale > 2u8 { 2u8 } else { scale }
+            .Card { scale: s }
+        },
+        .Custom { w, h, locked } => {
+            let ww = clamp_export_side(w)
+            if locked {
+                let r = ratio.value()
+                let safe_r = if r <= 0.0 { MUDAE_RATIO } else { r }
+                let hf = std.f64.round(ww.to_f64() / safe_r)
+                let hh = if hf < 1.0 { 1u32 } else { hf.to_u32() }
+                let (cw, ch) = clamp_export_size(ww, hh)
+                .Custom { w: cw, h: ch, locked: true }
+            } else {
+                .Custom { w: ww, h: clamp_export_side(h), locked: false }
+            }
+        },
+    }
+}
+
+priv fn normalized_trim(trim: Option<Span>, frames: u32) -> Option<Span> {
+    if frames <= 1u32 { return .None }
+    match trim {
+        .None => .None,
+        .Some(span) => {
+            let last = frames - 1u32
+            let a = if span.start > last { last } else { span.start }
+            let b = if span.end > last { last } else { span.end }
+            let lo = if a < b { a } else { b }
+            let hi = if a < b { b } else { a }
+            .Some(Span { start: lo, end: hi })
+        },
+    }
+}
+
+priv fn normalized_edits(edits: Vec<FrameEdit>, frames: u32) -> Vec<FrameEdit> {
+    let out: Vec<FrameEdit> = []
+    if frames <= 1u32 { return out }
+    let n = edits.len()
+    for i in 0..n {
+        match edits[i] {
+            .Remove { index } => {
+                if index < frames {
+                    out.push(FrameEdit.Remove { index })
+                }
+            },
+            .Delay { index, delay_ms } => {
+                if index < frames {
+                    let delay = std.num.clamp<u32>(delay_ms, MIN_FRAME_DELAY_MS, MAX_FRAME_DELAY_MS)
+                    out.push(FrameEdit.Delay { index, delay_ms: delay })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// The one entry point that repairs every out-of-range value in a Doc.
+/// Fields that are still valid are preserved; an empty or invalid crop
+/// rectangle becomes the mode's base rectangle for the source.
+pub fn Doc.normalize(doc: Doc, source: SourceInfo) -> Doc {
+    let ratio = doc.ratio.normalized()
+    let mode = doc.crop.mode
+    let quarter_turns = doc.crop.quarter_turns % 4u8
+    let bounds = rotated_size(source, quarter_turns)
+    let rect = if doc.crop.rect.is_valid() {
+        clamp_rect(bounds, ratio, mode, doc.crop.rect)
+    } else {
+        base_rect(bounds, ratio, mode)
+    }
+    let sharpness = std.num.min<u8>(MAX_SHARPNESS, doc.sharpness)
+    let speed = Speed {
+        percent: std.num.clamp<u16>(doc.speed.percent, MIN_SPEED_PERCENT, MAX_SPEED_PERCENT),
+    }
+    let frames = if source.frames == 0u32 { 1u32 } else { source.frames }
+    Doc {
+        ratio,
+        crop: Crop { rect, mode, quarter_turns },
+        pad_color: doc.pad_color,
+        border: doc.border,
+        sharpness,
+        upscale: normalized_upscale(doc.upscale),
+        trim: normalized_trim(doc.trim, frames),
+        speed,
+        frame_edits: normalized_edits(doc.frame_edits, frames),
+        out: normalized_out(doc.out, ratio),
+    }
+}
+
+/// The final PNG dimensions: Native uses the rounded crop and the 4096 cap,
+/// Card uses the Mudae Carta (falling back to Native outside the Mudae pair),
+/// and Custom uses its normalized sides.
+pub fn Doc.output_size(doc: Doc) -> (u32, u32) {
+    let ratio = doc.ratio.normalized()
+    match doc.out {
+        .Native => {
+            let (w, h) = native_size(doc.crop.rect)
+            clamp_export_size(w, h)
+        },
+        .Card { scale } => {
+            let s = if scale >= 2u8 { 2u8 } else { 1u8 }
+            match ratio.card_size(s) {
+                .Some(size) => size,
+                .None => {
+                    let (w, h) = native_size(doc.crop.rect)
+                    clamp_export_size(w, h)
+                },
+            }
+        },
+        .Custom { w, h, .. } => (clamp_export_side(w), clamp_export_side(h)),
+    }
+}

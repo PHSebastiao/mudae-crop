@@ -1,0 +1,181 @@
+namespace brejelinha.pixels
+
+/// Rotate a source image clockwise by quarter turns. Pixel-exact copy, used by
+/// the issue #35 still renderer; ticket #36/#37 owns the full geometry and
+/// sampler path.
+priv fn rotate_source(source: image.Image, turns: u8) -> image.Image {
+    let t = turns % 4u8
+    let nw: u32 = if t == 1u8 || t == 3u8 { source.h } else { source.w }
+    let nh: u32 = if t == 1u8 || t == 3u8 { source.w } else { source.h }
+    let total = nw.to_u64() * nh.to_u64() * 4u64
+    let out: Vec<u8> = Vec.filled(total, 0u8)
+    let sw = source.w.to_u64()
+    let sh = source.h.to_u64()
+    let sp = source.pixels.view_of()
+    {
+        let dp = out.slice_mut(0, total)
+        for y in 0..sh {
+            for x in 0..sw {
+                let nx: u64 = if t == 1u8 {
+                    sh - 1u64 - y
+                } else if t == 2u8 {
+                    sw - 1u64 - x
+                } else {
+                    y
+                }
+                let ny: u64 = if t == 1u8 {
+                    x
+                } else if t == 2u8 {
+                    sh - 1u64 - y
+                } else {
+                    sw - 1u64 - x
+                }
+                let si = (y * sw + x) * 4u64
+                let di = (ny * nw.to_u64() + nx) * 4u64
+                dp[di] = sp[si]
+                dp[di + 1u64] = sp[si + 1u64]
+                dp[di + 2u64] = sp[si + 2u64]
+                dp[di + 3u64] = sp[si + 3u64]
+            }
+        }
+    }
+    image.Image { w: nw, h: nh, pixels: out }
+}
+
+priv fn fill_pad(mut pixels: [u8], color: brejelinha.core.Rgb) {
+    let n = pixels.len
+    let i: u64 = 0
+    while i + 4u64 <= n {
+        pixels[i] = color.r
+        pixels[i + 1u64] = color.g
+        pixels[i + 2u64] = color.b
+        pixels[i + 3u64] = 255u8
+        i += 4u64
+    }
+}
+
+priv fn composite_source(
+    source: image.Image,
+    doc: brejelinha.core.Doc,
+    out_w: u32,
+    out_h: u32,
+    dst_x: i64,
+    dst_y: i64,
+) -> image.Image {
+    let total = out_w.to_u64() * out_h.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    let paint_pad = match doc.crop.mode {
+        brejelinha.core.ScaleMode.Fit => false,
+        _ => true,
+    }
+    if paint_pad {
+        fill_pad(mut pixels, doc.pad_color)
+    }
+    let sw = source.w.to_i64()
+    let sh = source.h.to_i64()
+    let x0 = std.num.max<i64>(0i64, dst_x)
+    let y0 = std.num.max<i64>(0i64, dst_y)
+    let x1 = std.num.min<i64>(out_w.to_i64(), dst_x + sw)
+    let y1 = std.num.min<i64>(out_h.to_i64(), dst_y + sh)
+    if x1 > x0 && y1 > y0 {
+        let src_pixels = source.pixels.view_of()
+        let src_row = source.w.to_u64() * 4u64
+        let dst_row = out_w.to_u64() * 4u64
+        let start_x = x0.to_u64()
+        let start_y = y0.to_u64()
+        let sx_base = (x0 - dst_x).to_u64()
+        let sy_base = (y0 - dst_y).to_u64()
+        let count_x = (x1 - x0).to_u64()
+        let count_y = (y1 - y0).to_u64()
+        let pad = doc.pad_color
+        let dp = pixels.slice_mut(0, total)
+        for dy in 0..count_y {
+            let oy = start_y + dy
+            let sy = sy_base + dy
+            let drow = oy * dst_row
+            let srow = sy * src_row
+            for dx in 0..count_x {
+                let ox = start_x + dx
+                let sx = sx_base + dx
+                let di = drow + ox * 4u64
+                let si = srow + sx * 4u64
+                let r = src_pixels[si]
+                let g = src_pixels[si + 1u64]
+                let b = src_pixels[si + 2u64]
+                let a = src_pixels[si + 3u64]
+                if paint_pad {
+                    if a == 255u8 {
+                        dp[di] = r
+                        dp[di + 1u64] = g
+                        dp[di + 2u64] = b
+                        dp[di + 3u64] = 255u8
+                    } else if a > 0u8 {
+                        let au = a.to_u32()
+                        let inv = 255u32 - au
+                        let out_r = (r.to_u32() * au + pad.r.to_u32() * inv + 127u32) / 255u32
+                        let out_g = (g.to_u32() * au + pad.g.to_u32() * inv + 127u32) / 255u32
+                        let out_b = (b.to_u32() * au + pad.b.to_u32() * inv + 127u32) / 255u32
+                        dp[di] = out_r.to_u8()
+                        dp[di + 1u64] = out_g.to_u8()
+                        dp[di + 2u64] = out_b.to_u8()
+                        dp[di + 3u64] = 255u8
+                    }
+                } else {
+                    dp[di] = r
+                    dp[di + 1u64] = g
+                    dp[di + 2u64] = b
+                    dp[di + 3u64] = a
+                }
+            }
+        }
+    }
+    image.Image { w: out_w, h: out_h, pixels }
+}
+
+/// Place the whole source at the crop window's scale and offset. Issue #35
+/// simplification: the source is resampled with `image.resample(..., .Bilinear)`
+/// (or copied at 1:1) and composited over the pad color; the planned per-frame
+/// Lanczos/bicubic sampler, LOD pyramid and row parallelism belong to #37.
+pub fn render_card(source: image.Image, doc: brejelinha.core.Doc) -> image.Image fails { image.Error } {
+    let (out_w, out_h) = doc.output_size()
+    let rect = doc.crop.rect
+    if !rect.is_valid() {
+        return composite_source(source, doc, out_w, out_h, 0i64, 0i64)
+    }
+    let turns = doc.crop.quarter_turns % 4u8
+    if turns == 0u8 {
+        composite_scaled(source, doc, out_w, out_h, rect, source.w, source.h)?
+    } else {
+        let rotated = rotate_source(source, turns)
+        composite_scaled(rotated, doc, out_w, out_h, rect, rotated.w, rotated.h)?
+    }
+}
+
+priv fn composite_scaled(
+    source: image.Image,
+    doc: brejelinha.core.Doc,
+    out_w: u32,
+    out_h: u32,
+    rect: brejelinha.core.RectF,
+    bounds_w: u32,
+    bounds_h: u32,
+) -> image.Image fails { image.Error } {
+    let scale_x = out_w.to_f64() / rect.w
+    let scale_y = out_h.to_f64() / rect.h
+    let raw_dest_w = std.num.max<f64>(1.0, std.f64.round(bounds_w.to_f64() * scale_x))
+    let raw_dest_h = std.num.max<f64>(1.0, std.f64.round(bounds_h.to_f64() * scale_y))
+    let snap_w = bounds_w >= 8u32 && std.f64.abs(scale_x - 1.0) <= 0.002
+        && std.f64.abs(raw_dest_w - bounds_w.to_f64()) <= 1.0
+    let snap_h = bounds_h >= 8u32 && std.f64.abs(scale_y - 1.0) <= 0.002
+        && std.f64.abs(raw_dest_h - bounds_h.to_f64()) <= 1.0
+    let dest_w = if snap_w { bounds_w } else { raw_dest_w.to_u32() }
+    let dest_h = if snap_h { bounds_h } else { raw_dest_h.to_u32() }
+    let dst_x = std.f64.round(-rect.x * scale_x).to_i64()
+    let dst_y = std.f64.round(-rect.y * scale_y).to_i64()
+    if dest_w == source.w && dest_h == source.h {
+        composite_source(source, doc, out_w, out_h, dst_x, dst_y)
+    } else {
+        let scaled = image.resample(source, dest_w, dest_h, image.Filter.Bilinear)?
+        composite_source(scaled, doc, out_w, out_h, dst_x, dst_y)
+    }
+}

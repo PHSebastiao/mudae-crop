@@ -1,0 +1,171 @@
+namespace brejelinha.tests
+
+priv fn corpus_card(
+    name: str,
+    ratio: brejelinha.core.Ratio,
+    mode: brejelinha.core.ScaleMode,
+    out: brejelinha.core.OutSize,
+) -> brejelinha.CardResult needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read("../bench/corpus/$name")?
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = ratio
+    doc.crop.mode = mode
+    doc.out = out
+    brejelinha.encode_card(bytes, doc)?
+}
+
+priv fn card_matches(
+    name: str,
+    ratio: brejelinha.core.Ratio,
+    mode: brejelinha.core.ScaleMode,
+    out: brejelinha.core.OutSize,
+    width: u32,
+    height: u32,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let card = corpus_card(name, ratio, mode, out)?
+    if card.width != width || card.height != height { return false }
+    let decoded = image.decode(card.bytes, image.Caps.default())?
+    decoded.w == width && decoded.h == height
+}
+
+priv fn parse_render(args: [str]) -> Option<brejelinha.RenderRequest> {
+    let action = try {
+        brejelinha.parse_args(args)?
+    } catch {
+        brejelinha.CliError { .. } => return .None,
+    }
+    match action {
+        .Render { request } => .Some(request),
+        _ => .None,
+    }
+}
+
+priv fn parse_fails(args: [str]) -> bool {
+    try {
+        let _ = brejelinha.parse_args(args)?
+        false
+    } catch {
+        brejelinha.CliError { .. } => true,
+    }
+}
+
+test "CLI renders every corpus PNG at its own M1 ratio" {
+    provide { std.sys.SystemFs } {
+        let fit = brejelinha.core.ScaleMode.Fit
+        let native = brejelinha.core.OutSize.Native
+        assert card_matches("png-9x14-portrait-450x700.png",
+            brejelinha.core.Ratio.Mudae, fit, native, 450u32, 700u32)?
+        assert card_matches("png-14x9-landscape-700x450.png",
+            brejelinha.core.Ratio.MudaeLandscape, fit, native, 700u32, 450u32)?
+        assert card_matches("png-4x5-portrait-800x1000.png",
+            brejelinha.core.Ratio.R4x5, fit, native, 800u32, 1000u32)?
+        assert card_matches("png-3x4-portrait-900x1200.png",
+            brejelinha.core.Ratio.R3x4, fit, native, 900u32, 1200u32)?
+        assert card_matches("png-2x3-portrait-1000x1500.png",
+            brejelinha.core.Ratio.R2x3, fit, native, 1000u32, 1500u32)?
+        assert card_matches("png-1x1-square-800x800.png",
+            brejelinha.core.Ratio.Square, fit, native, 800u32, 800u32)?
+        assert card_matches("png-16x9-landscape-1920x1080.png",
+            brejelinha.core.Ratio.R16x9, fit, native, 1920u32, 1080u32)?
+        assert card_matches("png-21x9-wide-1680x720.png",
+            brejelinha.core.Ratio.R21x9, fit, native, 1680u32, 720u32)?
+        assert card_matches("png-alpha-square-512x512.png",
+            brejelinha.core.Ratio.Square, fit, native, 512u32, 512u32)?
+    }
+}
+
+test "CLI draws the four M2 modes with the expected dimensions" {
+    provide { std.sys.SystemFs } {
+        let name = "png-alpha-square-512x512.png"
+        let ratio = brejelinha.core.Ratio.R16x9
+        let native = brejelinha.core.OutSize.Native
+        assert card_matches(name, ratio, brejelinha.core.ScaleMode.Fit, native, 512u32, 288u32)?
+        assert card_matches(name, ratio, brejelinha.core.ScaleMode.Pad, native, 910u32, 512u32)?
+        assert card_matches(name, ratio, brejelinha.core.ScaleMode.FullWidth, native, 512u32, 288u32)?
+        assert card_matches(name, ratio, brejelinha.core.ScaleMode.FullHeight, native, 910u32, 512u32)?
+    }
+}
+
+test "CLI handles invert, custom ratio, pad colour, card and custom outputs" {
+    provide { std.sys.SystemFs } {
+        let fit = brejelinha.core.ScaleMode.Fit
+        let pad = brejelinha.core.ScaleMode.Pad
+        let native = brejelinha.core.OutSize.Native
+        let card1 = brejelinha.core.OutSize.Card { scale: 1u8 }
+        let card2 = brejelinha.core.OutSize.Card { scale: 2u8 }
+        let custom = brejelinha.core.OutSize.Custom { w: 300u32, h: 200u32, locked: false }
+
+        assert card_matches("png-9x14-portrait-450x700.png",
+            brejelinha.core.Ratio.MudaeLandscape, fit, native, 450u32, 289u32)?
+        assert card_matches("png-9x14-portrait-450x700.png",
+            brejelinha.core.Ratio.Custom { w: 5u32, h: 7u32 }, fit, native, 450u32, 630u32)?
+        assert card_matches("png-1x1-square-800x800.png",
+            brejelinha.core.Ratio.Mudae, pad, native, 800u32, 1244u32)?
+        assert card_matches("png-1x1-square-800x800.png",
+            brejelinha.core.Ratio.Mudae, pad, card1, 225u32, 350u32)?
+        assert card_matches("png-1x1-square-800x800.png",
+            brejelinha.core.Ratio.Mudae, pad, card2, 450u32, 700u32)?
+        assert card_matches("png-1x1-square-800x800.png",
+            brejelinha.core.Ratio.R16x9, fit, custom, 300u32, 200u32)?
+
+        // Pad colour reaches the PNG through the full CLI path.
+        let bytes = std.sys.Fs.read("../bench/corpus/png-1x1-square-800x800.png")?
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = brejelinha.core.Ratio.Mudae
+        doc.crop.mode = pad
+        doc.pad_color = brejelinha.core.Rgb { r: 16u8, g: 32u8, b: 48u8 }
+        let rendered = brejelinha.encode_card(bytes, doc)?
+        assert rendered.width == 800u32 && rendered.height == 1244u32
+        let decoded = image.decode(rendered.bytes, image.Caps.default())?
+        assert decoded.w == 800u32 && decoded.h == 1244u32
+        assert decoded.pixels[0] == 16u8 && decoded.pixels[1] == 32u8
+            && decoded.pixels[2] == 48u8 && decoded.pixels[3] == 255u8
+    }
+}
+
+test "CLI parses help, version, flags and rejects bad usage" {
+    let help = brejelinha.parse_args(["--help"])?
+    match help {
+        .Help => (),
+        _ => assert false,
+    }
+    let version = brejelinha.parse_args(["--version"])?
+    match version {
+        .Version => (),
+        _ => assert false,
+    }
+    let req = match parse_render([
+        "render", "in.png", "out.png",
+        "--ratio", "16:9", "--invert", "--mode", "pad",
+        "--out", "card2", "--pad", "#102030",
+    ]) {
+        .Some(r) => r,
+        .None => { assert false; return },
+    }
+    assert req.input == "in.png" && req.output == "out.png"
+    assert req.doc.ratio == brejelinha.core.Ratio.R9x16
+    assert req.doc.crop.mode == brejelinha.core.ScaleMode.Pad
+    assert req.doc.out == brejelinha.core.OutSize.Card { scale: 2u8 }
+    assert req.doc.pad_color == brejelinha.core.Rgb { r: 16u8, g: 32u8, b: 48u8 }
+
+    let custom = match parse_render([
+        "render", "in.png", "out.png", "--ratio", "7:5", "--out", "300X200",
+    ]) {
+        .Some(r) => r,
+        .None => { assert false; return },
+    }
+    assert custom.doc.ratio == brejelinha.core.Ratio.Custom { w: 7u32, h: 5u32 }
+    assert custom.doc.out
+        == brejelinha.core.OutSize.Custom { w: 300u32, h: 200u32, locked: false }
+
+    assert parse_fails([])
+    assert parse_fails(["open", "in.png"])
+    assert parse_fails(["render", "in.png"])
+    assert parse_fails(["render", "in.png", "out.png", "--ratio"])
+    assert parse_fails(["render", "in.png", "out.png", "--ratio", "0:0"])
+    assert parse_fails(["render", "in.png", "out.png", "--mode", "stretch"])
+    assert parse_fails(["render", "in.png", "out.png", "--out", "huge"])
+    assert parse_fails(["render", "in.png", "out.png", "--pad", "red"])
+    assert parse_fails(["render", "in.png", "out.png", "--nope"])
+    assert parse_fails(["render", "in.png", "out.png", "extra.png"])
+}

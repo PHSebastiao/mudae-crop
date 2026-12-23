@@ -1,0 +1,8 @@
+/// Pure core rules: the document, M1 proportions, M2 scale geometry and the
+/// single normalization entry point. No capabilities, no pixels.
+Package {
+    name: "brejelinha.core"
+    src: "."
+    caps: []
+    test_caps: []
+}

@@ -1,0 +1,13 @@
+/// Frame drawing. Issue #35 ships the simplified end-to-end still renderer on
+/// the Blood `image` package; ticket #37 replaces it with the planned sampler
+/// (Lanczos/bicubic, premultiplied alpha, LOD pyramid and row parallelism).
+Package {
+    name: "brejelinha.pixels"
+    src: "."
+    caps: [.Scheduler]
+    test_caps: []
+    deps: [
+        Dep { name: "brejelinha.core" },
+        Dep { name: "image", source: .Blood, caps: [] },
+    ]
+}
