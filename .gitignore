@@ -15,7 +15,6 @@
 
 # Local spec/docs and harness state (not part of the repository)
 /docs/
-/AGENTS.md
 /GLOSSARY.md
 .pi
 *.local
