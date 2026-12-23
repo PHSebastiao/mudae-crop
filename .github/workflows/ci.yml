@@ -205,7 +205,7 @@ jobs:
         shell: bash
         env:
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
-          BENCH_SAMPLES: '5'
+          BENCH_SAMPLES: '9'
         run: bash ci/bench-compare.sh
 
       - name: Upload bench baseline

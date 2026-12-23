@@ -80,7 +80,8 @@ antigo (`release.yml`, tags `v*`) saiu da branch; push na branch não publica re
   Linux (`perf_event_paranoid=1`). Qualquer regressão que o `--compare` reprove (exit 2) falha o
   job; no Blood 0.0.19 o portão determinístico de instruções é 3%, alocações/cópias têm limites
   próprios e parede/RSS entram como suspeita acima de 10% (confirmação em 3 passadas, 12% para
-  parede). O placeholder é `brejelinha.core.bench_skeleton_loop`; a Etapa 1 troca por
-  benchmarks reais de render/paleta/PNG/GIF. No primeiro push de uma branch sem esqueleto na
-  revisão anterior, o script salva o baseline inicial e avisa (o `--compare` passa a valer no
-  push seguinte).
+  parede). Em runners sem PMU (que devolvem `insts` nulo), o script também compara `median_ns`
+  entre as duas execuções e falha acima de 10% de piora. O placeholder é
+  `brejelinha.core.bench_skeleton_loop`; a Etapa 1 troca por benchmarks reais de
+  render/paleta/PNG/GIF. No primeiro push de uma branch sem esqueleto na revisão anterior, o
+  script salva o baseline inicial e avisa (o `--compare` passa a valer no push seguinte).
