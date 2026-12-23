@@ -1,0 +1,41 @@
+/// Idioma ativo em execução. O objeto fica no estado do app; mudar o idioma
+/// incrementa `revision` para o próximo quadro saber que deve repintar. Como a
+/// tela guarda `TextRef` e resolve no desenho, vale na hora, sem reiniciar.
+namespace brejelinha.i18n
+
+@derive(Copy, Eq)
+pub struct Active {
+    priv locale: Locale,
+    priv revision: u64,
+}
+
+pub fn Active.new(locale: Locale) -> Active {
+    Active { locale, revision: 0 }
+}
+
+pub fn Active.locale(active: Active) -> Locale {
+    active.locale
+}
+
+pub fn Active.revision(active: Active) -> u64 {
+    active.revision
+}
+
+/// Troca o idioma. Devolve `true` só quando mudou de fato; a revisão avança em
+/// cada troca real para a interface saber que precisa redesenhar.
+pub fn Active.set_locale(mut active: Active, locale: Locale) -> bool {
+    if active.locale == locale { return false }
+    active.locale = locale
+    active.revision += 1
+    true
+}
+
+/// Resolve uma chave no idioma ativo.
+pub fn Active.text(active: Active, key: Key) -> str {
+    pattern(active.locale, key)
+}
+
+/// Resolve uma `TextRef` no idioma ativo.
+pub fn Active.render(active: Active, text: TextRef) -> str {
+    render(active.locale, text)
+}

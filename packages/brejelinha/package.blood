@@ -24,13 +24,13 @@ Package {
     batches: [
         Batch {
             name: "brejelinha"
-            include: ["packages/brejelinha/*.blood"]
-            exclude: ["packages/brejelinha/*_tests.blood"]
+            include: ["packages/brejelinha/*.blood", "packages/brejelinha/i18n/*.blood"]
+            exclude: ["packages/brejelinha/*_tests.blood", "packages/brejelinha/i18n/*_tests.blood"]
         }
         Batch {
             name: "tests"
             marks: [.Test, .Leaf]
-            include: ["packages/brejelinha/*_tests.blood"]
+            include: ["packages/brejelinha/*_tests.blood", "packages/brejelinha/i18n/*_tests.blood"]
         }
     ]
 }

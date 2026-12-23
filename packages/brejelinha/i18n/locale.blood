@@ -1,0 +1,108 @@
+/// Idiomas da interface: os seis da spec, a detecção pelo idioma do sistema e os
+/// nomes que cada idioma usa para si mesmo.
+namespace brejelinha.i18n
+
+@derive(Copy, Eq)
+pub enum Locale {
+    PtBr,
+    En,
+    Es,
+    Ru,
+    Ja,
+    ZhHans,
+}
+
+/// Identificador canônico gravado em `settings.json` e mostrado ao lado do nome.
+pub fn Locale.tag(locale: Locale) -> str {
+    match locale {
+        .PtBr => "pt-BR",
+        .En => "en",
+        .Es => "es",
+        .Ru => "ru",
+        .Ja => "ja",
+        .ZhHans => "zh-Hans",
+    }
+}
+
+/// Endônimo: quem se perdeu no idioma errado precisa reconhecer a própria opção.
+pub fn Locale.endonym(locale: Locale) -> str {
+    match locale {
+        .PtBr => "Português",
+        .En => "English",
+        .Es => "Español",
+        .Ru => "Русский",
+        .Ja => "日本語",
+        .ZhHans => "中文",
+    }
+}
+
+/// Os seis idiomas, na ordem do seletor.
+pub fn Locale.all() -> Vec<Locale> {
+    let all: Vec<Locale> = []
+    all.push(Locale.PtBr)
+    all.push(Locale.En)
+    all.push(Locale.Es)
+    all.push(Locale.Ru)
+    all.push(Locale.Ja)
+    all.push(Locale.ZhHans)
+    all
+}
+
+/// Lê o valor já gravado em `settings.json`. Só aceita o identificador canônico:
+/// qualquer outra coisa é um campo inválido e cai na detecção, como no original.
+pub fn Locale.from_saved_tag(tag: str) -> Option<Locale> {
+    if tag == "pt-BR" { return .Some(.PtBr) }
+    if tag == "en" { return .Some(.En) }
+    if tag == "es" { return .Some(.Es) }
+    if tag == "ru" { return .Some(.Ru) }
+    if tag == "ja" { return .Some(.Ja) }
+    if tag == "zh-Hans" { return .Some(.ZhHans) }
+    .None
+}
+
+/// Mapeia uma etiqueta do sistema (`pt-BR`, `pt_PT.UTF-8`, `es-419`, `zh-TW`)
+/// para um dos seis idiomas. Só o subtag de idioma decide: todo `pt-*` vira
+/// pt-BR e todo `zh-*` vira chinês simplificado. Desconhecido ou vazio cai em
+/// inglês.
+pub fn detect(tag: Option<str>) -> Locale {
+    let raw: str = match tag {
+        .Some(value) => value.trim(),
+        .None => "",
+    }
+    if raw.len() == 0 { return .En }
+    let end: u64 = loop (i: u64 = 0) {
+        if i >= raw.len() { break i }
+        let b: u8 = raw.byte(i)
+        if b == '-' || b == '_' || b == '.' || b == '@' { break i }
+        continue(i + 1)
+    }
+    if end == 0 { return .En }
+    let subtag: str = std.text.ascii_lower_str(raw[0..end].clone())
+    if subtag == "pt" { return .PtBr }
+    if subtag == "en" { return .En }
+    if subtag == "es" { return .Es }
+    if subtag == "ru" { return .Ru }
+    if subtag == "ja" { return .Ja }
+    if subtag == "zh" { return .ZhHans }
+    .En
+}
+
+/// Etiqueta de idioma do sistema. No Linux lê a precedência POSIX
+/// (`LC_ALL`, `LC_MESSAGES`, `LANG`); no Windows a camada `brejelinha.os` deve
+/// fornecer a etiqueta nativa e passá-la direto a `detect`/`startup`. O fallback
+/// por ambiente existe para quando a camada nativa ainda não está ligada.
+pub fn system_tag() -> Option<str> needs { std.sys.Env } {
+    let names: [str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"]
+    for name in names {
+        if std.sys.Env.var(name) is .Some(value) {
+            let trimmed: str = value.trim()
+            if trimmed.len() > 0 { return .Some(trimmed) }
+        }
+    }
+    .None
+}
+
+/// Atalho para a primeira abertura: detecta a etiqueta do ambiente.
+pub fn detect_from_env() -> Locale needs { std.sys.Env } {
+    detect(system_tag())
+}

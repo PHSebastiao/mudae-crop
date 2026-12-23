@@ -1,0 +1,112 @@
+/// Escolha inicial do idioma e persistência em `settings.json`.
+///
+/// Regra: o valor salvo manda sozinho; o sistema só é consultado quando o
+/// arquivo ainda não tem um `language` válido. Nesse caso `needs_save` volta
+/// verdadeiro para o boot gravar a escolha uma única vez. Depois disso, mudar o
+/// idioma do sistema não altera mais o app — só Configurações → Idioma muda.
+namespace brejelinha.i18n
+
+/// Resultado da abertura: o idioma a usar e se a escolha detectada precisa ser
+/// gravada agora.
+@derive(Copy, Eq)
+pub struct Startup {
+    pub locale: Locale,
+    pub needs_save: bool,
+}
+
+/// Decide o idioma da abertura a partir do valor salvo (já validado) e da
+/// etiqueta do sistema. Só consulta o sistema quando não há valor salvo.
+pub fn startup(saved: Option<Locale>, system_tag: Option<str>) -> Startup {
+    if saved is .Some(locale) {
+        return Startup { locale, needs_save: false }
+    }
+    Startup { locale: detect(system_tag), needs_save: true }
+}
+
+/// Lê o campo `language` de um JSON de configurações. Ausente, inválido ou JSON
+/// quebrado vira `.None`; os outros campos não importam aqui.
+pub fn saved_language(settings_json: str) -> Option<Locale> {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(settings_json)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if parsed.get_view("language") is .Some(value) {
+        if value.as_str_view() is .Some(tag) {
+            return Locale.from_saved_tag(tag.to_owned())
+        }
+    }
+    .None
+}
+
+/// Mesma decisão de `startup`, lendo o valor salvo do texto do `settings.json`.
+pub fn startup_from_json(settings_json: Option<str>, system_tag: Option<str>) -> Startup {
+    let saved: Option<Locale> = match settings_json {
+        .Some(text) => saved_language(text),
+        .None => .None,
+    }
+    startup(saved, system_tag)
+}
+
+/// Devolve o JSON de configurações com `language` definido, preservando os
+/// demais campos do objeto. Texto inválido ou que não seja objeto começa um
+/// objeto novo só com `language`.
+pub fn with_language(settings_json: Option<str>, locale: Locale) -> str {
+    let out = std.json.object()
+    match settings_json {
+        .Some(text) => {
+            let parsed: std.json.Value = try {
+                std.json.Value.parse(text)?
+            } catch {
+                std.json.Bad { .. } => .Null,
+            }
+            match move parsed {
+                .Object { keys, values } => {
+                    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                    for i in 0..n {
+                        if keys[i] != "language" {
+                            out.push(keys[i], values[i])
+                        }
+                    }
+                }
+                .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {}
+            }
+        }
+        .None => {}
+    }
+    out.push("language", .Str { value: Locale.tag(locale) })
+    std.json.encode(std.json.ObjectBuilder.finish(move out))
+}
+
+priv fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+priv fn write_settings(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}
+
+/// Resolve a abertura lendo `settings.json` do disco. Arquivo ausente ou
+/// ilegível conta como "ainda não tem idioma": detecta e pede para salvar.
+pub fn load_startup(path: str, system_tag: Option<str>) -> Startup needs { std.sys.Fs } {
+    startup_from_json(read_settings(path), system_tag)
+}
+
+/// Grava a escolha detectada apenas na primeira abertura (`needs_save`). Nas
+/// seguintes não toca no arquivo.
+pub fn persist_startup(path: str, choice: Startup) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !choice.needs_save { return }
+    let text: str = with_language(read_settings(path), choice.locale)
+    write_settings(path, text)?
+}
+
+/// Troca explícita feita pela pessoa em Configurações: grava sempre,
+/// preservando o resto do arquivo.
+pub fn save_language(path: str, locale: Locale) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text: str = with_language(read_settings(path), locale)
+    write_settings(path, text)?
+}

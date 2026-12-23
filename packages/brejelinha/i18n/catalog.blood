@@ -1,0 +1,15 @@
+/// Despacho por idioma. Cada idioma tem o seu `match` exaustivo em
+/// `messages_<idioma>.blood`; aqui só escolhemos qual catálogo consultar.
+namespace brejelinha.i18n
+
+/// Texto do catálogo para `key` no idioma pedido, sem interpolar parâmetros.
+pub fn pattern(locale: Locale, key: Key) -> str {
+    match locale {
+        .PtBr => pt_br(key),
+        .En => en(key),
+        .Es => es(key),
+        .Ru => ru(key),
+        .Ja => ja(key),
+        .ZhHans => zh_hans(key),
+    }
+}

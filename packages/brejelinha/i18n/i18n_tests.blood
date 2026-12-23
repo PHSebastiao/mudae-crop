@@ -1,0 +1,277 @@
+/// Testes do framework de idiomas, exercitados pela API pública.
+namespace brejelinha.i18n.tests
+
+priv fn placeholders_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '{' {
+            let j: u64 = i + 1
+            while j < s.len() && s.byte(j) != '}' {
+                j += 1
+            }
+            if j < s.len() && j > i + 1 {
+                let name: str = s[i + 1..j].clone()
+                if !out.contains(name.clone()) {
+                    out.push(name)
+                }
+            }
+            i = j + 1
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn same_placeholders(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for name in a {
+        if !b.contains(name) { return false }
+    }
+    true
+}
+
+test "every key resolves in all six languages" {
+    let keys = brejelinha.i18n.Key.all()
+    let locales = brejelinha.i18n.Locale.all()
+    assert keys.len() == 619
+    assert locales.len() == 6
+    for locale in locales {
+        for key in keys {
+            let text: str = brejelinha.i18n.pattern(locale, key)
+            assert text.len() > 0
+        }
+    }
+    assert brejelinha.i18n.pattern(.PtBr, .SettingsTitle) == "Configurações"
+    assert brejelinha.i18n.pattern(.En, .SettingsTitle) == "Settings"
+    assert brejelinha.i18n.pattern(.Es, .SettingsTitle) == "Configuración"
+    assert brejelinha.i18n.pattern(.Ru, .SettingsTitle) == "Настройки"
+    assert brejelinha.i18n.pattern(.Ja, .SettingsTitle) == "設定"
+    assert brejelinha.i18n.pattern(.ZhHans, .SettingsTitle) == "设置"
+}
+
+test "all translations keep the reference placeholders" {
+    let keys = brejelinha.i18n.Key.all()
+    for key in keys {
+        let want = placeholders_of(brejelinha.i18n.pattern(.PtBr, key))
+        for locale in brejelinha.i18n.Locale.all() {
+            let got = placeholders_of(brejelinha.i18n.pattern(locale, key))
+            assert same_placeholders(want, got)
+        }
+    }
+}
+
+test "placeholders interpolate text, numbers and nested refs" {
+    let row = brejelinha.i18n.TextRef.new(.ExportRowMeta)
+        .text("format", "PNG")
+        .uint("width", 450)
+        .uint("height", 700)
+        .text("size", "3,2 MB")
+    assert brejelinha.i18n.render(.PtBr, row) == "PNG · 450×700 · 3,2 MB"
+    assert brejelinha.i18n.render(.En, row) == "PNG · 450×700 · 3,2 MB"
+    assert brejelinha.i18n.render(.Ru, row) == "PNG · 450×700 · 3,2 MB"
+
+    let counts = brejelinha.i18n.TextRef.new(.AppImagesLoaded).uint("count", 3)
+    assert brejelinha.i18n.render(.PtBr, counts) == "3 imagens carregadas."
+    assert brejelinha.i18n.render(.Ru, counts) == "Загружено изображений: 3."
+    assert brejelinha.i18n.render(.Ja, counts) == "3 枚の画像を読み込みました。"
+    assert brejelinha.i18n.render(.ZhHans, counts) == "已加载 3 张图片。"
+
+    let signed = brejelinha.i18n.TextRef.new(.NoticeBusy).text("x", "1").int("n", -3)
+    assert brejelinha.i18n.render(.PtBr, signed) == "Termine a operação em andamento antes de começar outra."
+
+    let partial = brejelinha.i18n.TextRef.new(.ExportRowMeta).text("format", "GIF")
+    let missing: str = brejelinha.i18n.render(.PtBr, partial)
+    assert missing.starts_with("GIF · ")
+    assert missing.contains("{width}")
+    assert missing.contains("{size}")
+
+    let detail = brejelinha.i18n.TextRef.new(.DownloadNotFound)
+    let notice = brejelinha.i18n.TextRef.new(.NoticeUnknown).ref("detail", detail)
+    assert brejelinha.i18n.render(.PtBr, notice) == "Algo deu errado. O link não existe (404). Confira o endereço."
+    assert brejelinha.i18n.render(.Ja, notice) == "問題が発生しました。リンクが存在しません（404）。アドレスを確認してください。"
+    let named = brejelinha.i18n.TextRef.new(.ImagechestTooLargeNamed).text("name", "carta.png")
+    assert brejelinha.i18n.render(.En, named) == "\"carta.png\" is over 20 MB, the Image Chest limit per file. Reduce the scale or optimize the file."
+
+    let rate = brejelinha.i18n.TextRef.new(.ImagechestRateLimited).uint("seconds", 30)
+    assert brejelinha.i18n.render(.PtBr, rate) == "O Image Chest está limitando os pedidos. Tente de novo em 30s."
+    assert brejelinha.i18n.render(.Es, rate).contains("30s.")
+}
+
+test "runtime language switch re-renders existing text and bumps revision" {
+    let active = brejelinha.i18n.Active.new(.PtBr)
+    let title = brejelinha.i18n.TextRef.new(.SettingsTitle)
+    let note = brejelinha.i18n.TextRef.new(.AppImagesLoaded).uint("count", 3)
+    assert active.locale() == .PtBr
+    assert active.revision() == 0
+    assert active.render(title) == "Configurações"
+    assert active.render(note) == "3 imagens carregadas."
+
+    assert active.set_locale(.Ja)
+    assert active.locale() == .Ja
+    assert active.revision() == 1
+    assert active.render(title) == "設定"
+    assert active.render(note) == "3 枚の画像を読み込みました。"
+    assert active.text(.CommonClose) == "閉じる"
+
+    assert !active.set_locale(.Ja)
+    assert active.revision() == 1
+    assert active.set_locale(.ZhHans)
+    assert active.revision() == 2
+    assert active.render(title) == "设置"
+}
+
+test "detects by language subtag and falls back to English" {
+    assert brejelinha.i18n.detect(.None) == .En
+    assert brejelinha.i18n.detect(.Some("")) == .En
+    assert brejelinha.i18n.detect(.Some("   ")) == .En
+    assert brejelinha.i18n.detect(.Some("pt-BR")) == .PtBr
+    assert brejelinha.i18n.detect(.Some("pt-PT")) == .PtBr
+    assert brejelinha.i18n.detect(.Some("pt_BR.UTF-8")) == .PtBr
+    assert brejelinha.i18n.detect(.Some("ES-419")) == .Es
+    assert brejelinha.i18n.detect(.Some("ru_RU.UTF-8")) == .Ru
+    assert brejelinha.i18n.detect(.Some("ja-JP")) == .Ja
+    assert brejelinha.i18n.detect(.Some("zh-TW")) == .ZhHans
+    assert brejelinha.i18n.detect(.Some("zh-Hans")) == .ZhHans
+    assert brejelinha.i18n.detect(.Some("zh")) == .ZhHans
+    assert brejelinha.i18n.detect(.Some("en-US")) == .En
+    assert brejelinha.i18n.detect(.Some("fr-FR")) == .En
+    assert brejelinha.i18n.detect(.Some("de")) == .En
+    assert brejelinha.i18n.detect(.Some("C")) == .En
+
+    assert brejelinha.i18n.Locale.from_saved_tag("pt-BR") == .Some(.PtBr)
+    assert brejelinha.i18n.Locale.from_saved_tag("en") == .Some(.En)
+    assert brejelinha.i18n.Locale.from_saved_tag("es") == .Some(.Es)
+    assert brejelinha.i18n.Locale.from_saved_tag("ru") == .Some(.Ru)
+    assert brejelinha.i18n.Locale.from_saved_tag("ja") == .Some(.Ja)
+    assert brejelinha.i18n.Locale.from_saved_tag("zh-Hans") == .Some(.ZhHans)
+    assert brejelinha.i18n.Locale.from_saved_tag("pt-br") == .None
+    assert brejelinha.i18n.Locale.from_saved_tag("fr") == .None
+    assert brejelinha.i18n.Locale.from_saved_tag("") == .None
+}
+
+test "locale tags and endonyms are stable" {
+    assert brejelinha.i18n.Locale.PtBr.tag() == "pt-BR"
+    assert brejelinha.i18n.Locale.En.tag() == "en"
+    assert brejelinha.i18n.Locale.Es.tag() == "es"
+    assert brejelinha.i18n.Locale.Ru.tag() == "ru"
+    assert brejelinha.i18n.Locale.Ja.tag() == "ja"
+    assert brejelinha.i18n.Locale.ZhHans.tag() == "zh-Hans"
+    assert brejelinha.i18n.Locale.PtBr.endonym() == "Português"
+    assert brejelinha.i18n.Locale.En.endonym() == "English"
+    assert brejelinha.i18n.Locale.Es.endonym() == "Español"
+    assert brejelinha.i18n.Locale.Ru.endonym() == "Русский"
+    assert brejelinha.i18n.Locale.Ja.endonym() == "日本語"
+    assert brejelinha.i18n.Locale.ZhHans.endonym() == "中文"
+}
+
+test "system language is used only on first launch" {
+    let first = brejelinha.i18n.startup(.None, .Some("ru-RU"))
+    assert first.locale == .Ru
+    assert first.needs_save
+
+    let second = brejelinha.i18n.startup(.Some(.Ru), .Some("de-DE"))
+    assert second.locale == .Ru
+    assert !second.needs_save
+
+    let saved_ja = brejelinha.i18n.startup(.Some(.Ja), .Some("pt-BR"))
+    assert saved_ja.locale == .Ja
+    assert !saved_ja.needs_save
+
+    let valid = brejelinha.i18n.startup_from_json(.Some("{\"language\":\"zh-Hans\"}"), .Some("ru-RU"))
+    assert valid.locale == .ZhHans
+    assert !valid.needs_save
+
+    let invalid = brejelinha.i18n.startup_from_json(.Some("{\"language\":\"xx\"}"), .Some("es-ES"))
+    assert invalid.locale == .Es
+    assert invalid.needs_save
+
+    let missing = brejelinha.i18n.startup_from_json(.Some("{\"border\":1}"), .None)
+    assert missing.locale == .En
+    assert missing.needs_save
+
+    let broken = brejelinha.i18n.startup_from_json(.Some("{"), .Some("pt-PT"))
+    assert broken.locale == .PtBr
+    assert broken.needs_save
+}
+
+test "environment detection follows POSIX locale precedence" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.unset("LC_ALL")
+        std.sys.Env.Test.unset("LC_MESSAGES")
+        std.sys.Env.Test.unset("LANG")
+        assert brejelinha.i18n.system_tag() == .None
+        assert brejelinha.i18n.detect_from_env() == .En
+
+        std.sys.Env.Test.set("LANG", "ja_JP.UTF-8")
+        assert brejelinha.i18n.system_tag() == .Some("ja_JP.UTF-8")
+        assert brejelinha.i18n.detect_from_env() == .Ja
+
+        std.sys.Env.Test.set("LC_MESSAGES", "ru_RU.UTF-8")
+        assert brejelinha.i18n.detect_from_env() == .Ru
+
+        std.sys.Env.Test.set("LC_ALL", "zh_CN.UTF-8")
+        assert brejelinha.i18n.detect_from_env() == .ZhHans
+
+        std.sys.Env.Test.set("LC_ALL", "")
+        assert brejelinha.i18n.detect_from_env() == .Ru
+    }
+}
+
+test "saved language persists and later system changes do not override it" {
+    provide { std.sys.MemFs } {
+        let path = "/settings.json"
+        std.sys.write_text(path, "{\"borderWidth\":2,\"language\":\"en\"}")?
+
+        let first = brejelinha.i18n.load_startup(path, .Some("es-ES"))
+        assert first.locale == .En
+        assert !first.needs_save
+
+        brejelinha.i18n.save_language(path, .ZhHans)?
+        let raw: str = std.sys.Fs.read_text(path)?
+        assert raw.contains("\"language\":\"zh-Hans\"")
+        assert raw.contains("\"borderWidth\":2")
+
+        let next = brejelinha.i18n.load_startup(path, .Some("pt-BR"))
+        assert next.locale == .ZhHans
+        assert !next.needs_save
+    }
+}
+
+test "first launch with no settings file detects, saves once, then keeps it" {
+    provide { std.sys.MemFs } {
+        let path = "/settings.json"
+        let first = brejelinha.i18n.load_startup(path, .Some("pt-BR"))
+        assert first.locale == .PtBr
+        assert first.needs_save
+        brejelinha.i18n.persist_startup(path, first)?
+        let raw: str = std.sys.Fs.read_text(path)?
+        assert raw.contains("\"language\":\"pt-BR\"")
+
+        let second = brejelinha.i18n.load_startup(path, .Some("ja-JP"))
+        assert second.locale == .PtBr
+        assert !second.needs_save
+        brejelinha.i18n.persist_startup(path, second)?
+        let raw2: str = std.sys.Fs.read_text(path)?
+        assert raw2 == raw
+    }
+}
+
+test "settings JSON patch preserves other fields and drops duplicate language" {
+    let raw = brejelinha.i18n.with_language(
+        .Some("{\"a\":1,\"language\":\"en\",\"language\":\"es\",\"b\":\"x\"}"),
+        .Ja,
+    )
+    assert brejelinha.i18n.saved_language(raw) == .Some(.Ja)
+    assert raw.contains("\"a\":1")
+    assert raw.contains("\"b\":\"x\"")
+    assert !raw.contains("\"language\":\"en\"")
+
+    let fresh = brejelinha.i18n.with_language(.None, .Ru)
+    assert fresh == "{\"language\":\"ru\"}"
+    assert brejelinha.i18n.saved_language(fresh) == .Some(.Ru)
+    assert brejelinha.i18n.saved_language("not json") == .None
+    assert brejelinha.i18n.saved_language("{}") == .None
+    assert brejelinha.i18n.saved_language("{\"language\":42}") == .None
+}

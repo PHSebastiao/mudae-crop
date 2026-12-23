@@ -20,3 +20,8 @@
 .pi
 *.local
 .DS_Store
+
+# Sobras locais do app original (builds antigos mantidos em disco)
+node_modules/
+dist-portable/
+src-tauri/
