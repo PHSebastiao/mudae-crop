@@ -68,35 +68,35 @@ test "placeholders interpolate text, numbers and nested refs" {
         .uint("width", 450)
         .uint("height", 700)
         .text("size", "3,2 MB")
-    assert brejelinha.i18n.render(.PtBr, row) == "PNG · 450×700 · 3,2 MB"
-    assert brejelinha.i18n.render(.En, row) == "PNG · 450×700 · 3,2 MB"
-    assert brejelinha.i18n.render(.Ru, row) == "PNG · 450×700 · 3,2 MB"
+    assert brejelinha.i18n.render_text(.PtBr, row) == "PNG · 450×700 · 3,2 MB"
+    assert brejelinha.i18n.render_text(.En, row) == "PNG · 450×700 · 3,2 MB"
+    assert brejelinha.i18n.render_text(.Ru, row) == "PNG · 450×700 · 3,2 MB"
 
     let counts = brejelinha.i18n.TextRef.new(.AppImagesLoaded).uint("count", 3)
-    assert brejelinha.i18n.render(.PtBr, counts) == "3 imagens carregadas."
-    assert brejelinha.i18n.render(.Ru, counts) == "Загружено изображений: 3."
-    assert brejelinha.i18n.render(.Ja, counts) == "3 枚の画像を読み込みました。"
-    assert brejelinha.i18n.render(.ZhHans, counts) == "已加载 3 张图片。"
+    assert brejelinha.i18n.render_text(.PtBr, counts) == "3 imagens carregadas."
+    assert brejelinha.i18n.render_text(.Ru, counts) == "Загружено изображений: 3."
+    assert brejelinha.i18n.render_text(.Ja, counts) == "3 枚の画像を読み込みました。"
+    assert brejelinha.i18n.render_text(.ZhHans, counts) == "已加载 3 张图片。"
 
     let signed = brejelinha.i18n.TextRef.new(.NoticeBusy).text("x", "1").int("n", -3)
-    assert brejelinha.i18n.render(.PtBr, signed) == "Termine a operação em andamento antes de começar outra."
+    assert brejelinha.i18n.render_text(.PtBr, signed) == "Termine a operação em andamento antes de começar outra."
 
     let partial = brejelinha.i18n.TextRef.new(.ExportRowMeta).text("format", "GIF")
-    let missing: str = brejelinha.i18n.render(.PtBr, partial)
+    let missing: str = brejelinha.i18n.render_text(.PtBr, partial)
     assert missing.starts_with("GIF · ")
     assert missing.contains("{width}")
     assert missing.contains("{size}")
 
     let detail = brejelinha.i18n.TextRef.new(.DownloadNotFound)
     let notice = brejelinha.i18n.TextRef.new(.NoticeUnknown).ref("detail", detail)
-    assert brejelinha.i18n.render(.PtBr, notice) == "Algo deu errado. O link não existe (404). Confira o endereço."
-    assert brejelinha.i18n.render(.Ja, notice) == "問題が発生しました。リンクが存在しません（404）。アドレスを確認してください。"
+    assert brejelinha.i18n.render_text(.PtBr, notice) == "Algo deu errado. O link não existe (404). Confira o endereço."
+    assert brejelinha.i18n.render_text(.Ja, notice) == "問題が発生しました。リンクが存在しません（404）。アドレスを確認してください。"
     let named = brejelinha.i18n.TextRef.new(.ImagechestTooLargeNamed).text("name", "carta.png")
-    assert brejelinha.i18n.render(.En, named) == "\"carta.png\" is over 20 MB, the Image Chest limit per file. Reduce the scale or optimize the file."
+    assert brejelinha.i18n.render_text(.En, named) == "\"carta.png\" is over 20 MB, the Image Chest limit per file. Reduce the scale or optimize the file."
 
     let rate = brejelinha.i18n.TextRef.new(.ImagechestRateLimited).uint("seconds", 30)
-    assert brejelinha.i18n.render(.PtBr, rate) == "O Image Chest está limitando os pedidos. Tente de novo em 30s."
-    assert brejelinha.i18n.render(.Es, rate).contains("30s.")
+    assert brejelinha.i18n.render_text(.PtBr, rate) == "O Image Chest está limitando os pedidos. Tente de novo em 30s."
+    assert brejelinha.i18n.render_text(.Es, rate).contains("30s.")
 }
 
 test "runtime language switch re-renders existing text and bumps revision" {

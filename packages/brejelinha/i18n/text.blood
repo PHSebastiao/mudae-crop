@@ -65,7 +65,10 @@ pub fn TextRef.ref(move t: TextRef, name: str, value: TextRef) -> TextRef {
 
 /// Resolve `text` no idioma pedido, substituindo cada `{nome}` parametrizado.
 /// Parâmetro ausente deixa o `{nome}` no lugar, de propósito.
-pub fn render(locale: Locale, text: TextRef) -> str {
+/// O nome é `render_text`, não `render`: no compilador do seed oficial
+/// v0.0.19 (Linux), um método `Active.render` sombreia a função livre de
+/// mesmo nome dentro do namespace; o build do 0154c82c aceita os dois.
+pub fn render_text(locale: Locale, text: TextRef) -> str {
     render_depth(locale, text, 0)
 }
 

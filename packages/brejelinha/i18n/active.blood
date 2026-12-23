@@ -37,5 +37,5 @@ pub fn Active.text(active: Active, key: Key) -> str {
 
 /// Resolve uma `TextRef` no idioma ativo.
 pub fn Active.render(active: Active, text: TextRef) -> str {
-    render(active.locale, text)
+    render_text(active.locale, text)
 }
