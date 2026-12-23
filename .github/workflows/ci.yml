@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       blood_g1_run_id:
-        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com os artefatos blood-linux-x86_64 e blood-windows-x86_64 (padrão: 51449870448)'
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com os artefatos blood-linux-x86_64 e blood-windows-x86_64 (padrão: 51462803539)'
         required: false
-        default: '51449870448'
+        default: '51462803539'
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51449870448' }}
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51462803539' }}
 
 jobs:
   linux:
