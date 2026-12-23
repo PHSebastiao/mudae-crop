@@ -302,3 +302,25 @@ int32_t brejelinha_os_dialog_open_file(
     return -2;
 #endif
 }
+
+int32_t brejelinha_os_locale_tag(uint8_t *out, uint64_t out_cap) {
+#if defined(_WIN32)
+    if (out == NULL || out_cap == 0u || out_cap > (uint64_t)INT32_MAX) return -1;
+    WCHAR locale[LOCALE_NAME_MAX_LENGTH];
+    int wlen = GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH);
+    if (wlen <= 1) return -1;
+    int n = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, locale, wlen - 1, NULL, 0, NULL, NULL
+    );
+    if (n <= 0 || (uint64_t)n >= out_cap) return -1;
+    int wrote = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, locale, wlen - 1, (char *)out, n, NULL, NULL
+    );
+    if (wrote != n) return -1;
+    return (int32_t)n;
+#else
+    (void)out;
+    (void)out_cap;
+    return -1;
+#endif
+}

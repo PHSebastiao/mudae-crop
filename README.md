@@ -115,8 +115,9 @@ a #37/#38/#41:
   `ui.canvas`), o convite "Solte, cole ou abra uma imagem" (chave nova `EmptyInvite` nos seis
   catálogos) e o botão `Abrir` (`AppOpen`), com alvo de 36 pt de altura, fundo `accent` e texto
   `accent_ink`. Ctrl+O (`Mods { cmd: true }`, o modificador primário em Windows/Linux) dispara
-  o mesmo pedido. O idioma vem de `brejelinha.i18n.detect_from_env()` e todo texto é resolvido
-  pelo `Active` no desenho.
+  o mesmo pedido. O idioma vem da etiqueta nativa do Windows
+  (`brejelinha.os.system_language_tag`, `GetUserDefaultLocaleName`) com queda para o ambiente
+  POSIX, e todo texto é resolvido pelo `Active` no desenho.
 - **Diálogo nativo:** o botão apenas marca `open_requested` em `on`; o laço da janela chama
   `brejelinha.os.Dialogs.open_file` (título `DialogOpenMedia`, filtro `DialogMediaFilter`,
   extensões de mídia) e guarda o primeiro caminho escolhido em `State.picked_path`, mostrado

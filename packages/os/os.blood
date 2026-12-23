@@ -1,8 +1,9 @@
 /// `brejelinha.os`: definição dos serviços e camadas nativas (spec §4 e §13).
 ///
-/// Esqueleto da issue #29 + diálogo nativo da issue #43:
+/// Esqueleto da issue #29 + diálogo nativo e idioma do sistema da issue #43:
 /// - Etapa 2: `Dialogs` (camada Windows em C com `IFileOpenDialog`; Linux
-///   entra na #44); `Http` (curl do sistema), `Clip` e `Shelf`;
+///   entra na #44), etiqueta de idioma do Windows (`GetUserDefaultLocaleName`);
+///   `Http` (curl do sistema), `Clip` e `Shelf`;
 /// - Etapa 3: `VideoTool` (ffprobe/ffmpeg) e `Upscaler` (waifu2x);
 /// - Etapa 5: `Secrets` (DPAPI no Windows, `secret-tool` no Linux) e `FileDrop`;
 /// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
@@ -33,10 +34,32 @@ pub extern service Native {
         extensions_nl: [u8],
         mut out: [u8],
     ) -> i32 = "brejelinha_os_dialog_open_file"
+
+    fn locale_tag(mut out: [u8]) -> i32 = "brejelinha_os_locale_tag"
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
 pub const DIALOG_PATH_CAP: u64 = 65536u64
+
+/// Etiqueta de idioma do sistema (ex.: `pt-BR`). `None` quando a plataforma
+/// ainda não a expõe; o app cai na detecção por ambiente.
+pub fn system_language_tag() -> Option<str> needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(64u64)
+    let dst: [u8] = raw.slice_mut(0u64, 64u64)
+    let rc: i32 = Native.locale_tag(mut dst)
+    if rc <= 0 { return .None }
+    let len: u64 = rc.to_u64()
+    if len >= 64u64 { return .None }
+    let tag: Option<str> = try {
+        .Some(std.bytes.Bytes.to_str_range(raw, 0u64, len)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match tag {
+        .Some(value) => if value.len() == 0u64 { .None } else { .Some(value) },
+        .None => .None,
+    }
+}
 
 /// Versão da ABI C do esqueleto, vinda de `native/brejelinha_os.c`.
 pub fn abi_version() -> u32 needs { Native } {

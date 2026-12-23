@@ -196,11 +196,18 @@ priv fn elapsed_ms(from_ns: u64, to_ns: u64) -> u64 {
     if to_ns > from_ns { (to_ns - from_ns) / 1_000_000u64 } else { 0u64 }
 }
 
+priv fn startup_locale() -> brejelinha.i18n.Locale needs { brejelinha.os.Native, std.sys.Env } {
+    match brejelinha.os.system_language_tag() {
+        .Some(tag) => brejelinha.i18n.detect(.Some(tag)),
+        .None => brejelinha.i18n.detect_from_env(),
+    }
+}
+
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, brejelinha.os.Dialogs, std.sys.Env, std.sys.Stdio } {
+pub fn run() -> u8 needs { ui.WindowHost, brejelinha.os.Dialogs, brejelinha.os.Native, std.sys.Env, std.sys.Stdio } {
     let diag = diag_enabled()
-    let locale = brejelinha.i18n.detect_from_env()
+    let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
     let sh = ui.Window.open(
         WINDOW_W,
