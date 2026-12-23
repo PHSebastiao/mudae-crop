@@ -1,0 +1,507 @@
+// Portao G3 (issue #31): mede o custo real de enviar uma textura nova a cada quadro
+// no Windows (D3D12 via `pkg/ui`), em 450x700 e 1 MP, por 60 s.
+//
+// Descartavel de proposito: fica fora do app (Brejelinha) e so existe para o teste do
+// portao. O laco segue o harness do G2 (`tools/g2/main.blood`) e o exemplo `ui.smoke`
+// do proprio Blood: `ui.Window.open`, `ui.Scene.open`, `step_with`, `present`,
+// `poll_window`, `replace_image`/`upload_external`, `present_offscreen` e `read_pixels`.
+//
+// Cada quadro apresentado cria/envia uma textura nova (slot rotativo entre 3, como
+// no desenho da previa: "o bloco ativo alterna entre tres texturas") com conteudo
+// diferente a cada quadro (faixa movel colorida + contador unico nos primeiros bytes).
+// O harness se auto-verifica: le de volta dois solidos (vermelho e verde) pelo alvo
+// offscreen para provar que o envio nao e cache e que a nova textura chega a GPU.
+namespace g3
+
+pub const W_PT: f32 = 800.0
+pub const H_PT: f32 = 600.0
+pub const TITLE: str = "Blood G3 Per-Frame Texture Harness"
+
+pub const DEFAULT_SECONDS: u64 = 60u64
+pub const WARMUP_FRAMES: u64 = 120u64
+pub const FRAME_NS: u64 = 16_666_667u64
+pub const SAMPLE_CAP: u64 = 40_000u64
+pub const BAND_ROWS: u64 = 8u64
+
+pub const NS_PER_US: u64 = 1_000u64
+pub const NS_PER_MS: u64 = 1_000_000u64
+
+/// Tolerancia de ruido do working set entre o inicio e o fim dos 60 s (4 MiB).
+pub const MEM_TOLERANCE_BYTES: u64 = 4_000_000u64
+/// Teto sanidade para picos transitorios de working set durante a serie (16 MiB).
+pub const MEM_TRANSIENT_CEILING_BYTES: u64 = 16_000_000u64
+/// Teto de crescimento do heap Blood durante a serie (1 MiB).
+pub const HEAP_TOLERANCE_BYTES: u64 = 1_000_000u64
+/// Piso de quadros por segundo sustentado (alvo 60 Hz; 58 fps deixa folga de timer).
+pub const MIN_FPS_MILLI: u64 = 58_000u64
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Quit }
+
+@derive(Copy)
+pub struct State {
+    image: ui.ImageId = ui.ImageId { raw: 0u32 }
+    frame: u64 = 0u64
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.image("frame", ui.Size { w: W_PT, h: H_PT }, s.image)
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+priv fn parse_dec(s: str) -> u64 {
+    let v: u64 = 0u64
+    for i in 0..s.len {
+        let c: u8 = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            v = v * 10u64 + (c - 48u8).to_u64()
+        }
+    }
+    v
+}
+
+/// Preenche o buffer uma vez com um padrao de base nao trivial.
+priv fn fill_initial(mut pixels: buf<u8>, w: u64, h: u64) {
+    for y in 0..h {
+        for x in 0..w {
+            let off: u64 = (y * w + x) * 4u64
+            let v: u8 = (((x ^ y) & 255u64)).to_u8()
+            pixels.set(off, v)
+            pixels.set(off + 1u64, (255u64 - v.to_u64()).to_u8())
+            pixels.set(off + 2u64, ((x + y) & 255u64).to_u8())
+            pixels.set(off + 3u64, 255u8)
+        }
+    }
+}
+
+/// Preenche o buffer inteiro com uma cor solida (RGBA8). Usado na auto-verificacao.
+priv fn fill_solid(mut pixels: buf<u8>, total: u64, r: u8, g: u8, b: u8, a: u8) {
+    let i: u64 = 0u64
+    while i + 4u64 <= total {
+        pixels.set(i, r)
+        pixels.set(i + 1u64, g)
+        pixels.set(i + 2u64, b)
+        pixels.set(i + 3u64, a)
+        i += 4u64
+    }
+}
+
+/// Muda o conteudo do buffer a cada quadro: uma faixa de 8 linhas colorida percorre a
+/// imagem e os primeiros bytes carregam o numero do quadro (conteudo unico por quadro).
+priv fn stamp_pattern(mut pixels: buf<u8>, w: u64, h: u64, frame: u64) {
+    let r: u8 = ((frame * 53u64 + 17u64) & 255u64).to_u8()
+    let g: u8 = ((frame * 97u64 + 43u64) & 255u64).to_u8()
+    let b: u8 = ((frame * 193u64 + 89u64) & 255u64).to_u8()
+    let span: u64 = if h > BAND_ROWS { h - BAND_ROWS } else { 1u64 }
+    let y0: u64 = (frame * 13u64) % span
+    for y in y0..(y0 + BAND_ROWS) {
+        for x in 0..w {
+            let off: u64 = (y * w + x) * 4u64
+            pixels.set(off, r)
+            pixels.set(off + 1u64, g)
+            pixels.set(off + 2u64, b)
+            pixels.set(off + 3u64, 255u8)
+        }
+    }
+    pixels.set(0u64, (frame & 255u64).to_u8())
+    pixels.set(1u64, ((frame >> 8u64) & 255u64).to_u8())
+    pixels.set(2u64, ((frame >> 16u64) & 255u64).to_u8())
+    pixels.set(3u64, 255u8)
+}
+
+/// Envia o buffer como textura nova, alternando 3 slots:
+/// - modo `image`: `Window.replace_image` (imagem interna do `pkg/ui`);
+/// - modo `external`: `Window.upload_external` + `ImageId.external` (slot externo).
+priv fn upload_one(
+    mut sh: ui.Window,
+    mut ids: [ui.ImageId; 3],
+    external: bool,
+    index: u64,
+    mut pixels: buf<u8>,
+    w: u64,
+    h: u64,
+) -> (bool, ui.ImageId) needs { ui.WindowHost } {
+    let total: u64 = w * h * 4u64
+    let view: [u8] = std.buf.slice_u8(pixels, 0u64, total)
+    let slot_i: u64 = index % 3u64
+    if external {
+        let raw: u32 = (slot_i + 1u64).to_u32()
+        let slot: ui.ExternalSlot = ui.ExternalSlot { raw }
+        let ok: bool = sh.upload_external(slot, view, w, h, ui.PixelOrder.Rgba8)
+        (ok, ui.ImageId.external(slot))
+    } else {
+        let img: ui.ImageId = sh.replace_image(ids[slot_i], view, w, h)
+        let ok: bool = !img.is_none()
+        if ok { ids[slot_i] = img }
+        (ok, img)
+    }
+}
+
+/// Le um pixel do centro do alvo offscreen e devolve `(ok, b, g, r, a)` em BGRA8.
+priv fn read_center_bgra(sh: ui.Window) -> (bool, u64, u64, u64, u64) needs { ui.WindowHost } {
+    let sz = sh.pixel_size()
+    if sz.is_empty() { return (false, 0u64, 0u64, 0u64, 0u64) }
+    let total: u64 = sz.byte_len()
+    let bgra: buf<u8> = std.buf.filled<u8>(total, 0u8)
+    let got = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut bgra, 0u64, total)
+        sh.read_pixels(mut dst)
+    }
+    if got != total { return (false, 0u64, 0u64, 0u64, 0u64) }
+    let pw: u64 = sz.w.to_u64()
+    let ph: u64 = sz.h.to_u64()
+    if pw == 0u64 || ph == 0u64 { return (false, 0u64, 0u64, 0u64, 0u64) }
+    let off: u64 = ((ph / 2u64) * pw + (pw / 2u64)) * 4u64
+    (true, bgra.get(off).to_u64(), bgra.get(off + 1u64).to_u64(), bgra.get(off + 2u64).to_u64(), bgra.get(off + 3u64).to_u64())
+}
+
+priv fn percentile(sorted: Vec<u64>, p: u64) -> u64 {
+    let n: u64 = sorted.len()
+    if n == 0u64 { return 0u64 }
+    let idx: u64 = ((n - 1u64) * p) / 100u64
+    sorted[idx]
+}
+
+pub fn run() -> u8
+    needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+{
+    let args: Vec<str> = std.os.args()
+    let size_name: str = "450x700"
+    let tw: u64 = 450u64
+    let th: u64 = 700u64
+    let threshold_us: u64 = 2_000u64
+    let seconds: u64 = DEFAULT_SECONDS
+    let external: bool = false
+    if args.len() > 0u64 {
+        if args[0u64] == "1000x1000" || args[0u64] == "1mp" || args[0u64] == "1024x1024" {
+            size_name = args[0u64]
+            tw = 1000u64
+            th = 1000u64
+            if args[0u64] == "1024x1024" { tw = 1024u64; th = 1024u64 }
+            threshold_us = 4_000u64
+        } else if args[0u64] == "450x700" {
+            size_name = "450x700"
+        } else if args[0u64] == "64x64" {
+            size_name = "64x64"
+            tw = 64u64
+            th = 64u64
+        } else if args[0u64] == "16x16" {
+            size_name = "16x16"
+            tw = 16u64
+            th = 16u64
+        }
+    }
+    if args.len() > 1u64 {
+        let parsed: u64 = parse_dec(args[1u64])
+        if parsed > 0u64 { seconds = parsed }
+    }
+    if args.len() > 2u64 {
+        if args[2u64] == "external" { external = true }
+    }
+    let mode_name: str = if external { "external" } else { "image" }
+    let total: u64 = tw * th * 4u64
+    let threshold_ns: u64 = threshold_us * NS_PER_US
+    let duration_ns: u64 = seconds * 1_000_000_000u64
+    std.sys.Stdio.eprintln("g3: config size=${size_name} w=$tw h=$th bytes=$total mode=$mode_name seconds=$seconds warmup_frames=$WARMUP_FRAMES target_us=$threshold_us window=${W_PT.to_u32()}x${H_PT.to_u32()}")
+    std.sys.Stdio.eprintln("g3: start target_os=${std.os.target_os()} main_tid=${std.perf.thread_id()}")
+
+    let open_start = std.sys.Clock.now()
+    let sh = ui.Window.open(W_PT, H_PT, TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let open_ms = (std.sys.Clock.now() - open_start) / NS_PER_MS
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("g3: result FAIL reason=window_open_failed exit=2")
+        return 2u8
+    }
+    let px = sh.pixel_size()
+    std.sys.Stdio.eprintln("g3: window opened=true open_ms=$open_ms pixel_size=${px.w}x${px.h} external_cap=${sh.has_cap(ui.CAP_EXTERNAL_TEX)}")
+    if external && !sh.has_cap(ui.CAP_EXTERNAL_TEX) {
+        sh.close()
+        std.sys.Stdio.eprintln("g3: result FAIL reason=external_cap_missing exit=4")
+        return 4u8
+    }
+
+    let w = ui.Scene.open<Msg>(64u64, W_PT, H_PT)
+    let text = ui.OutlineText { advance: 8.5 }
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        64u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+    let pixels: buf<u8> = std.buf.filled<u8>(total, 0u8)
+    let ids: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    let state: State = State { image: ui.ImageId.none(), frame: 0u64 }
+
+    // --- Auto-verificacao: vermelho solido, depois verde solido, lidos de volta do alvo. ---
+    fill_solid(mut pixels, total, 255u8, 0u8, 0u8, 255u8)
+    let red_up = upload_one(mut sh, mut ids, external, 0u64, mut pixels, tw, th)
+    state.image = red_up.1
+    ui.Scene.invalidate(mut w)
+    let red_kind = w.step_with(state, mut sh, text, draw)
+    let red_drawn: bool = false
+    if !(red_kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present_offscreen(mut w, red_kind, w.wants_frame())
+        red_drawn = true
+    }
+    let red_px = read_center_bgra(sh)
+    let red_ok: bool = red_up.0 && red_drawn && red_px.0
+        && red_px.3 > 200u64 && red_px.1 < 60u64 && red_px.2 < 60u64
+
+    fill_solid(mut pixels, total, 0u8, 255u8, 0u8, 255u8)
+    let green_up = upload_one(mut sh, mut ids, external, 1u64, mut pixels, tw, th)
+    state.image = green_up.1
+    ui.Scene.invalidate(mut w)
+    let green_kind = w.step_with(state, mut sh, text, draw)
+    let green_drawn: bool = false
+    if !(green_kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present_offscreen(mut w, green_kind, w.wants_frame())
+        green_drawn = true
+    }
+    let green_px = read_center_bgra(sh)
+    let green_ok: bool = green_up.0 && green_drawn && green_px.0
+        && green_px.2 > 200u64 && green_px.1 < 60u64 && green_px.3 < 60u64
+    let content_changed: bool = red_ok && green_ok
+        && (red_px.3 != green_px.3 || red_px.2 != green_px.2 || red_px.1 != green_px.1)
+    std.sys.Stdio.eprintln("g3: selfcheck red_ok=$red_ok green_ok=$green_ok changed=$content_changed red_bgra=${red_px.1},${red_px.2},${red_px.3},${red_px.4} green_bgra=${green_px.1},${green_px.2},${green_px.3},${green_px.4}")
+    if !content_changed {
+        sh.close()
+        std.sys.Stdio.eprintln("g3: result FAIL reason=selfcheck_failed exit=3")
+        return 3u8
+    }
+
+    fill_initial(mut pixels, tw, th)
+
+    let upload_samples: Vec<u64> = Vec.with_capacity<u64>(SAMPLE_CAP)
+    let present_samples: Vec<u64> = Vec.with_capacity<u64>(SAMPLE_CAP)
+
+    let measuring: bool = false
+    let done: bool = false
+    let frame_seq: u64 = 0u64
+    let warmup_count: u64 = 0u64
+    let warmup_fail: u64 = 0u64
+    let next_frame_ns: u64 = std.perf.now_ns()
+    let measure_start_ns: u64 = 0u64
+    let measure_end_ns: u64 = 0u64
+    let next_rss_ns: u64 = 0u64
+    let q1_ns: u64 = 0u64
+    let q2_ns: u64 = 0u64
+    let q3_ns: u64 = 0u64
+    let rss_start: u64 = 0u64
+    let rss_end: u64 = 0u64
+    let rss_q1: u64 = 0u64
+    let rss_q2: u64 = 0u64
+    let rss_q3: u64 = 0u64
+    let rss_min: u64 = 0u64
+    let rss_max: u64 = 0u64
+    let rss_samples: u64 = 0u64
+    let peak_start: u64 = 0u64
+    let peak_end: u64 = 0u64
+    let heap_bytes_start: u64 = 0u64
+    let heap_allocs_start: u64 = 0u64
+    let iterations: u64 = 0u64
+    let frames: u64 = 0u64
+    let upload_fail: u64 = 0u64
+    let upload_over: u64 = 0u64
+    let upload_sum_ns: u64 = 0u64
+    let present_sum_ns: u64 = 0u64
+    let stamp_sum_ns: u64 = 0u64
+    let stamp_max_ns: u64 = 0u64
+    let step_sum_ns: u64 = 0u64
+    let step_max_ns: u64 = 0u64
+    let closed: bool = false
+
+    while !done {
+        let now0 = std.perf.now_ns()
+        if measuring && now0 >= measure_end_ns {
+            break
+        }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 64u64)
+        let n = sh.poll_window(0u64, mut into, mut w, text)
+        let now1 = std.perf.now_ns()
+        let wait_ns: u64 = if next_frame_ns > now1 { next_frame_ns - now1 } else { 0u64 }
+        if measuring && wait_ns > 0u64 {
+            let rem_end: u64 = if measure_end_ns > now1 { measure_end_ns - now1 } else { 0u64 }
+            if wait_ns > rem_end { wait_ns = rem_end }
+        }
+        if wait_ns > 0u64 {
+            std.time.sleep(std.time.nanos(wait_ns))
+        }
+        let now2 = std.perf.now_ns()
+        if measuring && now2 >= measure_end_ns {
+            break
+        }
+
+        let stamp0 = std.perf.now_ns()
+        stamp_pattern(mut pixels, tw, th, frame_seq)
+        let stamp1 = std.perf.now_ns()
+        let stamp_ns: u64 = if stamp1 >= stamp0 { stamp1 - stamp0 } else { 0u64 }
+
+        let up0 = std.perf.now_ns()
+        let up = upload_one(mut sh, mut ids, external, frame_seq, mut pixels, tw, th)
+        let up1 = std.perf.now_ns()
+        let up_ns: u64 = if up1 >= up0 { up1 - up0 } else { 0u64 }
+        if up.0 {
+            state.image = up.1
+        }
+
+        state.frame = frame_seq
+        ui.Scene.invalidate(mut w)
+        let step0 = std.perf.now_ns()
+        let kind = w.step_with(state, mut sh, text, draw)
+        let step1 = std.perf.now_ns()
+        let step_ns: u64 = if step1 >= step0 { step1 - step0 } else { 0u64 }
+
+        let presented_frame: bool = !(kind is ui.engine.FrameKind.Idle)
+        let pres0 = std.perf.now_ns()
+        if presented_frame {
+            let _ = sh.present(mut w, kind, w.wants_frame())
+        }
+        let pres1 = std.perf.now_ns()
+        let pres_ns: u64 = if presented_frame && pres1 >= pres0 { pres1 - pres0 } else { 0u64 }
+
+        if measuring {
+            iterations += 1u64
+            if !up.0 { upload_fail += 1u64 }
+            upload_sum_ns += up_ns
+            if up_ns > threshold_ns { upload_over += 1u64 }
+            upload_samples.push(up_ns)
+            stamp_sum_ns += stamp_ns
+            if stamp_ns > stamp_max_ns { stamp_max_ns = stamp_ns }
+            step_sum_ns += step_ns
+            if step_ns > step_max_ns { step_max_ns = step_ns }
+            if presented_frame {
+                frames += 1u64
+                present_sum_ns += pres_ns
+                present_samples.push(pres_ns)
+            }
+            let after_ns = std.perf.now_ns()
+            if after_ns >= next_rss_ns {
+                rss_samples += 1u64
+                let rs: u64 = std.perf.rss_bytes() ?? 0u64
+                if rs > 0u64 {
+                    if rss_max == 0u64 || rs > rss_max { rss_max = rs }
+                    if rss_min == 0u64 || rs < rss_min { rss_min = rs }
+                    if rss_q1 == 0u64 {
+                        if after_ns >= q1_ns { rss_q1 = rs }
+                    }
+                    if rss_q2 == 0u64 {
+                        if after_ns >= q2_ns { rss_q2 = rs }
+                    }
+                    if rss_q3 == 0u64 {
+                        if after_ns >= q3_ns { rss_q3 = rs }
+                    }
+                }
+                next_rss_ns += 1_000_000_000u64
+            }
+        } else {
+            warmup_count += 1u64
+            if !up.0 { warmup_fail += 1u64 }
+            if warmup_count >= WARMUP_FRAMES {
+                measuring = true
+                measure_start_ns = std.perf.now_ns()
+                measure_end_ns = measure_start_ns + duration_ns
+                next_frame_ns = measure_start_ns
+                next_rss_ns = measure_start_ns + 1_000_000_000u64
+                q1_ns = measure_start_ns + duration_ns / 4u64
+                q2_ns = measure_start_ns + duration_ns / 2u64
+                q3_ns = measure_start_ns + (duration_ns / 4u64) * 3u64
+                rss_start = std.perf.rss_bytes() ?? 0u64
+                rss_min = rss_start
+                rss_max = rss_start
+                peak_start = std.perf.peak_rss_bytes() ?? 0u64
+                heap_bytes_start = std.perf.heap_bytes()
+                heap_allocs_start = std.perf.heap_allocs()
+                std.sys.Stdio.eprintln("g3: measure start rss_bytes=$rss_start peak_rss_bytes=$peak_start heap_bytes=$heap_bytes_start heap_allocs=$heap_allocs_start")
+            }
+        }
+        frame_seq += 1u64
+        next_frame_ns += FRAME_NS
+        let after_frame = std.perf.now_ns()
+        if next_frame_ns < after_frame { next_frame_ns = after_frame }
+    }
+
+    let measure_end_actual_ns = std.perf.now_ns()
+    let elapsed_ns: u64 = if measure_end_actual_ns > measure_start_ns { measure_end_actual_ns - measure_start_ns } else { 0u64 }
+    rss_end = std.perf.rss_bytes() ?? 0u64
+    peak_end = std.perf.peak_rss_bytes() ?? 0u64
+    let heap_bytes_end: u64 = std.perf.heap_bytes()
+    let heap_allocs_end: u64 = std.perf.heap_allocs()
+    let heap_bytes_delta: u64 = if heap_bytes_end >= heap_bytes_start { heap_bytes_end - heap_bytes_start } else { 0u64 }
+    let heap_allocs_delta: u64 = if heap_allocs_end >= heap_allocs_start { heap_allocs_end - heap_allocs_start } else { 0u64 }
+
+    upload_samples.sort()
+    present_samples.sort()
+    let upload_n: u64 = upload_samples.len()
+    let present_n: u64 = present_samples.len()
+    let upload_min: u64 = if upload_n > 0u64 { upload_samples[0u64] } else { 0u64 }
+    let upload_p50: u64 = percentile(upload_samples, 50u64)
+    let upload_p95: u64 = percentile(upload_samples, 95u64)
+    let upload_max: u64 = percentile(upload_samples, 100u64)
+    let upload_mean: u64 = if upload_n > 0u64 { upload_sum_ns / upload_n } else { 0u64 }
+    let present_min: u64 = if present_n > 0u64 { present_samples[0u64] } else { 0u64 }
+    let present_p50: u64 = percentile(present_samples, 50u64)
+    let present_p95: u64 = percentile(present_samples, 95u64)
+    let present_max: u64 = percentile(present_samples, 100u64)
+    let present_mean: u64 = if present_n > 0u64 { present_sum_ns / present_n } else { 0u64 }
+    let stamp_mean: u64 = if iterations > 0u64 { stamp_sum_ns / iterations } else { 0u64 }
+    let step_mean: u64 = if iterations > 0u64 { step_sum_ns / iterations } else { 0u64 }
+    let fps_milli: u64 = if elapsed_ns > 0u64 { (frames * 1_000_000_000_000u64) / elapsed_ns } else { 0u64 }
+    let elapsed_ms: u64 = elapsed_ns / NS_PER_MS
+    let rss_delta: i64 = rss_end.to_i64() - rss_start.to_i64()
+
+    let _ = sh.present_offscreen(mut w, ui.engine.FrameKind.Paint, false)
+    let shot_path: str = "g3-harness-window.png"
+    let shot_ok: bool = sh.screenshot(shot_path)
+    sh.close()
+    closed = !sh.is_open()
+
+    std.sys.Stdio.eprintln("g3: selfcheck_ok=$content_changed warmup_frames=$warmup_count warmup_fail=$warmup_fail")
+    std.sys.Stdio.eprintln("g3: upload count=$upload_n fail=$upload_fail over=$upload_over min_ns=$upload_min p50_ns=$upload_p50 p95_ns=$upload_p95 max_ns=$upload_max mean_ns=$upload_mean")
+    std.sys.Stdio.eprintln("g3: present count=$present_n min_ns=$present_min p50_ns=$present_p50 p95_ns=$present_p95 max_ns=$present_max mean_ns=$present_mean")
+    std.sys.Stdio.eprintln("g3: other stamp_mean_ns=$stamp_mean stamp_max_ns=$stamp_max_ns step_mean_ns=$step_mean step_max_ns=$step_max_ns")
+    std.sys.Stdio.eprintln("g3: frames presented=$frames iterations=$iterations elapsed_ms=$elapsed_ms fps_milli=$fps_milli")
+    std.sys.Stdio.eprintln("g3: memory rss_start=$rss_start rss_q1=$rss_q1 rss_q2=$rss_q2 rss_q3=$rss_q3 rss_end=$rss_end rss_min=$rss_min rss_max=$rss_max delta=$rss_delta rss_samples=$rss_samples peak_start=$peak_start peak_end=$peak_end")
+    std.sys.Stdio.eprintln("g3: memory heap_bytes_start=$heap_bytes_start heap_bytes_end=$heap_bytes_end heap_bytes_delta=$heap_bytes_delta heap_allocs_delta=$heap_allocs_delta")
+    std.sys.Stdio.eprintln("g3: screenshot path=$shot_path ok=$shot_ok closed=$closed")
+
+    let upload_ok: bool = upload_n > 0u64 && upload_fail == 0u64 && upload_p95 <= threshold_ns
+    let fps_ok: bool = fps_milli >= MIN_FPS_MILLI
+    let memory_ok: bool = rss_start > 0u64 && rss_end > 0u64
+        && rss_end <= rss_start + MEM_TOLERANCE_BYTES
+        && rss_max <= rss_start + MEM_TRANSIENT_CEILING_BYTES
+        && heap_bytes_delta <= HEAP_TOLERANCE_BYTES
+    let pass: bool = content_changed
+        && closed
+        && warmup_fail == 0u64
+        && iterations > 0u64
+        && frames == iterations
+        && upload_ok
+        && fps_ok
+        && memory_ok
+    std.sys.Stdio.eprintln("g3: checks upload_ok=$upload_ok fps_ok=$fps_ok memory_ok=$memory_ok closed=$closed")
+    if pass {
+        std.sys.Stdio.eprintln("g3: result PASS exit=0")
+        0u8
+    } else {
+        std.sys.Stdio.eprintln("g3: result FAIL reason=check_failed exit=10")
+        10u8
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.sys.SystemEnv,
+        std.os.Libc,
+    } {
+        g3.run()
+    }
+}
