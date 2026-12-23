@@ -1,0 +1,355 @@
+// Portao G2 (issue #30): prova que `pkg/ui` abre janela, aceita teclado e mouse, roda
+// quadros, fecha limpo e acorda por `post_event` chamado de uma tarefa em segundo plano.
+//
+// Descartavel de proposito: fica fora do app (Brejelinha) e so existe para o teste do
+// portao. O desenho e o laco seguem o exemplo `ui.smoke` do proprio Blood
+// (`pkg/ui/examples/smoke.blood`): `ui.Window.open`, `ui.Scene.open`, `step_with`,
+// `present`, `poll_window`, `route_event_with` e leitura de pixels de volta do alvo.
+namespace g2
+
+pub const W_PT: f32 = 800.0
+pub const H_PT: f32 = 600.0
+pub const TITLE: str = "Blood G2 Windows Harness"
+pub const SCREENSHOT_PATH: str = "g2-harness-window.png"
+
+/// Tipo de evento customizado levado pela inbox do host (fora da faixa reservada 1..18).
+pub const EV_WAKE: u32 = 0x4720u32
+pub const WAKE_A: i32 = 1111
+pub const WAKE_B: i32 = 2222
+
+pub const WAKE_DELAY_MS: i64 = 800i64
+pub const TARGET_FRAMES: u64 = 45u64
+pub const WAKE_TIMEOUT_MS: u64 = 2000u64
+pub const RUN_TIMEOUT_NS: u64 = 20_000_000_000u64
+
+/// `blood_ui_post_event` e a entrada thread-safe (protegida por ABA) que `Window.post_event`
+/// usa internamente. `ui.WindowHost` nao e `shareable`; a tarefa em segundo plano recebe o
+/// handle do host e chama esta entrada diretamente, como o `bterm` faz no worker de PTY.
+priv shareable extern service G2HostPostSys {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Click, Space, CharA, Quit }
+
+@derive(Copy)
+pub struct State {
+    clicks: u64 = 0u64
+    space_keys: u64 = 0u64
+    char_keys: u64 = 0u64
+    wakes: u64 = 0u64
+    quits: u64 = 0u64
+    wake_a: i32 = 0
+    wake_b: i32 = 0
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(24.0) }), gap: 16.0 }) { v =>
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Space)
+        v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods {}, Msg.CharA)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.text("title", "Blood G2 Windows harness", v.style(ui.Style { font: ui.Font { scale: 1.6, face: ui.FACE_USER } }))
+        v.text("stats", "clicks=${s.clicks} space=${s.space_keys} a=${s.char_keys} wakes=${s.wakes}", ui.StyleId.none())
+        v.rect("clickzone", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: 120.0 },
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.srgb(36u8, 74u8, 130u8, 1.0)) }),
+        })
+        v.on_click(Msg.Click)
+        v.text("hint", "Click the blue area, press Space, type a", ui.StyleId.none())
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Click => s.clicks += 1u64
+        .Space => s.space_keys += 1u64
+        .CharA => s.char_keys += 1u64
+        .Quit => {
+            s.quits += 1u64
+            cmds.quit()
+        }
+    }
+    move cmds
+}
+
+/// Tarefa de fundo: espera, carimba o relogio, chama `post_event` no host da janela e
+/// grava os carimbos nos atomicos compartilhados. Roda na thread do `PoolTasks`.
+priv fn wake_task(
+    host: u64,
+    move ready_ns: std.sync.Shared<std.sync.Atomic<u64>>,
+    move posted_ns: std.sync.Shared<std.sync.Atomic<u64>>,
+    move tid_out: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { G2HostPostSys, std.sys.Clock, std.sys.Stdio } {
+    std.time.sleep(std.time.millis(WAKE_DELAY_MS))
+    let ready = std.sys.Clock.now()
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(ready_ns, |a: std.sync.Atomic<u64>| -> () {
+        a.store(ready, std.sync.Ordering.Release)
+    })
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(tid_out, |a: std.sync.Atomic<u64>| -> () {
+        a.store(std.perf.thread_id(), std.sync.Ordering.Release)
+    })
+    let ok = G2HostPostSys.post_event(host, EV_WAKE.to_u64(), 0u64, WAKE_A.to_i64(), WAKE_B.to_i64()) == 1u64
+    let posted = if ok { std.sys.Clock.now() } else { 0u64 }
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(posted_ns, |a: std.sync.Atomic<u64>| -> () {
+        a.store(posted, std.sync.Ordering.Release)
+    })
+    std.sys.Stdio.eprintln("g2: task post_event ok=$ok tid=${std.perf.thread_id()} ready_ns=$ready posted_ns=$posted")
+    std.sync.Shared.release_atomic<u64>(move ready_ns)
+    std.sync.Shared.release_atomic<u64>(move posted_ns)
+    std.sync.Shared.release_atomic<u64>(move tid_out)
+}
+
+/// Le de volta o alvo offscreen do D3D12 (BGRA8) e confere que a area azul do
+/// clickzone foi de fato desenhada pela GPU. Tambem cria o `target_tex` que o
+/// `Window.screenshot` usa no Windows.
+priv fn verify_readback(sh: ui.Window) -> (bool, u64, u64) needs { ui.WindowHost } {
+    let sz = sh.pixel_size()
+    if sz.is_empty() { return (false, 0u64, 0u64) }
+    let total = sz.byte_len()
+    let bgra: buf<u8> = std.buf.filled<u8>(total, 0u8)
+    let got = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut bgra, 0u64, total)
+        sh.read_pixels(mut dst)
+    }
+    if got != total { return (false, 0u64, got) }
+    let blue: u64 = 0u64
+    let lit: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 4u64 <= total {
+        let b = bgra.get(i)
+        let g = bgra.get(i + 1u64)
+        let r = bgra.get(i + 2u64)
+        let a = bgra.get(i + 3u64)
+        if a > 0u8 { lit += 1u64 }
+        if b.to_u64() > 90u64 && b.to_u64() > r.to_u64() + 30u64 && g.to_u64() > 40u64 { blue += 1u64 }
+        i += 4u64
+    }
+    (blue > 1000u64, blue, got)
+}
+
+pub fn run() -> u8
+    needs { ui.WindowHost, G2HostPostSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+{
+    std.sys.Stdio.eprintln("g2: start target_os=${std.os.target_os()} tasks_width=${std.tasks.Tasks.width()} main_tid=${std.perf.thread_id()}")
+    let open_start = std.sys.Clock.now()
+    let sh = ui.Window.open(W_PT, H_PT, TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let open_elapsed_ms = (std.sys.Clock.now() - open_start) / 1_000_000u64
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("g2: window opened=false open_elapsed_ms=$open_elapsed_ms")
+        std.sys.Stdio.eprintln("g2: result FAIL reason=window_open_failed exit=2")
+        return 2u8
+    }
+    std.sys.Stdio.eprintln("g2: window opened=true open_elapsed_ms=$open_elapsed_ms")
+
+    let px = sh.pixel_size()
+    std.sys.Stdio.eprintln("g2: pixel_size=${px.w}x${px.h} logical=${W_PT.to_u32()}x${H_PT.to_u32()}")
+    let handle = sh.host_handle()
+    std.sys.Stdio.eprintln("g2: host_handle=$handle")
+
+    let font_ok = sh.font(ui.FACE_USER, "Segoe UI", 2u8)
+    if !font_ok { font_ok = sh.font(ui.FACE_USER, "Avenir Next", 2u8) }
+    if !font_ok { font_ok = sh.font(ui.FACE_USER, "DejaVu Sans", 2u8) }
+    let title_w = if font_ok { sh.measure_text("Blood G2 Windows harness", 25.0, 2u8, "Segoe UI") } else { 0.0 }
+    std.sys.Stdio.eprintln("g2: font_ok=$font_ok title_measure_pt=$title_w")
+    if !font_ok {
+        sh.close()
+        std.sys.Stdio.eprintln("g2: result FAIL reason=font_binding exit=3")
+        return 3u8
+    }
+
+    let text = ui.OutlineText { advance: 8.5 }
+    let w = ui.Scene.open<Msg>(64u64, W_PT, H_PT)
+    let state = State {}
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        64u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+
+    // Initial frame + offscreen readback check, then live onscreen present.
+    let init_kind = w.step_with(state, mut sh, text, draw)
+    let raw_key: u64 = 0u64
+    let raw_text: u64 = 0u64
+    let raw_move: u64 = 0u64
+    let raw_down: u64 = 0u64
+    let raw_up: u64 = 0u64
+    let raw_scroll: u64 = 0u64
+    let raw_mods: u64 = 0u64
+    let raw_tick: u64 = 0u64
+    let raw_focus: u64 = 0u64
+    let raw_quit: u64 = 0u64
+    let frames: u64 = 0u64
+    let frame_gpu_us_sum: u64 = 0u64
+    let frame_gpu_us_max: u64 = 0u64
+    let wake_seen_ns: u64 = 0u64
+    let wake_event_t_ns: u64 = 0u64
+    let wake_payload_ok: bool = false
+    let timed_out: bool = false
+    let exited_quit: bool = false
+    let mut_offscreen_us: u64 = 0u64
+    let readback_ok: bool = false
+    let readback_blue: u64 = 0u64
+    let readback_bytes: u64 = 0u64
+    let init_present_us: u64 = 0u64
+    if !(init_kind is ui.engine.FrameKind.Idle) {
+        mut_offscreen_us = sh.present_offscreen(mut w, init_kind, w.wants_frame())
+        let rb = verify_readback(sh)
+        readback_ok = rb.0
+        readback_blue = rb.1
+        readback_bytes = rb.2
+        init_present_us = sh.present(mut w, init_kind, w.wants_frame())
+        frames += 1u64
+        frame_gpu_us_sum += init_present_us
+        if init_present_us > frame_gpu_us_max { frame_gpu_us_max = init_present_us }
+    }
+    std.sys.Stdio.eprintln("g2: initial_frame kind=${init_kind} offscreen_us=$mut_offscreen_us present_us=$init_present_us")
+    std.sys.Stdio.eprintln("g2: readback ok=$readback_ok blue_px=$readback_blue bytes=$readback_bytes")
+
+    let start_ns = std.sys.Clock.now()
+    let deadline_ns = start_ns + RUN_TIMEOUT_NS
+    let scoped_ok = scope {
+        let ready_ns = std.sync.Shared.new_atomic<u64>(0u64)
+        let posted_ns = std.sync.Shared.new_atomic<u64>(0u64)
+        let task_tid = std.sync.Shared.new_atomic<u64>(0u64)
+        let task = fork {
+            wake_task(handle, ready_ns.share(), posted_ns.share(), task_tid.share())
+        }
+        let running = true
+        while running {
+            let now = std.sys.Clock.now()
+            if now >= deadline_ns {
+                timed_out = true
+                break
+            }
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 64u64)
+            let n = sh.poll_window(16u64, mut into, mut w, text)
+            let poll_return_ns = std.sys.Clock.now()
+            // First pass: raw host event counters + wake timestamp (before dispatch).
+            for i in 0..n {
+                let ev = ev_buf.get(i)
+                if ev.kind == EV_WAKE {
+                    state.wakes += 1u64
+                    state.wake_a = ev.a
+                    state.wake_b = ev.b
+                    wake_event_t_ns = ev.t_ns
+                    wake_seen_ns = poll_return_ns
+                    wake_payload_ok = ev.a == WAKE_A && ev.b == WAKE_B
+                    continue
+                }
+                if ev.kind == ui.engine.EV_KEY { raw_key += 1u64 }
+                else if ev.kind == ui.engine.EV_TEXT { raw_text += 1u64 }
+                else if ev.kind == ui.engine.EV_MOVE { raw_move += 1u64 }
+                else if ev.kind == ui.engine.EV_DOWN { raw_down += 1u64 }
+                else if ev.kind == ui.engine.EV_UP { raw_up += 1u64 }
+                else if ev.kind == ui.engine.EV_SCROLL { raw_scroll += 1u64 }
+                else if ev.kind == ui.engine.EV_MODS { raw_mods += 1u64 }
+                else if ev.kind == ui.engine.EV_TICK { raw_tick += 1u64 }
+                else if ev.kind == ui.engine.EV_FOCUS { raw_focus += 1u64 }
+                else if ev.kind == ui.engine.EV_QUIT { raw_quit += 1u64 }
+            }
+            // Second pass: route all events into the retained scene (wake kind ignored by input decode).
+            for i in 0..n {
+                let ev = ev_buf.get(i)
+                if ev.kind == EV_WAKE { continue }
+                let alive = sh.route_event_with(ev, mut w, mut state, draw, update)
+                if !alive {
+                    exited_quit = true
+                    running = false
+                    break
+                }
+            }
+            if !running { break }
+            // Keep presenting frames for the gate's frame count (and to reflect state changes).
+            if frames < TARGET_FRAMES {
+                ui.Scene.invalidate(mut w)
+            }
+            let kind = w.step_with(state, mut sh, text, draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let us = sh.present(mut w, kind, w.wants_frame())
+                frames += 1u64
+                frame_gpu_us_sum += us
+                if us > frame_gpu_us_max { frame_gpu_us_max = us }
+            }
+            let done = state.clicks >= 1u64
+                && state.space_keys >= 1u64
+                && state.char_keys >= 1u64
+                && state.wakes >= 1u64
+                && frames >= TARGET_FRAMES
+            if done { break }
+        }
+        let _ = std.tasks.Task.join_ok(move task)
+        let ready_out = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(ready_ns, |a: std.sync.Atomic<u64>| -> u64 {
+            a.load(std.sync.Ordering.Acquire)
+        })
+        let posted_out = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(posted_ns, |a: std.sync.Atomic<u64>| -> u64 {
+            a.load(std.sync.Ordering.Acquire)
+        })
+        let tid_val = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(task_tid, |a: std.sync.Atomic<u64>| -> u64 {
+            a.load(std.sync.Ordering.Acquire)
+        })
+        std.sync.Shared.release_atomic<u64>(move ready_ns)
+        std.sync.Shared.release_atomic<u64>(move posted_ns)
+        std.sync.Shared.release_atomic<u64>(move task_tid)
+        (ready_out, posted_out, tid_val)
+    }
+    let (task_ready_ns, task_posted_ns, task_thread_id) = scoped_ok
+    let main_thread_id: u64 = std.perf.thread_id()
+    let task_on_other_thread = task_thread_id != 0u64 && task_thread_id != main_thread_id
+    let post_call_ns = if task_posted_ns != 0u64 && task_posted_ns > task_ready_ns { task_posted_ns - task_ready_ns } else { 0u64 }
+    let post_to_deliver_ns = if wake_seen_ns != 0u64 && task_ready_ns != 0u64 && wake_seen_ns > task_ready_ns { wake_seen_ns - task_ready_ns } else { 0u64 }
+    let event_age_ns = if wake_seen_ns != 0u64 && wake_event_t_ns != 0u64 && wake_seen_ns > wake_event_t_ns { wake_seen_ns - wake_event_t_ns } else { 0u64 }
+
+    let _ = sh.present_offscreen(mut w, ui.engine.FrameKind.Paint, false)
+    let shot_before_close = sh.screenshot(SCREENSHOT_PATH)
+    std.sys.Stdio.eprintln("g2: screenshot path=$SCREENSHOT_PATH ok=$shot_before_close")
+    sh.close()
+    let closed = !sh.is_open()
+    std.sys.Stdio.eprintln("g2: window closed=$closed")
+
+    let elapsed_ns = if std.sys.Clock.now() > start_ns { std.sys.Clock.now() - start_ns } else { 0u64 }
+    let elapsed_ms = elapsed_ns / 1_000_000u64
+    let avg_gpu_us = if frames > 0u64 { frame_gpu_us_sum / frames } else { 0u64 }
+    std.sys.Stdio.eprintln("g2: task ready_ns=$task_ready_ns posted_ns=$task_posted_ns tid=$task_thread_id main_tid=$main_thread_id other_thread=$task_on_other_thread post_call_us=${post_call_ns / 1000u64}")
+    std.sys.Stdio.eprintln("g2: wake event_kind=${EV_WAKE} a=${state.wake_a} b=${state.wake_b} payload_ok=$wake_payload_ok event_t_ns=$wake_event_t_ns seen_ns=$wake_seen_ns")
+    std.sys.Stdio.eprintln("g2: wake task_to_deliver_us=${post_to_deliver_ns / 1000u64} event_age_us=${event_age_ns / 1000u64}")
+    std.sys.Stdio.eprintln("g2: raw key=$raw_key text=$raw_text move=$raw_move down=$raw_down up=$raw_up scroll=$raw_scroll mods=$raw_mods tick=$raw_tick focus=$raw_focus quit=$raw_quit")
+    std.sys.Stdio.eprintln("g2: ui clicks=${state.clicks} space=${state.space_keys} chara=${state.char_keys} wakes=${state.wakes} quits=${state.quits} exited_quit=$exited_quit")
+    std.sys.Stdio.eprintln("g2: frames presented=$frames avg_present_us=$avg_gpu_us max_present_us=$frame_gpu_us_max elapsed_ms=$elapsed_ms timed_out=$timed_out")
+
+    let pass = !timed_out
+        && closed
+        && readback_ok
+        && frames >= TARGET_FRAMES
+        && state.clicks >= 1u64
+        && state.space_keys >= 1u64
+        && state.char_keys >= 1u64
+        && raw_move >= 1u64 && raw_down >= 1u64 && raw_up >= 1u64
+        && raw_key >= 1u64 && raw_text >= 1u64
+        && state.wakes == 1u64
+        && wake_payload_ok
+        && wake_seen_ns != 0u64
+        && task_on_other_thread
+        && task_posted_ns != 0u64
+        && post_to_deliver_ns < WAKE_TIMEOUT_MS * 1_000_000u64
+        && shot_before_close
+    if pass {
+        std.sys.Stdio.eprintln("g2: result PASS exit=0")
+        0u8
+    } else {
+        std.sys.Stdio.eprintln("g2: result FAIL reason=check_failed exit=10")
+        10u8
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost,
+        G2HostPostSys,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        g2.run()
+    }
+}
