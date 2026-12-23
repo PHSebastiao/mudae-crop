@@ -1,0 +1,767 @@
+namespace brejelinha.core.tests
+
+pub const HIST_TILE_A: u64 = 1u64
+pub const HIST_TILE_B: u64 = 2u64
+pub const HIST_SRC_A: u64 = 11u64
+pub const HIST_SRC_B: u64 = 22u64
+
+priv fn hist_doc(sharpness: u8) -> brejelinha.core.Doc {
+    let d = brejelinha.core.Doc.default()
+    d.sharpness = sharpness
+    d
+}
+
+priv fn hist_tile(id: u64, source: u64, sharpness: u8) -> brejelinha.core.Tile {
+    brejelinha.core.Tile.new(
+        brejelinha.core.TileId.new(id),
+        brejelinha.core.SourceId.new(source),
+        hist_doc(sharpness),
+    )
+}
+
+priv fn hist_board_with_base() -> brejelinha.core.Board {
+    let board = brejelinha.core.Board.new()
+    board.tiles.push(hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8))
+    board
+}
+
+priv fn hist_depot_with_sources() -> brejelinha.core.MemoryDepot {
+    let depot = brejelinha.core.MemoryDepot.new(10_000u64)
+    depot.add_file(brejelinha.core.SourceId.new(HIST_SRC_A), 100u64)
+    depot.add_file(brejelinha.core.SourceId.new(HIST_SRC_B), 100u64)
+    depot.add_file(brejelinha.core.SourceId.new(33u64), 100u64)
+    depot.preload(brejelinha.core.SourceId.new(HIST_SRC_A), 100u64)
+    depot
+}
+
+test "cada operação estrutural é um passo e desfazer/refazer se anulam" {
+    let board = brejelinha.core.Board.new()
+    let history = brejelinha.core.History.new()
+    let depot = hist_depot_with_sources()
+
+    assert history.undo_len() == 0u64
+
+    assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_A, HIST_SRC_A, 1u8), 0u64)
+        == .Changed
+    assert history.undo_len() == 1u64
+    assert history.add(mut board, mut depot, 1u64, hist_tile(HIST_TILE_B, HIST_SRC_B, 2u8), 1u64)
+        == .Changed
+    assert history.undo_len() == 2u64
+
+    // Editar é um passo.
+    let edit = history.edit(mut board, mut depot,
+        brejelinha.core.TileId.new(HIST_TILE_A), hist_doc(5u8), .None, 2u64)
+    assert edit == .Changed
+    assert history.undo_len() == 3u64
+
+    // Reordenar B para o início é um passo.
+    let reorder = history.reorder(mut board, mut depot,
+        brejelinha.core.TileId.new(HIST_TILE_B), 0u64, 3u64)
+    assert reorder == .Changed
+    assert history.undo_len() == 4u64
+    assert board.tiles[0].id == brejelinha.core.TileId.new(HIST_TILE_B)
+    assert board.tiles[1].id == brejelinha.core.TileId.new(HIST_TILE_A)
+
+    // Substituir B (id, origem e Doc novos) é um passo.
+    let replaced = brejelinha.core.Tile.new(
+        brejelinha.core.TileId.new(HIST_TILE_B),
+        brejelinha.core.SourceId.new(33u64),
+        hist_doc(9u8),
+    )
+    let replace = history.replace(mut board, mut depot,
+        brejelinha.core.TileId.new(HIST_TILE_B), replaced, 4u64)
+    assert replace == .Changed
+    assert history.undo_len() == 5u64
+
+    // Aplicar a todos é um passo só.
+    let patches: Vec<brejelinha.core.DocPatch> = []
+    patches.push(brejelinha.core.DocPatch.new(
+        brejelinha.core.TileId.new(HIST_TILE_A), hist_doc(7u8)))
+    patches.push(brejelinha.core.DocPatch.new(
+        brejelinha.core.TileId.new(HIST_TILE_B), hist_doc(8u8)))
+    let all = history.apply_all(mut board, mut depot, patches, 5u64)
+    assert all == .Changed
+    assert history.undo_len() == 6u64
+
+    // Remover A é um passo.
+    let remove = history.remove(mut board, mut depot,
+        brejelinha.core.TileId.new(HIST_TILE_A), 6u64)
+    assert remove == .Changed
+    assert history.undo_len() == 7u64
+    assert board.tiles.len() == 1u64
+
+    let final_board = board.clone()
+
+    // Exportar e enviar não têm método de histórico e não alteram nada.
+    let before_external_history = history.clone()
+    let before_external_board = board.clone()
+    let exported_size = board.tiles[0].doc.output_size()
+    assert exported_size.0 > 0u32 && exported_size.1 > 0u32
+    assert history == before_external_history
+    assert board == before_external_board
+    assert history.undo_len() == 7u64
+    assert history.redo_len() == 0u64
+
+    // Desfazer tudo volta à prancheta vazia; refazer tudo volta ao estado final.
+    let undos: u64 = 0u64
+    while history.can_undo() {
+        assert history.undo(mut board, mut depot) == .Changed
+        undos = undos + 1u64
+    }
+    assert undos == 7u64
+    assert board.tiles.len() == 0u64
+    assert history.undo(mut board, mut depot) == .Nothing
+    assert history.redo_len() == 7u64
+
+    let redos: u64 = 0u64
+    while history.can_redo() {
+        assert history.redo(mut board, mut depot) == .Changed
+        redos = redos + 1u64
+    }
+    assert redos == 7u64
+    assert board == final_board
+    assert history.redo(mut board, mut depot) == .Nothing
+    assert history.undo_len() == 7u64
+    assert history.redo_len() == 0u64
+}
+
+test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
+    let board = hist_board_with_base()
+    let history = brejelinha.core.History.new()
+    let depot = hist_depot_with_sources()
+    let tile = brejelinha.core.TileId.new(HIST_TILE_A)
+
+    // Roda: 400 ms de pausa ainda é o mesmo passo; 401 ms abre outro.
+    assert history.edit(mut board, mut depot, tile, hist_doc(1u8), .Some(.Wheel), 0u64)
+        == .Changed
+    assert history.edit(mut board, mut depot, tile, hist_doc(2u8), .Some(.Wheel), 400u64)
+        == .Changed
+    assert history.undo_len() == 1u64
+    assert board.tiles[0].doc == hist_doc(2u8)
+    assert history.edit(mut board, mut depot, tile, hist_doc(3u8), .Some(.Wheel), 801u64)
+        == .Changed
+    assert history.undo_len() == 2u64
+    assert board.tiles[0].doc == hist_doc(3u8)
+
+    // Um único desfazer reverte o gesto inteiro (antes do primeiro evento).
+    assert history.undo(mut board, mut depot) == .Changed
+    assert board.tiles[0].doc == hist_doc(2u8)
+    assert history.undo(mut board, mut depot) == .Changed
+    assert board.tiles[0].doc == hist_doc(0u8)
+    assert history.undo_len() == 0u64
+    assert history.redo_len() == 2u64
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.tiles[0].doc == hist_doc(2u8)
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.tiles[0].doc == hist_doc(3u8)
+
+    // Arrastar: mesma janela de gesto, e `end_gesture` fecha mesmo dentro dela.
+    let board2 = hist_board_with_base()
+    let history2 = brejelinha.core.History.new()
+    let depot2 = hist_depot_with_sources()
+    assert history2.edit(mut board2, mut depot2, tile, hist_doc(1u8), .Some(.Drag), 1000u64)
+        == .Changed
+    assert history2.edit(mut board2, mut depot2, tile, hist_doc(2u8), .Some(.Drag), 1400u64)
+        == .Changed
+    assert history2.undo_len() == 1u64
+    assert history2.end_gesture()
+    assert !history2.end_gesture()
+    assert history2.edit(mut board2, mut depot2, tile, hist_doc(3u8), .Some(.Drag), 1500u64)
+        == .Changed
+    assert history2.undo_len() == 2u64
+
+    // Deslizar um controle também é gesto contínuo.
+    let board3 = hist_board_with_base()
+    let history3 = brejelinha.core.History.new()
+    let depot3 = hist_depot_with_sources()
+    assert history3.edit(mut board3, mut depot3, tile, hist_doc(4u8), .Some(.Slider), 0u64)
+        == .Changed
+    assert history3.edit(mut board3, mut depot3, tile, hist_doc(5u8), .Some(.Slider), 400u64)
+        == .Changed
+    assert history3.edit(mut board3, mut depot3, tile, hist_doc(6u8), .Some(.Slider), 801u64)
+        == .Changed
+    assert history3.undo_len() == 2u64
+
+    // Gestos de tipos diferentes ou de blocos diferentes não coalescem.
+    let board4 = brejelinha.core.Board.new()
+    board4.tiles.push(hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8))
+    board4.tiles.push(hist_tile(HIST_TILE_B, HIST_SRC_B, 0u8))
+    let history4 = brejelinha.core.History.new()
+    let depot4 = hist_depot_with_sources()
+    let tile_a = brejelinha.core.TileId.new(HIST_TILE_A)
+    let tile_b = brejelinha.core.TileId.new(HIST_TILE_B)
+    assert history4.edit(mut board4, mut depot4, tile_a, hist_doc(1u8), .Some(.Wheel), 0u64)
+        == .Changed
+    assert history4.edit(mut board4, mut depot4, tile_a, hist_doc(2u8), .Some(.Drag), 100u64)
+        == .Changed
+    assert history4.undo_len() == 2u64
+    assert history4.edit(mut board4, mut depot4, tile_b, hist_doc(1u8), .Some(.Drag), 200u64)
+        == .Changed
+    assert history4.undo_len() == 3u64
+}
+
+test "limite de 200 passos descarta o mais antigo" {
+    let board = hist_board_with_base()
+    let history = brejelinha.core.History.new()
+    let depot = hist_depot_with_sources()
+    let tile = brejelinha.core.TileId.new(HIST_TILE_A)
+    board.tiles[0].doc = hist_doc(250u8)
+
+    let steps: u64 = 205u64
+    for i in 0..steps {
+        let d = hist_doc(i.to_u8())
+        assert history.edit(mut board, mut depot, tile, d, .None, i) == .Changed
+    }
+    assert history.undo_len() == 200u64
+    assert history.limit() == 200u64
+    assert board.tiles[0].doc == hist_doc(204u8)
+
+    let undone: u64 = 0u64
+    while history.can_undo() {
+        assert history.undo(mut board, mut depot) == .Changed
+        undone = undone + 1u64
+    }
+    assert undone == 200u64
+    // O passo mais antigo (0) saiu; o mais antigo restante é o 5 (antes = 4).
+    assert board.tiles[0].doc == hist_doc(4u8)
+    assert history.undo(mut board, mut depot) == .Nothing
+
+    let redone: u64 = 0u64
+    while history.can_redo() {
+        assert history.redo(mut board, mut depot) == .Changed
+        redone = redone + 1u64
+    }
+    assert redone == 200u64
+    assert board.tiles[0].doc == hist_doc(204u8)
+}
+
+test "origem removida fica no depósito e é relida quando descartada" {
+    let depot = brejelinha.core.MemoryDepot.new(100u64)
+    let src_a = brejelinha.core.SourceId.new(HIST_SRC_A)
+    let src_b = brejelinha.core.SourceId.new(HIST_SRC_B)
+    depot.add_file(src_a, 60u64)
+    depot.add_file(src_b, 60u64)
+    depot.preload(src_a, 60u64)
+
+    let board = brejelinha.core.Board.new()
+    let history = brejelinha.core.History.new()
+    let a = brejelinha.core.TileId.new(HIST_TILE_A)
+    let b = brejelinha.core.TileId.new(HIST_TILE_B)
+
+    assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_A, HIST_SRC_A, 1u8), 0u64)
+        == .Changed
+    assert depot.contains(src_a)
+    assert depot.rereads() == 0u64
+
+    // Remover A: a origem continua no depósito porque o passo de remover precisa dela.
+    assert history.remove(mut board, mut depot, a, 1u64) == .Changed
+    assert board.tiles.len() == 0u64
+    assert depot.contains(src_a)
+    assert depot.rereads() == 0u64
+
+    // Carrega B (60 bytes): teto 100 faz a origem antiga de A (LRU) sair.
+    depot.preload(src_b, 60u64)
+    assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_B, HIST_SRC_B, 2u8), 2u64)
+        == .Changed
+    assert depot.contains(src_b)
+    assert !depot.contains(src_a)
+    assert depot.rereads() == 0u64
+    assert depot.resident_bytes() <= depot.capacity()
+
+    // Desfaz o add de B (não precisa reler A ainda).
+    assert history.undo(mut board, mut depot) == .Changed
+    assert board.tiles.len() == 0u64
+    assert depot.rereads() == 0u64
+
+    // Desfaz o remove de A: a origem foi descartada, então o gancho de relê a recupera do arquivo.
+    assert history.undo(mut board, mut depot) == .Changed
+    assert board.tiles.len() == 1u64
+    assert board.tiles[0].id == a
+    assert depot.rereads() == 1u64
+    assert depot.contains(src_a)
+
+    // Depois de descartada e relida, refazer o remove tira A de novo.
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.tiles.len() == 0u64
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.tiles.len() == 1u64
+    assert board.tiles[0].id == b
+
+    // Origem sem arquivo nem residente: a operação falha e não muda prancha/histórico.
+    let empty_depot = brejelinha.core.MemoryDepot.new(100u64)
+    let board2 = brejelinha.core.Board.new()
+    let history2 = brejelinha.core.History.new()
+    let missing = history2.add(mut board2, mut empty_depot, 0u64,
+        hist_tile(HIST_TILE_A, 99u64, 0u8), 0u64)
+    assert missing == .MissingOrigin { source: brejelinha.core.SourceId.new(99u64) }
+    assert board2.tiles.len() == 0u64
+    assert history2.undo_len() == 0u64
+
+    // Quando nenhum passo nem bloco precisa mais da origem, o depósito a solta.
+    let depot3 = brejelinha.core.MemoryDepot.new(1000u64)
+    let src_c = brejelinha.core.SourceId.new(33u64)
+    depot3.add_file(src_c, 20u64)
+    depot3.add_file(src_a, 20u64)
+    depot3.preload(src_a, 20u64)
+    let board3 = brejelinha.core.Board.new()
+    let history3 = brejelinha.core.History.with_limit(1u64)
+    assert history3.add(mut board3, mut depot3, 0u64, hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8), 0u64)
+        == .Changed
+    assert history3.remove(mut board3, mut depot3, a, 1u64) == .Changed
+    assert depot3.contains(src_a)
+    assert history3.add(mut board3, mut depot3, 0u64, hist_tile(HIST_TILE_B, 33u64, 0u8), 2u64)
+        == .Changed
+    // O passo de remover A saiu no teto de 1: A não é mais usada por bloco nem passo.
+    assert !depot3.contains(src_a)
+    assert depot3.contains(src_c)
+}
+
+test "exportar e enviar não entram no histórico" {
+    let board = hist_board_with_base()
+    let history = brejelinha.core.History.new()
+    let depot = hist_depot_with_sources()
+    let a = brejelinha.core.TileId.new(HIST_TILE_A)
+
+    assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_B, HIST_SRC_B, 1u8), 0u64)
+        == .Changed
+    assert history.edit(mut board, mut depot, a, hist_doc(3u8), .None, 1u64) == .Changed
+    assert history.undo(mut board, mut depot) == .Changed
+    assert history.redo_len() == 1u64
+
+    let saved_history = history.clone()
+    let saved_board = board.clone()
+
+    // Exportar e enviar são externos ao histórico: a casca só lê/usa o estado e
+    // não tem método em `History` que abra passo, limpe o refazer ou feche gesto.
+    let size = board.tiles[0].doc.output_size()
+    assert size.0 > 0u32 && size.1 > 0u32
+
+    assert board == saved_board
+    assert history == saved_history
+    assert history.undo_len() == 1u64
+    assert history.redo_len() == 1u64
+}
+
+priv fn hist_prop_roundtrip(mut t: std.Tape) -> bool {
+    let depot = brejelinha.core.MemoryDepot.new(140u64)
+    for s in 1..7u64 {
+        depot.add_file(brejelinha.core.SourceId.new(s), 30u64)
+    }
+    depot.preload(brejelinha.core.SourceId.new(1u64), 30u64)
+    let board = brejelinha.core.Board.new()
+    let history = brejelinha.core.History.new()
+
+    let base_a = brejelinha.core.TileId.new(HIST_TILE_A)
+    let base_b = brejelinha.core.TileId.new(HIST_TILE_B)
+    if history.add(mut board, mut depot, 0u64,
+        brejelinha.core.Tile.new(base_a, brejelinha.core.SourceId.new(1u64), hist_doc(0u8)), 0u64)
+        is .MissingOrigin { .. } { return false }
+    if history.add(mut board, mut depot, 1u64,
+        brejelinha.core.Tile.new(base_b, brejelinha.core.SourceId.new(2u64), hist_doc(1u8)), 1u64)
+        is .MissingOrigin { .. } { return false }
+
+    let count = t.uint_span(4u64, 18u64)
+    for step_i in 0..count {
+        let op = t.pick(8u64)
+        let now = t.uint_span(0u64, 1200u64)
+        let out: brejelinha.core.Outcome = if op == 0u64 {
+            let id = brejelinha.core.TileId.new(t.uint_span(3u64, 19u64))
+            let src = brejelinha.core.SourceId.new(t.uint_span(1u64, 6u64))
+            let sh = t.uint_span(0u64, 5u64).to_u8()
+            let idx = t.uint_span(0u64, board.tiles.len())
+            if board.index_of(id) is .Some(_) {
+                .Nothing
+            } else {
+                history.add(mut board, mut depot, idx,
+                    brejelinha.core.Tile.new(id, src, hist_doc(sh)), now)
+            }
+        } else if op == 1u64 {
+            if board.tiles.len() == 0u64 {
+                .Nothing
+            } else {
+                let at = t.pick(board.tiles.len())
+                let id = board.tiles[at].id
+                history.remove(mut board, mut depot, id, now)
+            }
+        } else if op == 2u64 {
+            if board.tiles.len() < 2u64 {
+                .Nothing
+            } else {
+                let at = t.pick(board.tiles.len())
+                let id = board.tiles[at].id
+                let to = t.pick(board.tiles.len())
+                history.reorder(mut board, mut depot, id, to, now)
+            }
+        } else if op == 3u64 {
+            if board.tiles.len() == 0u64 {
+                .Nothing
+            } else {
+                let at = t.pick(board.tiles.len())
+                let id = board.tiles[at].id
+                let src = brejelinha.core.SourceId.new(t.uint_span(1u64, 6u64))
+                let sh = t.uint_span(0u64, 5u64).to_u8()
+                history.replace(mut board, mut depot, id,
+                    brejelinha.core.Tile.new(id, src, hist_doc(sh)), now)
+            }
+        } else if op == 4u64 {
+            let patches: Vec<brejelinha.core.DocPatch> = []
+            for j in 0..board.tiles.len() {
+                let sh = t.uint_span(0u64, 5u64).to_u8()
+                patches.push(brejelinha.core.DocPatch.new(
+                    board.tiles[j].id, hist_doc(sh)))
+            }
+            history.apply_all(mut board, mut depot, patches, now)
+        } else if op == 5u64 {
+            if board.tiles.len() == 0u64 {
+                .Nothing
+            } else {
+                let at = t.pick(board.tiles.len())
+                let id = board.tiles[at].id
+                let g = t.pick(4u64)
+                let gesture: Option<brejelinha.core.Gesture> =
+                    if g == 0u64 { .Some(.Drag) }
+                    else if g == 1u64 { .Some(.Wheel) }
+                    else if g == 2u64 { .Some(.Slider) }
+                    else { .None }
+                let sh = t.uint_span(0u64, 5u64).to_u8()
+                history.edit(mut board, mut depot, id, hist_doc(sh), gesture, now)
+            }
+        } else if op == 6u64 {
+            history.undo(mut board, mut depot)
+        } else {
+            history.redo(mut board, mut depot)
+        }
+        if out is .MissingOrigin { return false }
+    }
+
+    // Avança todo o refazer para começar o teste com a pilha de refazer vazia.
+    while history.can_redo() {
+        if history.redo(mut board, mut depot) != .Changed { return false }
+    }
+    let final_board = board.clone()
+    let final_undo = history.undo_len()
+
+    // Cada desfazer seguido do refazer correspondente restaura exatamente o estado.
+    let snapshots: Vec<brejelinha.core.Board> = []
+    while history.can_undo() {
+        snapshots.push(board.clone())
+        if history.undo(mut board, mut depot) != .Changed { return false }
+    }
+    let total = snapshots.len()
+    let idx = total
+    while history.can_redo() {
+        if idx == 0u64 { return false }
+        idx = idx - 1u64
+        if history.redo(mut board, mut depot) != .Changed { return false }
+        if board != snapshots[idx] { return false }
+    }
+    if idx != 0u64 { return false }
+    if board != final_board { return false }
+    if history.undo_len() != final_undo { return false }
+    if history.redo_len() != 0u64 { return false }
+    depot.resident_bytes() <= depot.capacity()
+}
+
+test "desfazer e refazer se anulam (propriedade)" {
+    verify.property(
+        name: "history_undo_redo_cancel",
+        seed: 0x4849_5354_4F52_5931u64,
+        trials: 128u64,
+        shrink_replays: 256u64,
+    ) { mut t =>
+        hist_prop_roundtrip(mut t)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modelo de verificação (`pkg/verify`) sobre o histórico, com origem relida
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum HistAct {
+    AddA
+    AddB
+    EditA
+    EditB
+    WheelA
+    DragA
+    EndGesture
+    RemoveA
+    RemoveB
+    Reorder
+    ReplaceA
+    ApplyAll
+    Undo
+    Redo
+    Export
+    Send
+}
+
+@derive(Copy)
+pub struct HistoryModel {
+    pub limit: u64
+    pub cap: u64
+    pub rich: bool
+}
+
+@derive(Eq)
+pub struct HistState {
+    pub board: brejelinha.core.Board
+    pub history: brejelinha.core.History
+    pub depot: brejelinha.core.MemoryDepot
+    pub bad: bool
+    pub reloaded: bool
+}
+
+impl std.Hash for HistState {
+    fn hash(s: Self) -> u64 {
+        let h: u64 = std.hash.FNV_BASIS ^ s.board.tiles.len()
+        h = (h ^ s.history.undo_len()).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ s.history.redo_len()).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ s.depot.used_bytes()).wrapping_mul(std.hash.FNV_PRIME)
+        for i in 0..s.board.tiles.len() {
+            h = (h ^ s.board.tiles[i].id.raw).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ s.board.tiles[i].source.raw).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ s.board.tiles[i].doc.sharpness.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+        }
+        h = (h ^ if s.bad { 1u64 } else { 0u64 }).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ if s.reloaded { 1u64 } else { 0u64 }).wrapping_mul(std.hash.FNV_PRIME)
+        h
+    }
+}
+
+priv fn hist_model_id_a() -> brejelinha.core.TileId {
+    brejelinha.core.TileId.new(HIST_TILE_A)
+}
+
+priv fn hist_model_id_b() -> brejelinha.core.TileId {
+    brejelinha.core.TileId.new(HIST_TILE_B)
+}
+
+priv fn hist_model_src_a() -> brejelinha.core.SourceId {
+    brejelinha.core.SourceId.new(HIST_SRC_A)
+}
+
+priv fn hist_model_src_b() -> brejelinha.core.SourceId {
+    brejelinha.core.SourceId.new(HIST_SRC_B)
+}
+
+priv fn hist_toggle_sharp(current: u8) -> u8 {
+    if current == 0u8 { 1u8 } else { 0u8 }
+}
+
+impl verify.Model<HistState, HistAct> for HistoryModel {
+    fn init(m: Self, mut out: Vec<HistState>) {
+        let depot = brejelinha.core.MemoryDepot.new(m.cap)
+        depot.add_file(hist_model_src_a(), 60u64)
+        depot.add_file(hist_model_src_b(), 60u64)
+        depot.preload(hist_model_src_a(), 60u64)
+        out.push(HistState {
+            board: brejelinha.core.Board.new(),
+            history: brejelinha.core.History.with_limit(m.limit),
+            depot,
+            bad: false,
+            reloaded: false,
+        })
+    }
+
+    fn actions(m: Self, s: HistState, mut out: Vec<HistAct>) {
+        let has_a = s.board.index_of(hist_model_id_a()) is .Some(_)
+        let has_b = s.board.index_of(hist_model_id_b()) is .Some(_)
+        if !has_a {
+            out.push(.AddA)
+        } else {
+            out.push(.RemoveA)
+            if m.rich {
+                out.push(.EditA)
+                out.push(.WheelA)
+                out.push(.DragA)
+                out.push(.ReplaceA)
+            }
+        }
+        if !has_b {
+            out.push(.AddB)
+        } else {
+            out.push(.RemoveB)
+            if m.rich { out.push(.EditB) }
+        }
+        if m.rich {
+            if has_a && has_b {
+                out.push(.Reorder)
+                out.push(.ApplyAll)
+            }
+            out.push(.EndGesture)
+        }
+        if s.history.can_undo() { out.push(.Undo) }
+        if s.history.can_redo() { out.push(.Redo) }
+        out.push(.Export)
+        out.push(.Send)
+    }
+
+    fn step(m: Self, s: HistState, a: HistAct) -> Option<HistState> {
+        let board = s.board.clone()
+        let history = s.history.clone()
+        let depot = s.depot.clone()
+        let rereads_before: u64 = s.depot.rereads()
+        let now_ms: u64 = 0u64
+        let outcome: brejelinha.core.Outcome = match a {
+            .AddA => history.add(mut board, mut depot, board.tiles.len(),
+                brejelinha.core.Tile.new(hist_model_id_a(), hist_model_src_a(), hist_doc(0u8)), now_ms),
+            .AddB => history.add(mut board, mut depot, board.tiles.len(),
+                brejelinha.core.Tile.new(hist_model_id_b(), hist_model_src_b(), hist_doc(0u8)), now_ms),
+            .EditA => match board.index_of(hist_model_id_a()) {
+                .Some(at) => {
+                    let sh = hist_toggle_sharp(board.tiles[at].doc.sharpness)
+                    history.edit(mut board, mut depot, hist_model_id_a(), hist_doc(sh), .None, 5u64)
+                },
+                .None => return .None,
+            },
+            .EditB => match board.index_of(hist_model_id_b()) {
+                .Some(at) => {
+                    let sh = hist_toggle_sharp(board.tiles[at].doc.sharpness)
+                    history.edit(mut board, mut depot, hist_model_id_b(), hist_doc(sh), .None, 6u64)
+                },
+                .None => return .None,
+            },
+            .WheelA => match board.index_of(hist_model_id_a()) {
+                .Some(at) => {
+                    let sh = hist_toggle_sharp(board.tiles[at].doc.sharpness)
+                    history.edit(mut board, mut depot, hist_model_id_a(), hist_doc(sh),
+                        .Some(.Wheel), 100u64)
+                },
+                .None => return .None,
+            },
+            .DragA => match board.index_of(hist_model_id_a()) {
+                .Some(at) => {
+                    let sh = hist_toggle_sharp(board.tiles[at].doc.sharpness)
+                    history.edit(mut board, mut depot, hist_model_id_a(), hist_doc(sh),
+                        .Some(.Drag), 500u64)
+                },
+                .None => return .None,
+            },
+            .EndGesture => {
+                let _ = history.end_gesture()
+                .Nothing
+            },
+            .RemoveA => history.remove(mut board, mut depot, hist_model_id_a(), now_ms),
+            .RemoveB => history.remove(mut board, mut depot, hist_model_id_b(), now_ms),
+            .Reorder => {
+                let ia = match board.index_of(hist_model_id_a()) {
+                    .Some(i) => i,
+                    .None => return .None,
+                }
+                let target = if ia == 0u64 { 1u64 } else { 0u64 }
+                history.reorder(mut board, mut depot, hist_model_id_a(), target, now_ms)
+            },
+            .ReplaceA => match board.index_of(hist_model_id_a()) {
+                .Some(at) => {
+                    let before = board.tiles[at].clone()
+                    let new_source = if before.source == hist_model_src_a() {
+                        hist_model_src_b()
+                    } else {
+                        hist_model_src_a()
+                    }
+                    let after = brejelinha.core.Tile.new(
+                        hist_model_id_a(),
+                        new_source,
+                        hist_doc(hist_toggle_sharp(before.doc.sharpness)),
+                    )
+                    history.replace(mut board, mut depot, hist_model_id_a(), after, now_ms)
+                },
+                .None => return .None,
+            },
+            .ApplyAll => {
+                if board.tiles.len() == 0u64 { return .None }
+                let target = hist_toggle_sharp(board.tiles[0].doc.sharpness)
+                let patches: Vec<brejelinha.core.DocPatch> = []
+                for i in 0..board.tiles.len() {
+                    patches.push(brejelinha.core.DocPatch.new(board.tiles[i].id, hist_doc(target)))
+                }
+                history.apply_all(mut board, mut depot, patches, now_ms)
+            },
+            .Undo => history.undo(mut board, mut depot),
+            .Redo => history.redo(mut board, mut depot),
+            .Export => .Nothing,
+            .Send => .Nothing,
+        }
+        let bad_now = s.bad
+        if outcome is .MissingOrigin { bad_now = true }
+        if (a is .Undo | .Redo) && outcome != .Changed { bad_now = true }
+        if a is .Export | .Send {
+            // Exportar/enviar não entram no histórico: o estado fica idêntico.
+            if board != s.board || history != s.history || depot != s.depot { bad_now = true }
+        }
+        let reloaded = s.reloaded || depot.rereads() > rereads_before
+        .Some(HistState { board, history, depot, bad: bad_now, reloaded })
+    }
+
+    fn check(_m: Self, s: HistState, mut broken: Vec<verify.FailureId>) {
+        if s.bad {
+            broken.push(verify.FailureId.invariant("ops", verify.FailureKind.Custom("bad_outcome")))
+        }
+        if s.history.undo_len() > s.history.limit() {
+            broken.push(verify.FailureId.invariant("limit", verify.FailureKind.Custom("undo_over_limit")))
+        }
+        if s.history.undo_len() + s.history.redo_len() > s.history.limit() {
+            broken.push(verify.FailureId.invariant("limit", verify.FailureKind.Custom("history_over_limit")))
+        }
+        if s.depot.used_bytes() > s.depot.cap_bytes() {
+            broken.push(verify.FailureId.invariant("depot", verify.FailureKind.Custom("over_cap")))
+        }
+        for i in 0..s.board.tiles.len() {
+            for j in i + 1u64..s.board.tiles.len() {
+                if s.board.tiles[i].id == s.board.tiles[j].id {
+                    broken.push(verify.FailureId.invariant("board", verify.FailureKind.Custom("duplicate_tile")))
+                }
+            }
+        }
+    }
+}
+
+impl verify.Named<HistAct> for HistoryModel {
+    fn action_name(_m: Self, a: HistAct) -> str {
+        match a {
+            .AddA => "add_a",
+            .AddB => "add_b",
+            .EditA => "edit_a",
+            .EditB => "edit_b",
+            .WheelA => "wheel_a",
+            .DragA => "drag_a",
+            .EndGesture => "end_gesture",
+            .RemoveA => "remove_a",
+            .RemoveB => "remove_b",
+            .Reorder => "reorder",
+            .ReplaceA => "replace_a",
+            .ApplyAll => "apply_all",
+            .Undo => "undo",
+            .Redo => "redo",
+            .Export => "export",
+            .Send => "send",
+        }
+    }
+}
+
+test "verificação de modelo sobre o histórico com origem relida" {
+    // Exploração exaustiva pequena (teto 2 passos) + campanha no teto padrão.
+    let small = verify.spec<HistoryModel, HistState, HistAct>(HistoryModel { limit: 2u64, cap: 100u64, rich: false })
+        .try_explore(.{ name: "history_small", max_states: .Some(20_000u64), max_depth: .Some(10u64) })
+    assert small.verdict is .Proved { .. }
+    let saw_reloaded: bool = false
+    for i in 0..small.space.states_len() {
+        match small.space.get_cloned(i) {
+            .Some(st) => { if st.reloaded { saw_reloaded = true } },
+            .None => (),
+        }
+    }
+    assert saw_reloaded
+
+    let proof = verify.spec<HistoryModel, HistState, HistAct>(HistoryModel { limit: 200u64, cap: 100u64, rich: true })
+        .try_campaign(.{
+            name: "history_campaign",
+            seed: 7u64,
+            trials: 96u64,
+            max_steps: 48u64,
+            shrink_replays: 96u64,
+        })
+    proof.assert_ok()
+}

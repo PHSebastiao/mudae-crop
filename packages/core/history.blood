@@ -1,0 +1,838 @@
+/// Desfazer e refazer em toda a prancheta (spec §5, issue #40).
+///
+/// O histórico trabalha sobre `Doc`, `Tile` e `Board` — a estrutura mínima de
+/// bloco/prancheta que ele precisa, sem pixels e sem estado de UI. Cada passo
+/// guarda o bloco e o `Doc` antes e depois (ausente de um lado em adicionar e
+/// remover); adicionar, remover, reordenar, substituir e aplicar a todos são um
+/// passo cada. Um gesto contínuo (`Drag`, `Wheel`, `Slider`) coalesce no passo
+/// aberto enquanto os eventos chegam dentro de `GESTURE_PAUSE_MS` (400 ms),
+/// com o relógio injetado em cada chamada para os testes não dependerem de
+/// `std.sys.Clock`.
+///
+/// O depósito de origens é uma costura (`SourceDepot`) injetada nas operações:
+/// `MemoryDepot` implementa a costura em memória (arquivos + residentes + teto)
+/// para testes e modelos; `reread` é o gancho de relê usado quando uma origem
+/// foi descartada. Exportar e enviar não têm passo nem método de registro: não
+/// entram no histórico.
+namespace brejelinha.core
+
+pub const MAX_HISTORY_STEPS: u64 = 200
+pub const GESTURE_PAUSE_MS: u64 = 400
+
+/// Identidade de um bloco na prancheta.
+@derive(Copy, Eq, Hash, Show)
+pub struct TileId {
+    pub raw: u64
+}
+
+pub fn TileId.new(raw: u64) -> TileId {
+    TileId { raw }
+}
+
+/// Identidade de uma origem no depósito.
+@derive(Copy, Eq, Hash, Show)
+pub struct SourceId {
+    pub raw: u64
+}
+
+pub fn SourceId.new(raw: u64) -> SourceId {
+    SourceId { raw }
+}
+
+/// Gestos contínuos que viram um passo só enquanto não passam da pausa.
+@derive(Copy, Eq, Show)
+pub enum Gesture {
+    Drag
+    Wheel
+    Slider
+}
+
+/// O bloco mínimo para o histórico: identidade, origem e o `Doc` atual.
+@derive(Eq)
+pub struct Tile {
+    pub id: TileId
+    pub source: SourceId
+    pub doc: Doc
+}
+
+pub fn Tile.new(id: TileId, source: SourceId, doc: Doc) -> Tile {
+    Tile { id, source, doc: doc.clone() }
+}
+
+/// A prancheta mínima: os blocos na ordem do painel.
+@derive(Eq)
+pub struct Board {
+    pub tiles: Vec<Tile>
+}
+
+pub fn Board.new() -> Board {
+    Board { tiles: [] }
+}
+
+pub fn Board.len(board: Board) -> u64 {
+    board.tiles.len()
+}
+
+pub fn Board.index_of(board: Board, id: TileId) -> Option<u64> {
+    for i in 0..board.tiles.len() {
+        if board.tiles[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Board.tile_of(board: Board, id: TileId) -> Option<Tile> {
+    match board.index_of(id) {
+        .Some(i) => .Some(board.tiles[i].clone()),
+        .None => .None,
+    }
+}
+
+/// Um bloco dentro de um passo com o `Doc` de antes e o de depois.
+@derive(Eq)
+pub struct BlockChange {
+    pub id: TileId
+    pub source: SourceId
+    pub before: Doc
+    pub after: Doc
+}
+
+/// A alteração de um passo. Adicionar e remover guardam o bloco com o `Doc`
+/// resultante/canônico; reordenar guarda o bloco (doc antes == depois);
+/// substituir guarda o bloco antigo e o novo; editar e aplicar a todos usam
+/// `BlockChange` com os dois Docs.
+@derive(Eq)
+pub enum StepKind {
+    Add { index: u64, tile: Tile }
+    Remove { index: u64, tile: Tile }
+    Reorder { from: u64, to: u64, tile: Tile }
+    Replace { index: u64, before: Tile, after: Tile }
+    ApplyAll { changes: Vec<BlockChange> }
+    Edit { change: BlockChange }
+}
+
+@derive(Eq)
+pub struct Step {
+    pub kind: StepKind
+    pub at_ms: u64
+    pub gesture: Option<Gesture>
+}
+
+/// Estado aberto do gesto contínuo: mesmo tipo, mesmo bloco e última marca.
+@derive(Copy, Eq)
+pub struct GestureState {
+    pub kind: Gesture
+    pub tile: TileId
+    pub at_ms: u64
+}
+
+/// Pilhas de desfazer/refazer da prancheta. `limit` é 200 em produção; os
+/// testes podem pedir um teto menor via `History.with_limit`.
+@derive(Eq)
+pub struct History {
+    priv undo: Vec<Step>
+    priv redo: Vec<Step>
+    priv limit: u64
+    priv gesture: Option<GestureState>
+}
+
+pub fn History.new() -> History {
+    History { undo: [], redo: [], limit: MAX_HISTORY_STEPS, gesture: .None }
+}
+
+pub fn History.with_limit(limit: u64) -> History {
+    let cap = std.num.max<u64>(1u64, std.num.min<u64>(MAX_HISTORY_STEPS, limit))
+    History { undo: [], redo: [], limit: cap, gesture: .None }
+}
+
+pub fn History.undo_len(history: History) -> u64 { history.undo.len() }
+pub fn History.redo_len(history: History) -> u64 { history.redo.len() }
+pub fn History.can_undo(history: History) -> bool { history.undo.len() > 0 }
+pub fn History.can_redo(history: History) -> bool { history.redo.len() > 0 }
+pub fn History.limit(history: History) -> u64 { history.limit }
+
+pub fn History.end_gesture(mut history: History) -> bool {
+    let had = history.gesture is .Some(_)
+    history.gesture = .None
+    had
+}
+
+/// Resultado de uma operação de histórico.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Changed
+    Nothing
+    MissingOrigin { source: SourceId }
+}
+
+/// Costura do depósito de origens. `ensure` devolve `true` quando a origem
+/// está residente (relendo-a pelo gancho quando preciso); `trim` mantém só as
+/// origens `needed` e depois descarta as menos usadas até caber no teto.
+pub trait SourceDepot {
+    fn resident(d: Self, id: SourceId) -> bool
+    fn used_bytes(d: Self) -> u64
+    fn cap_bytes(d: Self) -> u64
+    fn ensure(mut d: Self, id: SourceId) -> bool
+    fn trim(mut d: Self, needed: Vec<SourceId>)
+}
+
+/// Entrada residente no depósito de teste.
+@derive(Copy, Eq)
+pub struct DepotEntry {
+    pub id: SourceId
+    pub bytes: u64
+}
+
+/// Arquivo original simulado, de onde o gancho de relê recupera a origem.
+@derive(Copy, Eq)
+pub struct DepotFile {
+    pub id: SourceId
+    pub bytes: u64
+}
+
+/// Implementação em memória da costura: `files` é o disco simulado, `entries`
+/// é o depósito residente em ordem LRU (mais antigo primeiro) e o contador
+/// `rereads` registra quantas vezes o gancho de relê foi usado.
+pub struct MemoryDepot {
+    priv cap: u64
+    priv entries: Vec<DepotEntry>
+    priv files: Vec<DepotFile>
+    priv reread_count: u64
+}
+
+/// A igualdade compara capacidade, residentes e arquivos simulados; o contador
+/// de relê é estatística de teste e fica fora (o modelo deduplica por estado).
+impl std.Eq for MemoryDepot {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.cap != b.cap || a.entries.len() != b.entries.len() || a.files.len() != b.files.len() {
+            return false
+        }
+        for i in 0..a.entries.len() {
+            if a.entries[i] != b.entries[i] { return false }
+        }
+        for i in 0..a.files.len() {
+            if a.files[i] != b.files[i] { return false }
+        }
+        true
+    }
+}
+
+pub fn MemoryDepot.new(capacity_bytes: u64) -> MemoryDepot {
+    MemoryDepot { cap: capacity_bytes, entries: [], files: [], reread_count: 0u64 }
+}
+
+pub fn MemoryDepot.capacity(depot: MemoryDepot) -> u64 {
+    depot.cap
+}
+
+pub fn MemoryDepot.contains(depot: MemoryDepot, id: SourceId) -> bool {
+    for i in 0..depot.entries.len() {
+        if depot.entries[i].id == id { return true }
+    }
+    false
+}
+
+pub fn MemoryDepot.resident_bytes(depot: MemoryDepot) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..depot.entries.len() {
+        total = total + depot.entries[i].bytes
+    }
+    total
+}
+
+pub fn MemoryDepot.rereads(depot: MemoryDepot) -> u64 {
+    depot.reread_count
+}
+
+pub fn MemoryDepot.resident_ids(depot: MemoryDepot) -> Vec<SourceId> {
+    let ids: Vec<SourceId> = []
+    for i in 0..depot.entries.len() {
+        ids.push(depot.entries[i].id)
+    }
+    ids
+}
+
+/// Simula um arquivo original no "disco" de onde o relê recupera a origem.
+pub fn MemoryDepot.add_file(mut depot: MemoryDepot, id: SourceId, bytes: u64) {
+    for i in 0..depot.files.len() {
+        if depot.files[i].id == id {
+            depot.files[i] = DepotFile { id, bytes }
+            return
+        }
+    }
+    depot.files.push(DepotFile { id, bytes })
+}
+
+/// Carrega uma origem no depósito residente (e garante o arquivo para relê).
+pub fn MemoryDepot.preload(mut depot: MemoryDepot, id: SourceId, bytes: u64) {
+    depot.add_file(id, bytes)
+    let found = MemoryDepot.entry_index(depot, id)
+    match found {
+        .Some(i) => {
+            let _ = depot.entries.try_remove(i)
+        },
+        .None => (),
+    }
+    depot.entries.push(DepotEntry { id, bytes })
+}
+
+priv fn MemoryDepot.entry_index(depot: MemoryDepot, id: SourceId) -> Option<u64> {
+    for i in 0..depot.entries.len() {
+        if depot.entries[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn MemoryDepot.file_index(depot: MemoryDepot, id: SourceId) -> Option<u64> {
+    for i in 0..depot.files.len() {
+        if depot.files[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+impl SourceDepot for MemoryDepot {
+    fn resident(depot: Self, id: SourceId) -> bool {
+        MemoryDepot.contains(depot, id)
+    }
+
+    fn used_bytes(depot: Self) -> u64 {
+        MemoryDepot.resident_bytes(depot)
+    }
+
+    fn cap_bytes(depot: Self) -> u64 {
+        depot.cap
+    }
+
+    fn ensure(mut depot: Self, id: SourceId) -> bool {
+        match MemoryDepot.entry_index(depot, id) {
+            .Some(i) => {
+                // Acesso torna a entrada a mais recente (fim da fila LRU).
+                match depot.entries.try_remove(i) {
+                    .Some(entry) => depot.entries.push(entry),
+                    .None => (),
+                }
+                true
+            },
+            .None => {
+                match MemoryDepot.file_index(depot, id) {
+                    .Some(fi) => {
+                        let file = depot.files[fi]
+                        depot.reread_count = depot.reread_count + 1u64
+                        depot.entries.push(DepotEntry { id, bytes: file.bytes })
+                        true
+                    },
+                    .None => false,
+                }
+            },
+        }
+    }
+
+    fn trim(mut depot: Self, needed: Vec<SourceId>) {
+        let kept: Vec<DepotEntry> = []
+        for i in 0..depot.entries.len() {
+            let entry = depot.entries[i]
+            if source_in(needed, entry.id) {
+                kept.push(entry)
+            }
+        }
+        depot.entries = kept
+        let used = MemoryDepot.resident_bytes(depot)
+        let drop_n: u64 = 0u64
+        while used > depot.cap && drop_n < depot.entries.len() {
+            let bytes = depot.entries[drop_n].bytes
+            used = if used >= bytes { used - bytes } else { 0u64 }
+            drop_n = drop_n + 1u64
+        }
+        if drop_n > 0u64 {
+            depot.entries.drop_front(drop_n)
+        }
+    }
+}
+
+priv fn source_in(sources: Vec<SourceId>, id: SourceId) -> bool {
+    for i in 0..sources.len() {
+        if sources[i] == id { return true }
+    }
+    false
+}
+
+priv fn push_unique_source(mut sources: Vec<SourceId>, id: SourceId) {
+    if !source_in(sources, id) {
+        sources.push(id)
+    }
+}
+
+priv fn kind_sources(kind: StepKind) -> Vec<SourceId> {
+    let out: Vec<SourceId> = []
+    match kind {
+        .Add { tile, .. } => out.push(tile.source),
+        .Remove { tile, .. } => out.push(tile.source),
+        .Reorder { tile, .. } => out.push(tile.source),
+        .Replace { before, after, .. } => {
+            out.push(before.source)
+            if after.source != before.source { out.push(after.source) }
+        },
+        .ApplyAll { changes } => {
+            for i in 0..changes.len() {
+                push_unique_source(mut out, changes[i].source)
+            }
+        },
+        .Edit { change } => out.push(change.source),
+    }
+    out
+}
+
+/// Todas as origens que o histórico e a prancheta ainda usam.
+priv fn needed_sources(board: Board, history: History) -> Vec<SourceId> {
+    let needed: Vec<SourceId> = []
+    for i in 0..board.tiles.len() {
+        push_unique_source(mut needed, board.tiles[i].source)
+    }
+    for i in 0..history.undo.len() {
+        let srcs = kind_sources(history.undo[i].kind.clone())
+        for k in 0..srcs.len() {
+            push_unique_source(mut needed, srcs[k])
+        }
+    }
+    for i in 0..history.redo.len() {
+        let srcs = kind_sources(history.redo[i].kind.clone())
+        for k in 0..srcs.len() {
+            push_unique_source(mut needed, srcs[k])
+        }
+    }
+    needed
+}
+
+priv fn reconcile<D: SourceDepot>(board: Board, history: History, mut depot: D) {
+    let needed = needed_sources(board, history)
+    depot.trim(needed)
+}
+
+priv fn ensure_kind_sources<D: SourceDepot>(kind: StepKind, mut depot: D) -> Outcome {
+    let srcs = kind_sources(kind)
+    for i in 0..srcs.len() {
+        if !depot.ensure(srcs[i]) {
+            return .MissingOrigin { source: srcs[i] }
+        }
+    }
+    .Changed
+}
+
+/// Registra um passo: limpa o refazer, fecha o gesto aberto e respeita o teto.
+priv fn History.push(mut history: History, move step: Step) {
+    history.redo.clear()
+    history.gesture = .None
+    history.undo.push(move step)
+    if history.undo.len() > history.limit {
+        let excess = history.undo.len() - history.limit
+        history.undo.drop_front(excess)
+    }
+}
+
+priv fn insert_tile(mut tiles: Vec<Tile>, index: u64, move tile: Tile) -> bool {
+    let idx = if index > tiles.len() { tiles.len() } else { index }
+    let ok: bool = try {
+        tiles.insert(idx, move tile)?
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
+    ok
+}
+
+priv fn remove_tile_at(mut board: Board, index: u64) -> Option<Tile> {
+    board.tiles.try_remove(index)
+}
+
+/// Aplica a inversa de um passo (desfazer).
+priv fn apply_undo(mut board: Board, kind: StepKind) -> bool {
+    match kind {
+        .Add { tile, .. } => {
+            match board.index_of(tile.id) {
+                .Some(i) => match remove_tile_at(mut board, i) {
+                    .Some(_) => true,
+                    .None => false,
+                },
+                .None => false,
+            }
+        },
+        .Remove { index, tile } => {
+            insert_tile(mut board.tiles, index, tile.clone())
+        },
+        .Reorder { from, tile, .. } => {
+            match board.index_of(tile.id) {
+                .Some(i) => match remove_tile_at(mut board, i) {
+                    .Some(moved) => {
+                        let at = if from > board.tiles.len() { board.tiles.len() } else { from }
+                        insert_tile(mut board.tiles, at, move moved)
+                    },
+                    .None => false,
+                },
+                .None => false,
+            }
+        },
+        .Replace { index, before, .. } => {
+            let at = if index < board.tiles.len() { index } else { match board.index_of(before.id) {
+                .Some(i) => i,
+                .None => return false,
+            } }
+            board.tiles[at] = before.clone()
+            true
+        },
+        .ApplyAll { changes } => {
+            let i = changes.len()
+            while i > 0u64 {
+                i = i - 1u64
+                let ch = changes[i].clone()
+                match board.index_of(ch.id) {
+                    .Some(at) => board.tiles[at].doc = ch.before.clone(),
+                    .None => return false,
+                }
+            }
+            true
+        },
+        .Edit { change } => {
+            match board.index_of(change.id) {
+                .Some(at) => {
+                    board.tiles[at].doc = change.before.clone()
+                    true
+                },
+                .None => false,
+            }
+        },
+    }
+}
+
+/// Aplica o passo na direção original (refazer).
+priv fn apply_redo(mut board: Board, kind: StepKind) -> bool {
+    match kind {
+        .Add { index, tile } => {
+            if board.index_of(tile.id) is .Some(_) { return false }
+            insert_tile(mut board.tiles, index, tile.clone())
+        },
+        .Remove { tile, .. } => {
+            match board.index_of(tile.id) {
+                .Some(i) => match remove_tile_at(mut board, i) {
+                    .Some(_) => true,
+                    .None => false,
+                },
+                .None => false,
+            }
+        },
+        .Reorder { to, tile, .. } => {
+            match board.index_of(tile.id) {
+                .Some(i) => match remove_tile_at(mut board, i) {
+                    .Some(moved) => {
+                        let at = if to > board.tiles.len() { board.tiles.len() } else { to }
+                        insert_tile(mut board.tiles, at, move moved)
+                    },
+                    .None => false,
+                },
+                .None => false,
+            }
+        },
+        .Replace { index, after, .. } => {
+            let at = if index < board.tiles.len() { index } else { match board.index_of(after.id) {
+                .Some(i) => i,
+                .None => return false,
+            } }
+            board.tiles[at] = after.clone()
+            true
+        },
+        .ApplyAll { changes } => {
+            for i in 0..changes.len() {
+                let ch = changes[i].clone()
+                match board.index_of(ch.id) {
+                    .Some(at) => board.tiles[at].doc = ch.after.clone(),
+                    .None => return false,
+                }
+            }
+            true
+        },
+        .Edit { change } => {
+            match board.index_of(change.id) {
+                .Some(at) => {
+                    board.tiles[at].doc = change.after.clone()
+                    true
+                },
+                .None => false,
+            }
+        },
+    }
+}
+
+pub fn History.add<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    index: u64,
+    tile: Tile,
+    now_ms: u64,
+) -> Outcome {
+    if board.index_of(tile.id) is .Some(_) { return .Nothing }
+    if !depot.ensure(tile.source) {
+        return .MissingOrigin { source: tile.source }
+    }
+    let idx = if index > board.tiles.len() { board.tiles.len() } else { index }
+    if !insert_tile(mut board.tiles, idx, tile.clone()) { return .Nothing }
+    history.push(move Step { kind: .Add { index: idx, tile: tile.clone() }, at_ms: now_ms, gesture: .None })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+pub fn History.remove<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    id: TileId,
+    now_ms: u64,
+) -> Outcome {
+    let idx = match board.index_of(id) {
+        .Some(i) => i,
+        .None => return .Nothing,
+    }
+    let removed = remove_tile_at(mut board, idx)
+    let tile = match removed {
+        .Some(t) => t,
+        .None => return .Nothing,
+    }
+    history.push(move Step { kind: .Remove { index: idx, tile }, at_ms: now_ms, gesture: .None })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+pub fn History.reorder<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    id: TileId,
+    to: u64,
+    now_ms: u64,
+) -> Outcome {
+    let from = match board.index_of(id) {
+        .Some(i) => i,
+        .None => return .Nothing,
+    }
+    if to >= board.tiles.len() || to == from { return .Nothing }
+    let tile = match remove_tile_at(mut board, from) {
+        .Some(t) => t,
+        .None => return .Nothing,
+    }
+    if !insert_tile(mut board.tiles, to, tile.clone()) {
+        // Restaura a posição original se a inserção falhar.
+        let _ = insert_tile(mut board.tiles, from, move tile)
+        return .Nothing
+    }
+    history.push(move Step { kind: .Reorder { from, to, tile }, at_ms: now_ms, gesture: .None })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+pub fn History.replace<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    id: TileId,
+    after: Tile,
+    now_ms: u64,
+) -> Outcome {
+    let idx = match board.index_of(id) {
+        .Some(i) => i,
+        .None => return .Nothing,
+    }
+    let before = board.tiles[idx].clone()
+    if before.source == after.source && before.doc == after.doc && before.id == after.id {
+        return .Nothing
+    }
+    if after.source != before.source && !depot.ensure(after.source) {
+        return .MissingOrigin { source: after.source }
+    }
+    if after.source == before.source {
+        let _ = depot.ensure(after.source)
+    }
+    board.tiles[idx] = after.clone()
+    history.push(move Step {
+        kind: .Replace { index: idx, before, after: after.clone() },
+        at_ms: now_ms,
+        gesture: .None,
+    })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+/// Um alvo de aplicar a todos: o bloco e o `Doc` novo.
+@derive(Eq)
+pub struct DocPatch {
+    pub tile: TileId
+    pub doc: Doc
+}
+
+pub fn DocPatch.new(tile: TileId, doc: Doc) -> DocPatch {
+    DocPatch { tile, doc: doc.clone() }
+}
+
+pub fn History.apply_all<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    patches: Vec<DocPatch>,
+    now_ms: u64,
+) -> Outcome {
+    let changes: Vec<BlockChange> = []
+    for i in 0..patches.len() {
+        let tile_id = patches[i].tile
+        let new_doc = patches[i].doc.clone()
+        match board.index_of(tile_id) {
+            .Some(at) => {
+                let before = board.tiles[at].doc.clone()
+                if before != new_doc {
+                    let source = board.tiles[at].source
+                    changes.push(BlockChange { id: tile_id, source, before, after: new_doc.clone() })
+                    board.tiles[at].doc = new_doc
+                }
+            },
+            .None => (),
+        }
+    }
+    if changes.len() == 0u64 { return .Nothing }
+    history.push(move Step { kind: .ApplyAll { changes }, at_ms: now_ms, gesture: .None })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+/// Edição de `Doc` de um bloco. Com `gesture` contínuo, eventos do mesmo
+/// gesto/bloco dentro de `GESTURE_PAUSE_MS` atualizam o mesmo passo (mantendo
+/// o `before` original); fora da janela ou com outro gesto, abrem passo novo.
+pub fn History.edit<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    id: TileId,
+    new_doc: Doc,
+    gesture: Option<Gesture>,
+    now_ms: u64,
+) -> Outcome {
+    let idx = match board.index_of(id) {
+        .Some(i) => i,
+        .None => return .Nothing,
+    }
+    let before = board.tiles[idx].doc.clone()
+    if before == new_doc { return .Nothing }
+    let source = board.tiles[idx].source
+    let merged = false
+    if gesture is .Some(kind) {
+        match history.gesture {
+            .Some(active) => {
+                if active.kind == kind && active.tile == id
+                    && now_ms >= active.at_ms
+                    && (now_ms - active.at_ms) <= GESTURE_PAUSE_MS
+                {
+                    let top = history.undo.len()
+                    if top > 0u64 {
+                        let top_idx = top - 1u64
+                        let top_kind = history.undo[top_idx].kind.clone()
+                        match top_kind {
+                            .Edit { change } => {
+                                if change.id == id && change.source == source {
+                                    let updated = BlockChange {
+                                        id: change.id,
+                                        source: change.source,
+                                        before: change.before,
+                                        after: new_doc.clone(),
+                                    }
+                                    history.undo[top_idx] = Step {
+                                        kind: .Edit { change: updated },
+                                        at_ms: now_ms,
+                                        gesture: .Some(kind),
+                                    }
+                                    history.redo.clear()
+                                    history.gesture = .Some(GestureState { kind, tile: id, at_ms: now_ms })
+                                    board.tiles[idx].doc = new_doc.clone()
+                                    merged = true
+                                }
+                            },
+                            _ => (),
+                        }
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    if merged {
+        reconcile(board, history, mut depot)
+        return .Changed
+    }
+    let step_gesture = gesture
+    board.tiles[idx].doc = new_doc.clone()
+    history.push(move Step {
+        kind: .Edit {
+            change: BlockChange { id, source, before, after: new_doc.clone() },
+        },
+        at_ms: now_ms,
+        gesture: step_gesture,
+    })
+    match step_gesture {
+        .Some(kind) => {
+            history.gesture = .Some(GestureState { kind, tile: id, at_ms: now_ms })
+        },
+        .None => {
+            history.gesture = .None
+        },
+    }
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+pub fn History.undo<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+) -> Outcome {
+    if history.undo.len() == 0u64 { return .Nothing }
+    let top_idx = history.undo.len() - 1u64
+    let step: Step = history.undo[top_idx].clone()
+    let ready = ensure_kind_sources(step.kind, mut depot)
+    if ready != .Changed {
+        reconcile(board, history, mut depot)
+        return ready
+    }
+    if !apply_undo(mut board, step.kind) {
+        reconcile(board, history, mut depot)
+        return .Nothing
+    }
+    let _ = history.undo.try_pop()
+    history.redo.push(step)
+    history.gesture = .None
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+pub fn History.redo<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+) -> Outcome {
+    if history.redo.len() == 0u64 { return .Nothing }
+    let top_idx = history.redo.len() - 1u64
+    let step: Step = history.redo[top_idx].clone()
+    let ready = ensure_kind_sources(step.kind, mut depot)
+    if ready != .Changed {
+        reconcile(board, history, mut depot)
+        return ready
+    }
+    if !apply_redo(mut board, step.kind) {
+        reconcile(board, history, mut depot)
+        return .Nothing
+    }
+    let _ = history.redo.try_pop()
+    history.undo.push(step)
+    if history.undo.len() > history.limit {
+        let excess = history.undo.len() - history.limit
+        history.undo.drop_front(excess)
+    }
+    history.gesture = .None
+    reconcile(board, history, mut depot)
+    .Changed
+}
