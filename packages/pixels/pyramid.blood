@@ -1,0 +1,199 @@
+/// Pirâmide de meios-tons por redução de metade em Lanczos pré-multiplicado
+/// (spec §6, issue #37).
+namespace brejelinha.pixels
+
+/// Versões reduzidas pela metade, criadas sob demanda. O nível 0 é a origem.
+pub struct Pyramid {
+    pub levels: Vec<Pixels>
+    pub opaque: bool
+}
+
+priv fn half_side(v: u32) -> u32 {
+    if v <= 1u32 { return 1u32 }
+    let n = v / 2u32 + v % 2u32
+    if n < 1u32 { 1u32 } else { n }
+}
+
+/// Dimensões do nível `level` da pirâmide de meios-tons.
+pub fn lod_dims(w: u32, h: u32, level: u32) -> (u32, u32) {
+    let cw = w
+    let ch = h
+    let i: u32 = 0u32
+    while i < level && (cw > 1u32 || ch > 1u32) {
+        cw = half_side(cw)
+        ch = half_side(ch)
+        i += 1u32
+    }
+    (cw, ch)
+}
+
+pub fn Pyramid.new(move source: Pixels) -> Pyramid {
+    let opaque = source.opaque
+    let levels: Vec<Pixels> = []
+    levels.push(move source)
+    Pyramid { levels, opaque }
+}
+
+pub fn Pyramid.level_count(p: Pyramid) -> u64 { p.levels.len() }
+
+/// Cria, sob demanda, os níveis até `level` (parando em 1×1).
+pub fn Pyramid.ensure(mut p: Pyramid, level: u32) {
+    let target = level.to_u64()
+    while p.levels.len() <= target {
+        let last = p.levels.len() - 1u64
+        let cw = p.levels[last].w
+        let ch = p.levels[last].h
+        if cw <= 1u32 && ch <= 1u32 { break }
+        let next = reduce_half(p.levels[last].view(), p.opaque)
+        p.levels.push(next)
+    }
+}
+
+/// Vista do nível pedido; chame `ensure` antes.
+pub fn Pyramid.view_at(p: Pyramid, level: u32) -> PixelsView {
+    let n = p.levels.len()
+    let idx = if level.to_u64() < n { level.to_u64() } else { n - 1u64 }
+    p.levels[idx].view()
+}
+
+priv fn resample_row_half(
+    src: PixelsView,
+    sy: u32,
+    hplan: AxisPlan,
+    mut cache: Vec<u16>,
+    cache_off: u64,
+    opaque: bool,
+) {
+    let sw = src.w
+    let hw = hplan.windows.view_of()
+    let hwe = hplan.weights.view_of()
+    let src_stride = sw.to_u64() * 4u64
+    let row_base = sy.to_u64() * src_stride
+    let nw = hw.len
+    let ox: u64 = 0u64
+    while ox < nw {
+        let win = hw[ox]
+        let h_r: i32 = 0i32
+        let h_g: i32 = 0i32
+        let h_b: i32 = 0i32
+        let h_a: i32 = 0i32
+        let k: u32 = 0u32
+        while k < win.count {
+            let sx = win.start + k
+            let wx = hwe[win.offset.to_u64() + k.to_u64()]
+            let idx = row_base + sx.to_u64() * 4u64
+            if opaque {
+                h_r += wx * src.pixels[idx].to_i32()
+                h_g += wx * src.pixels[idx + 1u64].to_i32()
+                h_b += wx * src.pixels[idx + 2u64].to_i32()
+            } else {
+                let a = src.pixels[idx + 3u64].to_i32()
+                h_r += wx * (src.pixels[idx].to_i32() * a)
+                h_g += wx * (src.pixels[idx + 1u64].to_i32() * a)
+                h_b += wx * (src.pixels[idx + 2u64].to_i32() * a)
+                h_a += wx * a
+            }
+            k += 1u32
+        }
+        let co = cache_off + ox * 4u64
+        if opaque {
+            cache[co] = clamp_u8(round_shift12(h_r)).to_u16()
+            cache[co + 1u64] = clamp_u8(round_shift12(h_g)).to_u16()
+            cache[co + 2u64] = clamp_u8(round_shift12(h_b)).to_u16()
+            cache[co + 3u64] = 255u16
+        } else {
+            cache[co] = clamp_premul(round_shift12(h_r))
+            cache[co + 1u64] = clamp_premul(round_shift12(h_g))
+            cache[co + 2u64] = clamp_premul(round_shift12(h_b))
+            cache[co + 3u64] = clamp_u8(round_shift12(h_a)).to_u16()
+        }
+        ox += 1u64
+    }
+}
+
+@inline
+priv fn clamp_premul(v: i32) -> u16 {
+    if v <= 0i32 { 0u16 } else if v >= 65025i32 { 65025u16 } else { v.to_u16() }
+}
+
+/// Reduz um nível pela metade em Lanczos com alfa pré-multiplicado. A linha
+/// horizontal é calculada uma vez por linha de origem e reaproveitada entre
+/// as janelas verticais vizinhas por um cache em anel.
+pub fn reduce_half(src: PixelsView, opaque: bool) -> Pixels {
+    let sw = src.w
+    let sh = src.h
+    if sw <= 1u32 && sh <= 1u32 {
+        let data: Vec<u8> = src.pixels.to_vec()
+        return Pixels { w: sw, h: sh, pixels: data, opaque }
+    }
+    let nw = half_side(sw)
+    let nh = half_side(sh)
+    let hplan = axis_plan(sw, nw, true)
+    let vplan = axis_plan(sh, nh, true)
+    let max_taps = plan_max_taps(vplan)
+    let slots: u64 = if max_taps < 1u32 { 1u64 } else { max_taps.to_u64() }
+    let stride = nw.to_u64() * 4u64
+    let cache: Vec<u16> = Vec.filled(slots * stride, 0u16)
+    let keys: Vec<i64> = Vec.filled(slots, -1i64)
+    let total = nw.to_u64() * nh.to_u64() * 4u64
+    let out: Vec<u8> = Vec.filled(total, 0u8)
+    let vw = vplan.windows.view_of()
+    let vwe = vplan.weights.view_of()
+    let oy: u32 = 0u32
+    while oy < nh {
+        let vwin = vw[oy.to_u64()]
+        let k: u32 = 0u32
+        while k < vwin.count {
+            let sy = vwin.start + k
+            let slot = (sy.to_u64() % slots)
+            if keys[slot] != sy.to_i64() {
+                keys[slot] = sy.to_i64()
+                resample_row_half(src, sy, hplan, mut cache, slot * stride, opaque)
+            }
+            k += 1u32
+        }
+        let out_base = oy.to_u64() * stride
+        let ox: u64 = 0u64
+        while ox < nw.to_u64() {
+            let sum_r: i32 = 0i32
+            let sum_g: i32 = 0i32
+            let sum_b: i32 = 0i32
+            let sum_a: i32 = 0i32
+            let j: u32 = 0u32
+            while j < vwin.count {
+                let wy = vwe[vwin.offset.to_u64() + j.to_u64()]
+                let sy = vwin.start + j
+                let slot = sy.to_u64() % slots
+                let co = slot * stride + ox * 4u64
+                sum_r += wy * cache[co].to_i32()
+                sum_g += wy * cache[co + 1u64].to_i32()
+                sum_b += wy * cache[co + 2u64].to_i32()
+                if !opaque {
+                    sum_a += wy * cache[co + 3u64].to_i32()
+                }
+                j += 1u32
+            }
+            let di = out_base + ox * 4u64
+            if opaque {
+                out[di] = clamp_u8(round_shift12(sum_r))
+                out[di + 1u64] = clamp_u8(round_shift12(sum_g))
+                out[di + 2u64] = clamp_u8(round_shift12(sum_b))
+                out[di + 3u64] = 255u8
+            } else if sum_a <= 0i32 {
+                out[di] = 0u8
+                out[di + 1u64] = 0u8
+                out[di + 2u64] = 0u8
+                out[di + 3u64] = 0u8
+            } else {
+                let half = sum_a / 2i32
+                out[di] = clamp_u8((sum_r + half) / sum_a)
+                out[di + 1u64] = clamp_u8((sum_g + half) / sum_a)
+                out[di + 2u64] = clamp_u8((sum_b + half) / sum_a)
+                out[di + 3u64] = clamp_u8(round_shift12(sum_a))
+            }
+            ox += 1u64
+        }
+        oy += 1u32
+    }
+    Pixels { w: nw, h: nh, pixels: out, opaque }
+}

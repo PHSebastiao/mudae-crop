@@ -1,8 +1,22 @@
-/// Testes do esqueleto de `brejelinha.pixels`.
+/// Testes do contêiner de pixels e do esqueleto de `brejelinha.pixels`.
 namespace brejelinha.pixels
 
 test "pixels declara o limite de saída e a ordem de composição" {
     assert MAX_OUTPUT_SIDE == 4096u32
     assert Stage.Border != Stage.Sample
     assert skeleton_ready()
+}
+
+test "pixels marca opacidade e dá uma vista sem copia" {
+    let opaque: Vec<u8> = Vec.filled(2u64 * 2u64 * 4u64, 255u8)
+    let p = Pixels.new(2u32, 2u32, move opaque)
+    assert p.opaque
+    let v = p.view()
+    assert v.w == 2u32 && v.h == 2u32 && v.opaque
+    assert v.pixels.len() == 16u64
+
+    let alpha: Vec<u8> = Vec.filled(2u64 * 2u64 * 4u64, 255u8)
+    alpha[7u64] = 128u8
+    let q = Pixels.new(2u32, 2u32, move alpha)
+    assert !q.opaque
 }
