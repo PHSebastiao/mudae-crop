@@ -1,5 +1,14 @@
 namespace brejelinha.core
 
+/// How close a number must be to a preset to *be* that preset (labels, Carta,
+/// persistence). Dragging uses the wider 3% tolerance below.
+pub const RATIO_MATCH_TOLERANCE: f64 = 0.001
+
+/// M5 proportion snap: how close a free drag's raw ratio must be to a preset
+/// before it snaps. The drag reads the raw accumulated travel, never the
+/// already-snapped document, so leaving the band takes the same distance.
+pub const SNAP_TOLERANCE: f64 = 0.03
+
 /// M1 preset and free proportions. The Mudae pair is 9:14 portrait and 14:9
 /// landscape. Custom ratios are stored as positive width:height pairs.
 @derive(Copy, Eq, Show)
@@ -176,4 +185,60 @@ pub fn Ratio.card_size(r: Ratio, scale: u8) -> Option<(u32, u32)> {
         .MudaeLandscape => if s == 2u8 { .Some((700u32, 450u32)) } else { .Some((350u32, 225u32)) },
         _ => .None,
     }
+}
+
+priv fn ratio_presets() -> [Ratio; 13] {
+    [
+        Ratio.Mudae,
+        Ratio.MudaeLandscape,
+        Ratio.R4x5,
+        Ratio.R5x4,
+        Ratio.R3x4,
+        Ratio.R4x3,
+        Ratio.R2x3,
+        Ratio.R3x2,
+        Ratio.Square,
+        Ratio.R16x9,
+        Ratio.R9x16,
+        Ratio.R21x9,
+        Ratio.R9x21,
+    ]
+}
+
+/// Whether two proportions agree within `RATIO_MATCH_TOLERANCE`.
+pub fn ratio_matches(a: f64, b: f64) -> bool {
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) || a <= 0.0 || b <= 0.0 {
+        return false
+    }
+    std.f64.abs(a / b - 1.0) <= RATIO_MATCH_TOLERANCE
+}
+
+/// M5 ratio snap: the nearest M1 preset within `tolerance` (relative to
+/// `ratio`), or None. Both orientations are considered. `exclude` drops the
+/// preset the drag started on so releasing the lock never pulls the Frame back
+/// to its own starting proportion.
+pub fn snap_ratio(ratio: f64, tolerance: f64, exclude: Option<f64>) -> Option<Ratio> {
+    if !std.f64.is_finite(ratio) || ratio <= 0.0 || !std.f64.is_finite(tolerance) || tolerance < 0.0 {
+        return .None
+    }
+    let presets = ratio_presets()
+    let best: Option<Ratio> = .None
+    let best_delta: f64 = std.f64.INFINITY
+    let n: u64 = presets.len
+    for i in 0..n {
+        let preset = presets[i]
+        let value = preset.value()
+        let skip = match exclude {
+            .Some(excluded) => ratio_matches(value, excluded),
+            .None => false,
+        }
+        if !skip {
+            let delta = std.f64.abs(value / ratio - 1.0)
+            if delta <= tolerance && delta < best_delta {
+                best = .Some(preset)
+                best_delta = delta
+            }
+        }
+    }
+    best
 }

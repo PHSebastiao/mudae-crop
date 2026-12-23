@@ -4,6 +4,10 @@ pub const MAX_ZOOM: f64 = 8.0
 pub const MAX_EXPORT_SIDE: u32 = 4096
 pub const MIN_EXPORT_SIDE: u32 = 1
 
+/// M5 centre snap radius in screen pixels. The geometry works in rotated source
+/// pixels, so the caller converts with `centre_snap_threshold(view_scale)`.
+pub const CENTRE_SNAP_PX: f64 = 10.0
+
 @derive(Copy, Eq, Show)
 pub struct SizeF {
     pub w: f64
@@ -20,6 +24,33 @@ pub struct RectF {
     pub h: f64
 }
 
+/// A readout offset: the rect centre's distance from the source centre as a
+/// fraction of the rect's width and height. Never stored in the document.
+@derive(Copy, Eq, Show)
+pub struct OffsetF {
+    pub x: f64
+    pub y: f64
+}
+
+/// The eight resize handles, matching the original compass names.
+@derive(Copy, Eq, Show)
+pub enum Handle {
+    Nw
+    N
+    Ne
+    E
+    Se
+    S
+    Sw
+    W
+}
+
+@derive(Copy, Eq, Show)
+pub struct CentreSnap {
+    pub x: bool
+    pub y: bool
+}
+
 pub fn RectF.zero() -> RectF {
     RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
@@ -33,7 +64,7 @@ pub fn RectF.is_valid(r: RectF) -> bool {
     r.is_finite() && r.w > 0.0 && r.h > 0.0
 }
 
-fn centred(bounds: SizeF, w: f64, h: f64) -> RectF {
+priv fn centred(bounds: SizeF, w: f64, h: f64) -> RectF {
     RectF { x: (bounds.w - w) / 2.0, y: (bounds.h - h) / 2.0, w, h }
 }
 
@@ -47,57 +78,82 @@ pub fn rotated_size(source: SourceInfo, quarter_turns: u8) -> SizeF {
     }
 }
 
+priv fn fit_rect_f64(bounds: SizeF, r: f64) -> RectF {
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || !std.f64.is_finite(r) || r <= 0.0 {
+        return RectF.zero()
+    }
+    let w = std.num.min<f64>(bounds.w, bounds.h * r)
+    centred(bounds, w, w / r)
+}
+
 /// Largest Frame rectangle inside the source, centred. M2 Fit (Cobrir).
 pub fn fit_rect(bounds: SizeF, ratio: Ratio) -> RectF {
-    let r = ratio.value()
-    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
-    let w = std.num.min<f64>(bounds.w, bounds.h * r)
+    fit_rect_f64(bounds, ratio.value())
+}
+
+priv fn pad_rect_f64(bounds: SizeF, r: f64) -> RectF {
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || !std.f64.is_finite(r) || r <= 0.0 {
+        return RectF.zero()
+    }
+    let w = std.num.max<f64>(bounds.w, bounds.h * r)
     centred(bounds, w, w / r)
 }
 
 /// Smallest Frame rectangle containing the source, centred. M2 Pad (Conter).
 pub fn pad_rect(bounds: SizeF, ratio: Ratio) -> RectF {
-    let r = ratio.value()
-    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
-    let w = std.num.max<f64>(bounds.w, bounds.h * r)
-    centred(bounds, w, w / r)
+    pad_rect_f64(bounds, ratio.value())
+}
+
+priv fn full_width_rect_f64(bounds: SizeF, r: f64) -> RectF {
+    if bounds.w <= 0.0 || !std.f64.is_finite(r) || r <= 0.0 { return RectF.zero() }
+    centred(bounds, bounds.w, bounds.w / r)
 }
 
 /// M2 FullWidth: the crop matches the source width and derives height.
 pub fn full_width_rect(bounds: SizeF, ratio: Ratio) -> RectF {
-    let r = ratio.value()
-    if bounds.w <= 0.0 || r <= 0.0 { return RectF.zero() }
-    centred(bounds, bounds.w, bounds.w / r)
+    full_width_rect_f64(bounds, ratio.value())
 }
 
-/// M2 FullHeight: the crop matches the source height and derives width.
-pub fn full_height_rect(bounds: SizeF, ratio: Ratio) -> RectF {
-    let r = ratio.value()
-    if bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
+priv fn full_height_rect_f64(bounds: SizeF, r: f64) -> RectF {
+    if bounds.h <= 0.0 || !std.f64.is_finite(r) || r <= 0.0 { return RectF.zero() }
     let w = bounds.h * r
     centred(bounds, w, bounds.h)
 }
 
+/// M2 FullHeight: the crop matches the source height and derives width.
+pub fn full_height_rect(bounds: SizeF, ratio: Ratio) -> RectF {
+    full_height_rect_f64(bounds, ratio.value())
+}
+
+priv fn base_rect_f64(bounds: SizeF, r: f64, mode: ScaleMode) -> RectF {
+    match mode {
+        .Fit => fit_rect_f64(bounds, r),
+        .Pad => pad_rect_f64(bounds, r),
+        .FullWidth => full_width_rect_f64(bounds, r),
+        .FullHeight => full_height_rect_f64(bounds, r),
+    }
+}
+
 /// The four M2 base rectangles at zoom 1.
 pub fn base_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode) -> RectF {
-    match mode {
-        .Fit => fit_rect(bounds, ratio),
-        .Pad => pad_rect(bounds, ratio),
-        .FullWidth => full_width_rect(bounds, ratio),
-        .FullHeight => full_height_rect(bounds, ratio),
-    }
+    base_rect_f64(bounds, ratio.value(), mode)
 }
 
 /// Width limits of a crop window: Fit/8 up to the Fit rect for Fit, and up to
 /// the Pad rect for the other modes, so they can zoom out to show padding.
-pub fn rect_limits(bounds: SizeF, ratio: Ratio, mode: ScaleMode) -> (f64, f64) {
-    let cover = fit_rect(bounds, ratio)
-    let pad = pad_rect(bounds, ratio)
+pub fn rect_limits_f64(bounds: SizeF, ratio: f64, mode: ScaleMode) -> (f64, f64) {
+    let cover = fit_rect_f64(bounds, ratio)
+    let pad = pad_rect_f64(bounds, ratio)
     let max_w = match mode {
         .Fit => cover.w,
         _ => pad.w,
     }
     (cover.w / MAX_ZOOM, max_w)
+}
+
+/// Ratio-typed convenience for `rect_limits_f64`.
+pub fn rect_limits(bounds: SizeF, ratio: Ratio, mode: ScaleMode) -> (f64, f64) {
+    rect_limits_f64(bounds, ratio.value(), mode)
 }
 
 priv fn clamp_value(v: f64, lo: f64, hi: f64) -> f64 {
@@ -112,17 +168,18 @@ priv fn centre_range(size: f64, extent: f64) -> (f64, f64) {
     }
 }
 
-/// Clamp a crop window to the mode's width limits, keep the Frame ratio and
-/// centre, and keep the window over the source. Invalid input falls back to
-/// the mode's base rectangle.
-pub fn clamp_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> RectF {
-    let r = ratio.value()
-    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
-    if !rect.is_valid() { return base_rect(bounds, ratio, mode) }
-    let (min_w, max_w) = rect_limits(bounds, ratio, mode)
+/// Clamp a crop window with a free f64 ratio to the mode's width limits, keep
+/// the ratio and centre, and keep the window over the source. Invalid input
+/// falls back to the mode's base rectangle.
+pub fn clamp_rect_f64(bounds: SizeF, ratio: f64, mode: ScaleMode, rect: RectF) -> RectF {
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || !std.f64.is_finite(ratio) || ratio <= 0.0 {
+        return RectF.zero()
+    }
+    if !rect.is_valid() { return base_rect_f64(bounds, ratio, mode) }
+    let (min_w, max_w) = rect_limits_f64(bounds, ratio, mode)
     if max_w <= 0.0 { return RectF.zero() }
     let width = clamp_value(rect.w, min_w, max_w)
-    let height = width / r
+    let height = width / ratio
     let (x_min, x_max) = centre_range(width, bounds.w)
     let (y_min, y_max) = centre_range(height, bounds.h)
     let centre_x = rect.x + rect.w / 2.0
@@ -132,6 +189,575 @@ pub fn clamp_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> 
         y: clamp_value(centre_y, y_min, y_max) - height / 2.0,
         w: width,
         h: height,
+    }
+}
+
+/// Clamp a crop window to the mode's width limits, keep the Frame ratio and
+/// centre, and keep the window over the source. Invalid input falls back to
+/// the mode's base rectangle.
+pub fn clamp_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> RectF {
+    clamp_rect_f64(bounds, ratio.value(), mode, rect)
+}
+
+/// Derived zoom readout: the mode's zoom-1 width divided by the rect width.
+/// Never stored in the document.
+pub fn rect_zoom(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> f64 {
+    let base = base_rect(bounds, ratio, mode)
+    if base.w <= 0.0 || !std.f64.is_finite(rect.w) || rect.w <= 0.0 { return 1.0 }
+    base.w / rect.w
+}
+
+/// Derived pan readout: the rect centre's offset from the source centre, as a
+/// fraction of the rect's width and height. Never stored in the document.
+pub fn rect_offset(bounds: SizeF, rect: RectF) -> OffsetF {
+    if !rect.is_valid() || bounds.w <= 0.0 || bounds.h <= 0.0 {
+        return OffsetF { x: 0.0, y: 0.0 }
+    }
+    OffsetF {
+        x: (rect.x + rect.w / 2.0 - bounds.w / 2.0) / rect.w,
+        y: (rect.y + rect.h / 2.0 - bounds.h / 2.0) / rect.h,
+    }
+}
+
+/// Zoom readout of a document for a source. Computed from the crop rect.
+pub fn Doc.zoom_of(doc: Doc, source: SourceInfo) -> f64 {
+    let bounds = rotated_size(source, doc.crop.quarter_turns)
+    rect_zoom(bounds, doc.ratio, doc.crop.mode, doc.crop.rect)
+}
+
+/// Pan readout of a document for a source. Computed from the crop rect.
+pub fn Doc.offset_pct(doc: Doc, source: SourceInfo) -> OffsetF {
+    let bounds = rotated_size(source, doc.crop.quarter_turns)
+    rect_offset(bounds, doc.crop.rect)
+}
+
+/// Set the zoom readout: the rect keeps the Frame ratio around its centre and
+/// clamps to the mode's limits.
+pub fn zoom_to(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF, zoom: f64) -> RectF {
+    let base = base_rect(bounds, ratio, mode)
+    let r = ratio.value()
+    if base.w <= 0.0 || r <= 0.0 || !std.f64.is_finite(zoom) || zoom <= 0.0 {
+        return clamp_rect(bounds, ratio, mode, rect)
+    }
+    if !rect.is_valid() { return base }
+    let width = base.w / zoom
+    let height = width / r
+    let centre_x = rect.x + rect.w / 2.0
+    let centre_y = rect.y + rect.h / 2.0
+    clamp_rect(bounds, ratio, mode, RectF {
+        x: centre_x - width / 2.0,
+        y: centre_y - height / 2.0,
+        w: width,
+        h: height,
+    })
+}
+
+/// Zoom by `factor` keeping the rotated source point under (point_x, point_y)
+/// in place. The rect keeps the Frame ratio and clamps to the mode's limits.
+pub fn zoom_at(
+    bounds: SizeF,
+    ratio: Ratio,
+    mode: ScaleMode,
+    rect: RectF,
+    factor: f64,
+    point_x: f64,
+    point_y: f64,
+) -> RectF {
+    let r = ratio.value()
+    if r <= 0.0 || !std.f64.is_finite(factor) || factor <= 0.0 || !rect.is_valid() {
+        return clamp_rect(bounds, ratio, mode, rect)
+    }
+    let (min_w, max_w) = rect_limits_f64(bounds, r, mode)
+    if max_w <= 0.0 { return RectF.zero() }
+    let desired = rect.w / factor
+    let width = if !std.f64.is_finite(desired) {
+        max_w
+    } else {
+        clamp_value(desired, min_w, max_w)
+    }
+    let height = width / r
+    let scale = width / rect.w
+    clamp_rect(bounds, ratio, mode, RectF {
+        x: point_x - (point_x - rect.x) * scale,
+        y: point_y - (point_y - rect.y) * scale,
+        w: width,
+        h: height,
+    })
+}
+
+/// Threshold in rotated source pixels for the 10 screen-pixel centre snap.
+pub fn centre_snap_threshold(view_scale: f64) -> f64 {
+    if !std.f64.is_finite(view_scale) || view_scale <= 0.0 {
+        0.0
+    } else {
+        CENTRE_SNAP_PX / view_scale
+    }
+}
+
+/// Report the axes a pan would land on the source centre.
+pub fn centre_snap_axes(
+    bounds: SizeF,
+    rect: RectF,
+    dx: f64,
+    dy: f64,
+    threshold: f64,
+) -> CentreSnap {
+    let limit = if std.f64.is_finite(threshold) && threshold > 0.0 { threshold } else { 0.0 }
+    let centre_x = rect.x + rect.w / 2.0 + dx
+    let centre_y = rect.y + rect.h / 2.0 + dy
+    CentreSnap {
+        x: std.f64.abs(centre_x - bounds.w / 2.0) <= limit,
+        y: std.f64.abs(centre_y - bounds.h / 2.0) <= limit,
+    }
+}
+
+/// The raw geometry a pointer drag works from: the rect at the drag's raw base
+/// plus the pointer travel accumulated since it, and the last rect/ratio
+/// written to the document.
+///
+/// Snapping reads this raw state, never the already-snapped document, so a snap
+/// releases by accumulated distance and not by event size.
+@derive(Copy, Eq, Show)
+pub struct DragApplied {
+    pub rect: RectF
+    pub ratio: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct DragAnchor {
+    /// Raw base the accumulated travel is measured from.
+    pub rect: RectF
+    pub ratio: f64
+    pub dx: f64
+    pub dy: f64
+    /// Last rect and ratio written to the document.
+    pub applied: DragApplied
+}
+
+pub fn start_drag(rect: RectF, ratio: f64) -> DragAnchor {
+    DragAnchor {
+        rect,
+        ratio,
+        dx: 0.0,
+        dy: 0.0,
+        applied: DragApplied { rect, ratio },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct DragPanOptions {
+    pub snap_centre: bool
+    /// Distance in rotated source pixels before the centre snap lets go.
+    pub threshold: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct DragPanResult {
+    pub rect: RectF
+    pub anchor: DragAnchor
+}
+
+/// One pointer step of a pan. The centre snap reads the raw anchor plus every
+/// step of the drag, so releasing takes the same travel however it arrived.
+/// When the snap lets go the anchor rebases on the rect just applied.
+pub fn drag_pan(
+    bounds: SizeF,
+    ratio: Ratio,
+    mode: ScaleMode,
+    anchor: DragAnchor,
+    dx: f64,
+    dy: f64,
+    options: DragPanOptions,
+) -> DragPanResult {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || bounds.h <= 0.0
+        || !std.f64.is_finite(r) || r <= 0.0
+        || !anchor.rect.is_valid() || !anchor.applied.rect.is_valid()
+        || !std.f64.is_finite(anchor.ratio) || anchor.ratio <= 0.0
+        || !std.f64.is_finite(anchor.applied.ratio) || anchor.applied.ratio <= 0.0
+        || !std.f64.is_finite(anchor.dx) || !std.f64.is_finite(anchor.dy)
+        || !std.f64.is_finite(dx) || !std.f64.is_finite(dy)
+    {
+        return DragPanResult { rect: anchor.applied.rect, anchor }
+    }
+    let travel_x = anchor.dx + dx
+    let travel_y = anchor.dy + dy
+    // The snap is decided from the unclamped raw rect: one pressed against the
+    // source edge must not look closer to the centre than the pointer is.
+    let raw = RectF {
+        x: anchor.rect.x + travel_x,
+        y: anchor.rect.y + travel_y,
+        w: anchor.rect.w,
+        h: anchor.rect.h,
+    }
+    let snapped = if options.snap_centre {
+        centre_snap_axes(bounds, raw, 0.0, 0.0, options.threshold)
+    } else {
+        CentreSnap { x: false, y: false }
+    }
+    // An axis the window fills exactly cannot pan, so holding it is not a snap.
+    let hold_x = snapped.x && bounds.w - raw.w > 0.000_001
+    let hold_y = snapped.y && bounds.h - raw.h > 0.000_001
+    let target = RectF {
+        x: if hold_x { (bounds.w - raw.w) / 2.0 } else { raw.x },
+        y: if hold_y { (bounds.h - raw.h) / 2.0 } else { raw.y },
+        w: raw.w,
+        h: raw.h,
+    }
+    let rect = clamp_rect_f64(bounds, r, mode, target)
+    let applied = DragApplied { rect, ratio: r }
+    let next_anchor = if hold_x || hold_y {
+        DragAnchor {
+            rect: anchor.rect,
+            ratio: anchor.ratio,
+            dx: travel_x,
+            dy: travel_y,
+            applied,
+        }
+    } else {
+        DragAnchor {
+            rect,
+            ratio: r,
+            dx: 0.0,
+            dy: 0.0,
+            applied,
+        }
+    }
+    DragPanResult { rect, anchor: next_anchor }
+}
+
+@derive(Copy, Eq, Show)
+pub struct PanOptions {
+    pub snap_centre: bool
+    pub threshold: f64
+}
+
+/// Pan a rect by a delta in rotated source pixels, optionally snapping the
+/// centre within the threshold.
+pub fn pan_by(
+    bounds: SizeF,
+    ratio: Ratio,
+    mode: ScaleMode,
+    rect: RectF,
+    dx: f64,
+    dy: f64,
+    options: PanOptions,
+) -> RectF {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || bounds.h <= 0.0
+        || !std.f64.is_finite(r) || r <= 0.0
+        || !std.f64.is_finite(dx) || !std.f64.is_finite(dy)
+    {
+        return RectF.zero()
+    }
+    if !rect.is_valid() { return clamp_rect(bounds, ratio, mode, rect) }
+    let next_dx = dx
+    let next_dy = dy
+    if options.snap_centre {
+        let snapped = centre_snap_axes(bounds, rect, dx, dy, options.threshold)
+        let centre_x = rect.x + rect.w / 2.0
+        let centre_y = rect.y + rect.h / 2.0
+        if snapped.x { next_dx = bounds.w / 2.0 - centre_x }
+        if snapped.y { next_dy = bounds.h / 2.0 - centre_y }
+    }
+    clamp_rect_f64(bounds, r, mode, RectF {
+        x: rect.x + next_dx,
+        y: rect.y + next_dy,
+        w: rect.w,
+        h: rect.h,
+    })
+}
+
+priv fn handle_east(handle: Handle) -> bool {
+    match handle {
+        .E | .Ne | .Se => true,
+        _ => false,
+    }
+}
+
+priv fn handle_west(handle: Handle) -> bool {
+    match handle {
+        .W | .Nw | .Sw => true,
+        _ => false,
+    }
+}
+
+priv fn handle_north(handle: Handle) -> bool {
+    match handle {
+        .N | .Nw | .Ne => true,
+        _ => false,
+    }
+}
+
+priv fn handle_south(handle: Handle) -> bool {
+    match handle {
+        .S | .Se | .Sw => true,
+        _ => false,
+    }
+}
+
+/// Place a rect of width × height with the handle's opposite edge anchored.
+priv fn anchored_rect(rect: RectF, handle: Handle, width: f64, height: f64) -> RectF {
+    let east = handle_east(handle)
+    let west = handle_west(handle)
+    let north = handle_north(handle)
+    let south = handle_south(handle)
+    let x = if east {
+        rect.x
+    } else if west {
+        rect.x + rect.w - width
+    } else {
+        rect.x + rect.w / 2.0 - width / 2.0
+    }
+    let y = if south {
+        rect.y
+    } else if north {
+        rect.y + rect.h - height
+    } else {
+        rect.y + rect.h / 2.0 - height / 2.0
+    }
+    RectF { x, y, w: width, h: height }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ResizeResult {
+    pub rect: RectF
+    pub ratio: f64
+}
+
+/// Resize `rect` by dragging `handle` by (dx, dy) in rotated source pixels.
+/// Locked keeps the ratio; free returns the new ratio the caller stores on the
+/// Frame. The opposite side or corner is anchored and the result is clamped.
+pub fn resize_rect(
+    bounds: SizeF,
+    ratio: f64,
+    rect: RectF,
+    handle: Handle,
+    dx: f64,
+    dy: f64,
+    locked: bool,
+    mode: ScaleMode,
+) -> ResizeResult {
+    if !std.f64.is_finite(dx) || !std.f64.is_finite(dy)
+        || !std.f64.is_finite(ratio) || ratio <= 0.0
+        || !rect.is_valid()
+    {
+        return ResizeResult { rect, ratio }
+    }
+    let east = handle_east(handle)
+    let west = handle_west(handle)
+    let north = handle_north(handle)
+    let south = handle_south(handle)
+    let horizontal = east || west
+    let vertical = north || south
+    let width0 = rect.w
+    let height0 = rect.h
+    let width = width0
+    let height = height0
+    if locked {
+        if horizontal && vertical {
+            // A corner follows whichever axis moved more relative to its size.
+            let width_from_x = if east { width0 + dx } else { width0 - dx }
+            let height_from_y = if south { height0 + dy } else { height0 - dy }
+            if std.f64.abs(dx) / width0 >= std.f64.abs(dy) / height0 {
+                width = width_from_x
+                height = width / ratio
+            } else {
+                height = height_from_y
+                width = height * ratio
+            }
+        } else if horizontal {
+            width = if east { width0 + dx } else { width0 - dx }
+            height = width / ratio
+        } else {
+            height = if south { height0 + dy } else { height0 - dy }
+            width = height * ratio
+        }
+    } else {
+        if horizontal {
+            width = if east { width0 + dx } else { width0 - dx }
+        }
+        if vertical {
+            height = if south { height0 + dy } else { height0 - dy }
+        }
+    }
+    if !std.f64.is_finite(width) || !std.f64.is_finite(height)
+        || width <= 0.0 || height <= 0.0
+    {
+        return ResizeResult { rect, ratio }
+    }
+    let next_ratio = if locked { ratio } else { width / height }
+    let placed = anchored_rect(rect, handle, width, height)
+    ResizeResult {
+        rect: clamp_rect_f64(bounds, next_ratio, mode, placed),
+        ratio: next_ratio,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ResizeOptions {
+    pub locked: bool
+    pub snap: bool
+    /// The proportion the drag started on; excluded from snapping so a drag
+    /// never pulls back to where it began. Defaults to the anchor ratio.
+    pub start_ratio: Option<f64>
+}
+
+@derive(Copy, Eq, Show)
+priv struct ResizeStep {
+    rect: RectF
+    ratio: f64
+    snapped: bool
+}
+
+priv fn resize_step(
+    bounds: SizeF,
+    mode: ScaleMode,
+    anchor: DragAnchor,
+    handle: Handle,
+    dx: f64,
+    dy: f64,
+    options: ResizeOptions,
+) -> ResizeStep {
+    // A locked drag holds whatever proportion is on screen, so it starts from
+    // the applied rect and drops any raw travel a held proportion snap piled up.
+    let base_rect = if options.locked { anchor.applied.rect } else { anchor.rect }
+    let base_ratio = if options.locked { anchor.applied.ratio } else { anchor.ratio }
+    let move_dx = if options.locked { dx } else { anchor.dx + dx }
+    let move_dy = if options.locked { dy } else { anchor.dy + dy }
+    let resized = resize_rect(bounds, base_ratio, base_rect, handle, move_dx, move_dy, options.locked, mode)
+    let ratio0 = resized.ratio
+    let rect0 = resized.rect
+    let ratio = ratio0
+    let rect = rect0
+    let snapped = false
+    if !options.locked && options.snap {
+        let exclude = match options.start_ratio {
+            .Some(value) => value,
+            .None => anchor.ratio,
+        }
+        match snap_ratio(ratio0, SNAP_TOLERANCE, .Some(exclude)) {
+            .Some(preset) => {
+                let preset_ratio = preset.value()
+                ratio = preset_ratio
+                let horizontal = handle_east(handle) || handle_west(handle)
+                // Edge drags keep their manipulated axis; corners keep the width.
+                let width = if horizontal { rect0.w } else { rect0.h * preset_ratio }
+                let height = if horizontal { width / preset_ratio } else { rect0.h }
+                rect = clamp_rect_f64(
+                    bounds,
+                    preset_ratio,
+                    mode,
+                    anchored_rect(rect0, handle, width, height),
+                )
+                snapped = true
+            },
+            .None => {},
+        }
+    }
+    ResizeStep { rect, ratio, snapped }
+}
+
+/// One-shot resize from a rect and ratio, with optional preset snapping.
+pub fn resize_crop(
+    bounds: SizeF,
+    mode: ScaleMode,
+    rect: RectF,
+    ratio: f64,
+    handle: Handle,
+    dx: f64,
+    dy: f64,
+    options: ResizeOptions,
+) -> ResizeResult {
+    let anchor = start_drag(rect, ratio)
+    let step = resize_step(bounds, mode, anchor, handle, dx, dy, options)
+    ResizeResult { rect: step.rect, ratio: step.ratio }
+}
+
+@derive(Copy, Eq, Show)
+pub struct DragResizeResult {
+    pub rect: RectF
+    pub ratio: f64
+    pub anchor: DragAnchor
+}
+
+/// One pointer step of a handle drag. The proportion snap reads the raw anchor
+/// plus every step of the drag, so a fast event cannot leave the snap early and
+/// a slow one cannot stay glued to it past the tolerance.
+pub fn drag_resize(
+    bounds: SizeF,
+    mode: ScaleMode,
+    anchor: DragAnchor,
+    handle: Handle,
+    dx: f64,
+    dy: f64,
+    options: ResizeOptions,
+) -> DragResizeResult {
+    if bounds.w <= 0.0 || bounds.h <= 0.0
+        || !anchor.rect.is_valid() || !anchor.applied.rect.is_valid()
+        || !std.f64.is_finite(anchor.ratio) || anchor.ratio <= 0.0
+        || !std.f64.is_finite(anchor.applied.ratio) || anchor.applied.ratio <= 0.0
+        || !std.f64.is_finite(anchor.dx) || !std.f64.is_finite(anchor.dy)
+        || !std.f64.is_finite(dx) || !std.f64.is_finite(dy)
+    {
+        return DragResizeResult {
+            rect: anchor.applied.rect,
+            ratio: anchor.applied.ratio,
+            anchor,
+        }
+    }
+    let step = resize_step(bounds, mode, anchor, handle, dx, dy, options)
+    let applied = DragApplied { rect: step.rect, ratio: step.ratio }
+    let next_anchor = if step.snapped {
+        DragAnchor {
+            rect: anchor.rect,
+            ratio: anchor.ratio,
+            dx: anchor.dx + dx,
+            dy: anchor.dy + dy,
+            applied,
+        }
+    } else {
+        DragAnchor {
+            rect: step.rect,
+            ratio: step.ratio,
+            dx: 0.0,
+            dy: 0.0,
+            applied,
+        }
+    }
+    DragResizeResult { rect: step.rect, ratio: step.ratio, anchor: next_anchor }
+}
+
+/// Rotate in 90° steps clockwise, moving the rect's centre into the new rotated
+/// bounds and clamping to their limits (M3). Four turns return to the initial
+/// state whenever the window fits every orientation.
+pub fn rotate90(source: SourceInfo, ratio: Ratio, crop: Crop) -> Crop {
+    let current = crop.quarter_turns % 4u8
+    let next = (current + 1u8) % 4u8
+    if source.width == 0u32 || source.height == 0u32 {
+        return Crop { rect: crop.rect, mode: crop.mode, quarter_turns: next }
+    }
+    let before = rotated_size(source, current)
+    let after = rotated_size(source, next)
+    let rect = crop.rect
+    if !rect.is_valid() {
+        return Crop { rect: base_rect(after, ratio, crop.mode), mode: crop.mode, quarter_turns: next }
+    }
+    let centre_x = rect.x + rect.w / 2.0
+    let centre_y = rect.y + rect.h / 2.0
+    // Clockwise: the old bottom-left becomes the new top-left.
+    let next_centre_x = before.h - centre_y
+    let next_centre_y = centre_x
+    let raw = RectF {
+        x: next_centre_x - rect.w / 2.0,
+        y: next_centre_y - rect.h / 2.0,
+        w: rect.w,
+        h: rect.h,
+    }
+    Crop {
+        rect: clamp_rect(after, ratio, crop.mode, raw),
+        mode: crop.mode,
+        quarter_turns: next,
     }
 }
 

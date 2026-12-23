@@ -1,0 +1,723 @@
+/// Property and unit tests for issue #36: crop geometry, drag anchors, M5
+/// snaps, M3 rotation and derived zoom/offset readouts.
+namespace brejelinha.core.geometry_tests
+
+priv fn close(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn rect_close(a: brejelinha.core.RectF, b: brejelinha.core.RectF, eps: f64) -> bool {
+    close(a.x, b.x, eps) && close(a.y, b.y, eps)
+        && close(a.w, b.w, eps) && close(a.h, b.h, eps)
+}
+
+priv fn preset_for(tag: u64) -> brejelinha.core.Ratio {
+    match tag % 13u64 {
+        0u64 => .Mudae,
+        1u64 => .MudaeLandscape,
+        2u64 => .R4x5,
+        3u64 => .R5x4,
+        4u64 => .R3x4,
+        5u64 => .R4x3,
+        6u64 => .R2x3,
+        7u64 => .R3x2,
+        8u64 => .Square,
+        9u64 => .R16x9,
+        10u64 => .R9x16,
+        11u64 => .R21x9,
+        _ => .R9x21,
+    }
+}
+
+priv fn ratio_for_tag(tag: u64) -> brejelinha.core.Ratio {
+    match tag % 14u64 {
+        13u64 => .Custom { w: 7u32, h: 5u32 },
+        other => preset_for(other),
+    }
+}
+
+priv fn mode_for(tag: u64) -> brejelinha.core.ScaleMode {
+    match tag % 4u64 {
+        0u64 => .Fit,
+        1u64 => .Pad,
+        2u64 => .FullWidth,
+        _ => .FullHeight,
+    }
+}
+
+priv fn handle_for(tag: u64) -> brejelinha.core.Handle {
+    match tag % 8u64 {
+        0u64 => .Nw,
+        1u64 => .N,
+        2u64 => .Ne,
+        3u64 => .E,
+        4u64 => .Se,
+        5u64 => .S,
+        6u64 => .Sw,
+        _ => .W,
+    }
+}
+
+/// True when `rect` respects the clamp invariant for rotated bounds: valid,
+/// width within limits, ratio kept, centre inside the allowed range, and
+/// idempotent under `clamp_rect_f64`. Fit additionally stays fully inside the
+/// source bounds.
+priv fn rect_ok(
+    bounds: brejelinha.core.SizeF,
+    ratio: f64,
+    mode: brejelinha.core.ScaleMode,
+    rect: brejelinha.core.RectF,
+) -> bool {
+    if !rect.is_valid() || bounds.w <= 0.0 || bounds.h <= 0.0 || ratio <= 0.0 { return false }
+    let eps = 0.000_01
+    let (min_w, max_w) = brejelinha.core.rect_limits_f64(bounds, ratio, mode)
+    if max_w <= 0.0 { return false }
+    if rect.w < min_w - eps || rect.w > max_w + eps { return false }
+    if std.f64.abs(rect.w / rect.h - ratio) > eps * std.num.max<f64>(1.0, ratio) { return false }
+    let cx = rect.x + rect.w / 2.0
+    let cy = rect.y + rect.h / 2.0
+    let min_cx = if rect.w <= bounds.w { rect.w / 2.0 } else { bounds.w / 2.0 }
+    let max_cx = if rect.w <= bounds.w { bounds.w - rect.w / 2.0 } else { bounds.w / 2.0 }
+    let min_cy = if rect.h <= bounds.h { rect.h / 2.0 } else { bounds.h / 2.0 }
+    let max_cy = if rect.h <= bounds.h { bounds.h - rect.h / 2.0 } else { bounds.h / 2.0 }
+    if cx < min_cx - eps || cx > max_cx + eps { return false }
+    if cy < min_cy - eps || cy > max_cy + eps { return false }
+    let again = brejelinha.core.clamp_rect_f64(bounds, ratio, mode, rect)
+    if !rect_close(rect, again, eps) { return false }
+    if mode == brejelinha.core.ScaleMode.Fit {
+        if rect.x < -eps || rect.y < -eps { return false }
+        if rect.x + rect.w > bounds.w + eps || rect.y + rect.h > bounds.h + eps { return false }
+    }
+    true
+}
+
+test "zoom and offset readouts are derived from the rect and never stored" {
+    let info = brejelinha.core.SourceInfo.still(800, 400)
+    let ratio = brejelinha.core.Ratio.Mudae
+    let mode = brejelinha.core.ScaleMode.Fit
+    let bounds = brejelinha.core.rotated_size(info, 0u8)
+    let base = brejelinha.core.base_rect(bounds, ratio, mode)
+    let fit_w = base.w
+    let fit_h = base.h
+    let r = ratio.value()
+
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = ratio
+    doc.crop = brejelinha.core.Crop { rect: base, mode, quarter_turns: 0u8 }
+    assert close(doc.zoom_of(info), 1.0, 0.000_001)
+    let off0 = doc.offset_pct(info)
+    assert close(off0.x, 0.0, 0.000_001) && close(off0.y, 0.0, 0.000_001)
+
+    let rect = brejelinha.core.RectF {
+        x: 210.0,
+        y: 55.0,
+        w: fit_w / 2.0,
+        h: fit_h / 2.0,
+    }
+    doc.crop.rect = rect
+    let zoom = doc.zoom_of(info)
+    assert close(zoom, 2.0, 0.000_001)
+    assert close(zoom * rect.w, fit_w, 0.000_001)
+    let off = doc.offset_pct(info)
+    assert close(off.x, (rect.x + rect.w / 2.0 - bounds.w / 2.0) / rect.w, 0.000_001)
+    assert close(off.y, (rect.y + rect.h / 2.0 - bounds.h / 2.0) / rect.h, 0.000_001)
+
+    // Same rect, readout changes with a fresh calculation; no stored zoom field.
+    let moved = brejelinha.core.RectF { x: rect.x + 5.0, y: rect.y - 3.0, w: rect.w, h: rect.h }
+    doc.crop.rect = moved
+    assert close(doc.zoom_of(info), zoom, 0.000_001)
+    let off_moved = doc.offset_pct(info)
+    assert close(off_moved.x - off.x, 5.0 / moved.w, 0.000_001)
+    assert close(off_moved.y - off.y, -3.0 / moved.h, 0.000_001)
+
+    // Setting zoom preserves the centre and keeps the Frame ratio.
+    let centre_x = moved.x + moved.w / 2.0
+    let centre_y = moved.y + moved.h / 2.0
+    let zoomed = brejelinha.core.zoom_to(bounds, ratio, mode, moved, 4.0)
+    assert rect_ok(bounds, r, mode, zoomed)
+    assert close(brejelinha.core.rect_zoom(bounds, ratio, mode, zoomed), 4.0, 0.000_001)
+    assert close(zoomed.x + zoomed.w / 2.0, centre_x, 0.000_001)
+    assert close(zoomed.y + zoomed.h / 2.0, centre_y, 0.000_001)
+
+    // Zooming at a source point keeps that point in the same relative place.
+    let point_x = 300.0
+    let point_y = 120.0
+    let zoomed_at = brejelinha.core.zoom_at(bounds, ratio, mode, base, 2.5, point_x, point_y)
+    assert rect_ok(bounds, r, mode, zoomed_at)
+    assert close((point_x - zoomed_at.x) / zoomed_at.w, (point_x - base.x) / base.w, 0.000_001)
+    assert close((point_y - zoomed_at.y) / zoomed_at.h, (point_y - base.y) / base.h, 0.000_001)
+    assert close(brejelinha.core.rect_zoom(bounds, ratio, mode, zoomed_at), 2.5, 0.000_001)
+
+    // Non-finite or invalid readouts never escape the limits.
+    assert brejelinha.core.rect_zoom(bounds, ratio, mode, brejelinha.core.RectF.zero()) == 1.0
+    let zero_off = brejelinha.core.rect_offset(bounds, brejelinha.core.RectF.zero())
+    assert zero_off.x == 0.0 && zero_off.y == 0.0
+    assert rect_ok(bounds, r, mode, brejelinha.core.zoom_to(bounds, ratio, mode, moved, 0.0))
+    assert rect_ok(bounds, r, mode, brejelinha.core.zoom_to(bounds, ratio, mode, moved, std.f64.NAN))
+}
+
+test "anchor pan keeps raw travel while snapped and rebases on release" {
+    let bounds = brejelinha.core.SizeF { w: 1000.0, h: 1000.0 }
+    let ratio = brejelinha.core.Ratio.Mudae
+    let r = ratio.value()
+    let mode = brejelinha.core.ScaleMode.Fit
+    let base = brejelinha.core.fit_rect(bounds, ratio)
+    assert rect_ok(bounds, r, mode, base)
+    let w = 400.0
+    let h = w / r
+    let centred = brejelinha.core.RectF {
+        x: (bounds.w - w) / 2.0,
+        y: (bounds.h - h) / 2.0,
+        w,
+        h,
+    }
+    let start = brejelinha.core.RectF {
+        x: centred.x - 20.0,
+        y: centred.y - 20.0,
+        w,
+        h,
+    }
+    let anchor0 = brejelinha.core.start_drag(start, r)
+    let options = brejelinha.core.DragPanOptions { snap_centre: true, threshold: 10.0 }
+
+    let step1 = brejelinha.core.drag_pan(bounds, ratio, mode, anchor0, 16.0, 16.0, options)
+    assert rect_close(step1.rect, centred, 0.000_001)
+    // The raw base and accumulated travel survive the held snap.
+    assert rect_close(step1.anchor.rect, start, 0.000_001)
+    assert close(step1.anchor.dx, 16.0, 0.000_001)
+    assert close(step1.anchor.dy, 16.0, 0.000_001)
+    assert rect_close(step1.anchor.applied.rect, centred, 0.000_001)
+
+    let step2 = brejelinha.core.drag_pan(bounds, ratio, mode, step1.anchor, 15.0, 15.0, options)
+    let expected = brejelinha.core.RectF {
+        x: start.x + 31.0,
+        y: start.y + 31.0,
+        w,
+        h,
+    }
+    assert rect_close(step2.rect, expected, 0.000_001)
+    assert rect_ok(bounds, r, mode, step2.rect)
+    // The snap let go: the anchor rebased on the applied rect.
+    assert rect_close(step2.anchor.rect, expected, 0.000_001)
+    assert rect_close(step2.anchor.applied.rect, expected, 0.000_001)
+    assert close(step2.anchor.dx, 0.0, 0.000_001)
+    assert close(step2.anchor.dy, 0.0, 0.000_001)
+}
+
+test "resize anchors handles, locks the ratio and clamps every result" {
+    let bounds = brejelinha.core.SizeF { w: 2000.0, h: 2000.0 }
+    let ratio = brejelinha.core.Ratio.Mudae
+    let r = ratio.value()
+    let mode = brejelinha.core.ScaleMode.Fit
+    let h0 = 500.0 / r
+    let rect = brejelinha.core.RectF { x: 750.0, y: 1000.0 - h0 / 2.0, w: 500.0, h: h0 }
+
+    let east = brejelinha.core.resize_rect(bounds, r, rect, .E, -40.0, 0.0, true, mode)
+    assert rect_ok(bounds, r, mode, east.rect)
+    assert close(east.ratio, r, 0.000_001)
+    assert close(east.rect.x, rect.x, 0.000_001)
+    assert close(east.rect.w, 460.0, 0.000_001)
+    assert close(east.rect.h, 460.0 / r, 0.000_001)
+
+    let se = brejelinha.core.resize_rect(bounds, r, rect, .Se, -50.0, -50.0, true, mode)
+    assert rect_ok(bounds, r, mode, se.rect)
+    assert close(se.rect.x, rect.x, 0.000_001)
+    assert close(se.rect.y, rect.y, 0.000_001)
+    assert close(se.rect.w, 450.0, 0.000_001)
+    assert close(se.rect.h, 450.0 / r, 0.000_001)
+
+    let free_east = brejelinha.core.resize_rect(bounds, r, rect, .E, 20.0, 0.0, false, mode)
+    assert rect_ok(bounds, free_east.ratio, mode, free_east.rect)
+    assert close(free_east.rect.w, 520.0, 0.000_001)
+    assert close(free_east.rect.h, h0, 0.000_001)
+    assert close(free_east.ratio, 520.0 / h0, 0.000_001)
+
+    let free_se = brejelinha.core.resize_rect(bounds, r, rect, .Se, 100.0, 50.0, false, mode)
+    assert rect_ok(bounds, free_se.ratio, mode, free_se.rect)
+    assert close(free_se.rect.x, rect.x, 0.000_001)
+    assert close(free_se.rect.y, rect.y, 0.000_001)
+    assert close(free_se.rect.w, 600.0, 0.000_001)
+    assert close(free_se.rect.h, h0 + 50.0, 0.000_001)
+
+    let tiny = brejelinha.core.resize_rect(bounds, r, rect, .E, -400.0, 0.0, true, mode)
+    let cover = brejelinha.core.fit_rect(bounds, ratio)
+    assert rect_ok(bounds, r, mode, tiny.rect)
+    assert close(tiny.rect.w, cover.w / brejelinha.core.MAX_ZOOM, 0.000_001)
+    let huge = brejelinha.core.resize_rect(bounds, r, rect, .E, 10_000.0, 0.0, true, mode)
+    assert rect_ok(bounds, r, mode, huge.rect)
+    assert close(huge.rect.w, cover.w, 0.000_001)
+
+    let bad = brejelinha.core.resize_rect(bounds, r, rect, .E, std.f64.NAN, 0.0, true, mode)
+    assert rect_close(bad.rect, rect, 0.0) && bad.ratio == r
+}
+
+test "resize snap uses 3% and excludes the starting proportion" {
+    assert brejelinha.core.SNAP_TOLERANCE == 0.03
+    assert brejelinha.core.snap_ratio(1.5, brejelinha.core.SNAP_TOLERANCE, .None)
+        == .Some(brejelinha.core.Ratio.R3x2)
+    assert brejelinha.core.snap_ratio(0.8 * 1.02, brejelinha.core.SNAP_TOLERANCE, .None)
+        == .Some(brejelinha.core.Ratio.R4x5)
+    assert brejelinha.core.snap_ratio(0.8 * 1.04, brejelinha.core.SNAP_TOLERANCE, .None).is_none()
+    assert brejelinha.core.snap_ratio(1.5, brejelinha.core.SNAP_TOLERANCE, .Some(1.5)).is_none()
+    assert brejelinha.core.snap_ratio(16.0 / 9.0, brejelinha.core.SNAP_TOLERANCE, .Some(9.0 / 14.0))
+        == .Some(brejelinha.core.Ratio.R16x9)
+    assert brejelinha.core.snap_ratio(0.0, brejelinha.core.SNAP_TOLERANCE, .None).is_none()
+    assert brejelinha.core.snap_ratio(std.f64.NAN, brejelinha.core.SNAP_TOLERANCE, .None).is_none()
+    assert brejelinha.core.ratio_matches(9.0 / 14.0, 9.0 / 14.0 * 1.0005)
+    assert !brejelinha.core.ratio_matches(9.0 / 14.0, 9.0 / 14.0 * 1.01)
+}
+
+test "rotate90 keeps the centre, swaps bounds and clamps a maxed window" {
+    let portrait = brejelinha.core.SourceInfo.still(400, 800)
+    let ratio = brejelinha.core.Ratio.Mudae
+    let r = ratio.value()
+    let mode = brejelinha.core.ScaleMode.Fit
+    let base = brejelinha.core.fit_rect(brejelinha.core.rotated_size(portrait, 0u8), ratio)
+    let crop0 = brejelinha.core.Crop { rect: base, mode, quarter_turns: 0u8 }
+    let crop1 = brejelinha.core.rotate90(portrait, ratio, crop0)
+    let bounds1 = brejelinha.core.rotated_size(portrait, 1u8)
+    assert bounds1 == brejelinha.core.SizeF { w: 800.0, h: 400.0 }
+    assert crop1.quarter_turns == 1u8
+    assert rect_ok(bounds1, r, mode, crop1.rect)
+    // The old Fit window cannot fit the swapped height, so clamp shrinks it.
+    assert close(crop1.rect.h, 400.0, 0.000_001)
+    assert close(crop1.rect.w, 400.0 * r, 0.000_001)
+    assert close(crop1.rect.x + crop1.rect.w / 2.0, 400.0, 0.000_001)
+    assert close(crop1.rect.y + crop1.rect.h / 2.0, 200.0, 0.000_001)
+
+    let square = brejelinha.core.SourceInfo.still(1000, 1000)
+    let h = 200.0 / r
+    let off = brejelinha.core.Crop {
+        rect: brejelinha.core.RectF { x: 100.0, y: 100.0, w: 200.0, h },
+        mode,
+        quarter_turns: 0u8,
+    }
+    let turned = brejelinha.core.rotate90(square, ratio, off)
+    assert turned.quarter_turns == 1u8
+    assert close(turned.rect.x + turned.rect.w / 2.0, 1000.0 - (100.0 + h / 2.0), 0.000_001)
+    assert close(turned.rect.y + turned.rect.h / 2.0, 100.0 + 200.0 / 2.0, 0.000_001)
+    assert rect_ok(brejelinha.core.SizeF { w: 1000.0, h: 1000.0 }, r, mode, turned.rect)
+
+    let c2 = brejelinha.core.rotate90(portrait, ratio, crop1)
+    let c3 = brejelinha.core.rotate90(portrait, ratio, c2)
+    let c4 = brejelinha.core.rotate90(portrait, ratio, c3)
+    assert c4.quarter_turns == 0u8
+    assert rect_ok(brejelinha.core.rotated_size(portrait, 0u8), r, mode, c4.rect)
+}
+
+test "snap never reads the applied snapped rect" {
+    let bounds = brejelinha.core.SizeF { w: 1000.0, h: 1000.0 }
+    let ratio = brejelinha.core.Ratio.Mudae
+    let mode = brejelinha.core.ScaleMode.Fit
+    let w = 400.0
+    let h = w / ratio.value()
+    let start = brejelinha.core.RectF {
+        x: (bounds.w - w) / 2.0,
+        y: (bounds.h - h) / 2.0,
+        w,
+        h,
+    }
+    let options = brejelinha.core.DragPanOptions { snap_centre: true, threshold: 10.0 }
+    let a0 = brejelinha.core.start_drag(start, ratio.value())
+    let first = brejelinha.core.drag_pan(bounds, ratio, mode, a0, 6.0, 6.0, options)
+    assert rect_close(first.rect, start, 0.000_001)
+    assert rect_close(first.anchor.rect, start, 0.000_001)
+    assert close(first.anchor.dx, 6.0, 0.000_001)
+    // If the next step read the centred applied rect, 5 more pixels would stay
+    // glued to the centre; reading the raw anchor releases at 11 px total.
+    let second = brejelinha.core.drag_pan(bounds, ratio, mode, first.anchor, 5.0, 5.0, options)
+    let expected = brejelinha.core.RectF { x: start.x + 11.0, y: start.y + 11.0, w: start.w, h: start.h }
+    assert rect_close(second.rect, expected, 0.000_001)
+    assert rect_ok(bounds, ratio.value(), mode, second.rect)
+}
+
+test "a free drag first locks onto a preset and then holds it when locked" {
+    let bounds = brejelinha.core.SizeF { w: 2000.0, h: 1000.0 }
+    let start_ratio = brejelinha.core.Ratio.Mudae
+    let mode = brejelinha.core.ScaleMode.Fit
+    let base = brejelinha.core.base_rect(bounds, start_ratio, mode)
+    let target = 3.0 / 2.0
+    let travel = base.h * target - base.w
+    let options = brejelinha.core.ResizeOptions {
+        locked: false,
+        snap: true,
+        start_ratio: .Some(start_ratio.value()),
+    }
+    let a0 = brejelinha.core.start_drag(base, start_ratio.value())
+    let fast = brejelinha.core.drag_resize(bounds, mode, a0, .E, travel, 0.0, options)
+    assert close(fast.ratio, target, 0.000_001)
+    assert close(fast.rect.w, bounds.h * target, 0.000_001)
+    assert rect_ok(bounds, fast.ratio, mode, fast.rect)
+
+    let a_slow = brejelinha.core.start_drag(base, start_ratio.value())
+    let step = travel / 100.0
+    let i: u64 = 0u64
+    while i < 100u64 {
+        let res = brejelinha.core.drag_resize(bounds, mode, a_slow, .E, step, 0.0, options)
+        a_slow = res.anchor
+        i += 1u64
+    }
+    assert close(a_slow.applied.ratio, target, 0.000_001)
+    assert close(a_slow.applied.rect.w, fast.rect.w, 0.000_001)
+
+    let locked_options = brejelinha.core.ResizeOptions {
+        locked: true,
+        snap: false,
+        start_ratio: .Some(start_ratio.value()),
+    }
+    let locked = brejelinha.core.drag_resize(bounds, mode, a_slow, .E, 0.0, 0.0, locked_options)
+    assert close(locked.ratio, target, 0.000_001)
+    assert close(locked.rect.w, fast.rect.w, 0.000_001)
+}
+
+test "clamp keeps every crop rect inside the rotated source limits" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(1u64, 4096u64).to_u32()
+        let height = random.uint_span(1u64, 4096u64).to_u32()
+        let source = brejelinha.core.SourceInfo.still(width, height)
+        let turns = random.uint_span(0u64, 6u64).to_u8()
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let mode = mode_for(random.pick(4u64))
+        let bounds = brejelinha.core.rotated_size(source, turns)
+        let r = ratio.value()
+        let raw = brejelinha.core.RectF {
+            x: random.uint_span(0u64, 8000u64).to_f64() - 3000.0,
+            y: random.uint_span(0u64, 8000u64).to_f64() - 3000.0,
+            w: random.uint_span(0u64, 9000u64).to_f64(),
+            h: random.uint_span(0u64, 9000u64).to_f64(),
+        }
+        let clamped = brejelinha.core.clamp_rect(bounds, ratio, mode, raw)
+        assert rect_ok(bounds, r, mode, clamped)
+        assert rect_ok(bounds, r, mode, brejelinha.core.base_rect(bounds, ratio, mode))
+
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = ratio
+        doc.crop = brejelinha.core.Crop { rect: raw, mode, quarter_turns: turns }
+        let clean = doc.normalize(source)
+        assert clean.crop.quarter_turns == turns % 4u8
+        assert rect_ok(bounds, r, mode, clean.crop.rect)
+        assert rect_close(clean.crop.rect, clamped, 0.000_001)
+        assert clean.normalize(source) == clean
+    }
+}
+
+test "all crop helpers return rects inside the rotated source limits" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(100u64, 3000u64).to_u32()
+        let height = random.uint_span(100u64, 3000u64).to_u32()
+        let source = brejelinha.core.SourceInfo.still(width, height)
+        let turns = random.uint_span(0u64, 4u64).to_u8()
+        let bounds = brejelinha.core.rotated_size(source, turns)
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let r = ratio.value()
+        let mode = mode_for(random.pick(4u64))
+        let base = brejelinha.core.base_rect(bounds, ratio, mode)
+        assert rect_ok(bounds, r, mode, base)
+        let rect = brejelinha.core.clamp_rect(bounds, ratio, mode, brejelinha.core.RectF {
+            x: random.uint_span(0u64, 6000u64).to_f64() - 2000.0,
+            y: random.uint_span(0u64, 6000u64).to_f64() - 2000.0,
+            w: random.uint_span(1u64, 7000u64).to_f64(),
+            h: random.uint_span(1u64, 7000u64).to_f64(),
+        })
+
+        let panned = brejelinha.core.pan_by(
+            bounds,
+            ratio,
+            mode,
+            rect,
+            random.uint_span(0u64, 4000u64).to_f64() - 2000.0,
+            random.uint_span(0u64, 4000u64).to_f64() - 2000.0,
+            brejelinha.core.PanOptions {
+                snap_centre: true,
+                threshold: random.uint_span(0u64, 50u64).to_f64(),
+            },
+        )
+        assert rect_ok(bounds, r, mode, panned)
+
+        let zoom = 0.125 + random.uint_span(0u64, 8000u64).to_f64() / 1000.0
+        assert rect_ok(bounds, r, mode, brejelinha.core.zoom_to(bounds, ratio, mode, rect, zoom))
+        let factor = 0.125 + random.uint_span(0u64, 8000u64).to_f64() / 1000.0
+        assert rect_ok(
+            bounds,
+            r,
+            mode,
+            brejelinha.core.zoom_at(bounds, ratio, mode, rect, factor, 123.0, 456.0),
+        )
+
+        let handle = handle_for(random.pick(8u64))
+        let dx = random.uint_span(0u64, 4000u64).to_f64() - 2000.0
+        let dy = random.uint_span(0u64, 4000u64).to_f64() - 2000.0
+        let locked = random.bool()
+        let resized = brejelinha.core.resize_rect(bounds, r, rect, handle, dx, dy, locked, mode)
+        assert rect_ok(bounds, resized.ratio, mode, resized.rect)
+
+        let crop = brejelinha.core.Crop { rect, mode, quarter_turns: turns }
+        let turned = brejelinha.core.rotate90(source, ratio, crop)
+        let bounds_after = brejelinha.core.rotated_size(source, turned.quarter_turns)
+        assert rect_ok(bounds_after, r, mode, turned.rect)
+
+        let anchor = brejelinha.core.start_drag(rect, r)
+        let dragged = brejelinha.core.drag_pan(
+            bounds,
+            ratio,
+            mode,
+            anchor,
+            dx,
+            dy,
+            brejelinha.core.DragPanOptions { snap_centre: true, threshold: 10.0 },
+        )
+        assert rect_ok(bounds, r, mode, dragged.rect)
+    }
+}
+
+test "four 90-degree turns return the crop to its initial state" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(100u64, 3000u64).to_f64()
+        let height = random.uint_span(100u64, 3000u64).to_f64()
+        let source = brejelinha.core.SourceInfo.still(width.to_u32(), height.to_u32())
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let r = ratio.value()
+        let mode = brejelinha.core.ScaleMode.Fit
+        let bounds0 = brejelinha.core.rotated_size(source, 0u8)
+        let bounds1 = brejelinha.core.rotated_size(source, 1u8)
+        // A centred window that fits both orientations stays centred and
+        // unclamped through all four rotations, so the 90-degree map cycles.
+        let fit0 = brejelinha.core.fit_rect(bounds0, ratio).w
+        let fit_swapped = brejelinha.core.fit_rect(bounds1, ratio).w
+        let safe_fit = std.num.min<f64>(fit0, fit_swapped)
+        let zoom_in = 0.5 + random.uint_span(0u64, 400u64).to_f64() / 1000.0
+        let w = safe_fit * zoom_in
+        let h = w / r
+        let rect0 = brejelinha.core.RectF {
+            x: (bounds0.w - w) / 2.0,
+            y: (bounds0.h - h) / 2.0,
+            w,
+            h,
+        }
+        let crop0 = brejelinha.core.Crop { rect: rect0, mode, quarter_turns: 0u8 }
+        let c1 = brejelinha.core.rotate90(source, ratio, crop0)
+        let c2 = brejelinha.core.rotate90(source, ratio, c1)
+        let c3 = brejelinha.core.rotate90(source, ratio, c2)
+        let c4 = brejelinha.core.rotate90(source, ratio, c3)
+        assert c1.quarter_turns == 1u8 && c2.quarter_turns == 2u8
+        assert c3.quarter_turns == 3u8 && c4.quarter_turns == 0u8
+        assert c4.mode == crop0.mode
+        assert rect_close(c4.rect, rect0, 0.000_001)
+        assert rect_ok(bounds1, r, mode, c1.rect)
+        assert rect_ok(bounds0, r, mode, c2.rect)
+        assert rect_ok(bounds1, r, mode, c3.rect)
+        assert rect_ok(bounds0, r, mode, c4.rect)
+    }
+}
+
+test "pan snap releases by distance: one fast event and a hundred slow ones land together" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(1000u64, 4000u64).to_f64()
+        let height = random.uint_span(1000u64, 4000u64).to_f64()
+        let source = brejelinha.core.SourceInfo.still(width.to_u32(), height.to_u32())
+        let bounds = brejelinha.core.rotated_size(source, 0u8)
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let r = ratio.value()
+        let mode = brejelinha.core.ScaleMode.Fit
+        let base = brejelinha.core.fit_rect(bounds, ratio)
+        let zoom_in = 0.25 + random.uint_span(0u64, 45u64).to_f64() / 100.0
+        let w = base.w * zoom_in
+        let h = w / r
+        let start = brejelinha.core.RectF {
+            x: (bounds.w - w) / 2.0,
+            y: (bounds.h - h) / 2.0,
+            w,
+            h,
+        }
+        let view_scale = 0.5 + random.uint_span(0u64, 150u64).to_f64() / 100.0
+        let threshold = brejelinha.core.centre_snap_threshold(view_scale)
+        assert close(threshold, brejelinha.core.CENTRE_SNAP_PX / view_scale, 0.000_001)
+        let extra = 1.0 + random.uint_span(0u64, 2000u64).to_f64() / 100.0
+        let travel = threshold + extra
+        let options = brejelinha.core.DragPanOptions { snap_centre: true, threshold }
+        let a0 = brejelinha.core.start_drag(start, r)
+        let fast = brejelinha.core.drag_pan(bounds, ratio, mode, a0, travel, travel, options)
+        assert rect_close(
+            fast.rect,
+            brejelinha.core.RectF { x: start.x + travel, y: start.y + travel, w, h },
+            0.000_01,
+        )
+        assert rect_ok(bounds, r, mode, fast.rect)
+
+        let a_slow = brejelinha.core.start_drag(start, r)
+        let step = travel / 100.0
+        let last_x = start.x
+        let last_y = start.y
+        let i: u64 = 0u64
+        while i < 100u64 {
+            let res = brejelinha.core.drag_pan(bounds, ratio, mode, a_slow, step, step, options)
+            a_slow = res.anchor
+            last_x = res.rect.x
+            last_y = res.rect.y
+            i += 1u64
+        }
+        assert close(last_x, fast.rect.x, 0.000_01)
+        assert close(last_y, fast.rect.y, 0.000_01)
+        assert rect_ok(bounds, r, mode, a_slow.applied.rect)
+
+        // A travel inside the threshold holds the centre fast or slow.
+        let held_total = threshold * 0.9
+        let held_fast = brejelinha.core.drag_pan(
+            bounds,
+            ratio,
+            mode,
+            brejelinha.core.start_drag(start, r),
+            held_total,
+            held_total,
+            options,
+        )
+        assert rect_close(held_fast.rect, start, 0.000_001)
+        let a_held = brejelinha.core.start_drag(start, r)
+        let held_step = held_total / 100.0
+        let j: u64 = 0u64
+        while j < 100u64 {
+            let res = brejelinha.core.drag_pan(bounds, ratio, mode, a_held, held_step, held_step, options)
+            a_held = res.anchor
+            assert rect_close(res.rect, start, 0.000_001)
+            j += 1u64
+        }
+    }
+}
+
+test "resize snap releases by distance: one fast event and a hundred slow ones land on the same preset" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let height = random.uint_span(400u64, 900u64).to_f64()
+        let aspect = 3.0 + random.uint_span(0u64, 200u64).to_f64() / 100.0
+        let width = height * aspect
+        let source = brejelinha.core.SourceInfo.still(width.to_u32(), height.to_u32())
+        let bounds = brejelinha.core.rotated_size(source, 0u8)
+        let start_ratio = brejelinha.core.Ratio.Mudae
+        let mode = brejelinha.core.ScaleMode.Fit
+        let base = brejelinha.core.base_rect(bounds, start_ratio, mode)
+        let target_tag = 1u64 + random.pick(12u64)
+        let target = preset_for(target_tag)
+        let target_r = target.value()
+        let travel = base.h * target_r - base.w
+        let options = brejelinha.core.ResizeOptions {
+            locked: false,
+            snap: true,
+            start_ratio: .Some(start_ratio.value()),
+        }
+        let a0 = brejelinha.core.start_drag(base, start_ratio.value())
+        let fast = brejelinha.core.drag_resize(bounds, mode, a0, .E, travel, 0.0, options)
+        assert close(fast.ratio, target_r, 0.000_001)
+        assert close(fast.rect.w, base.h * target_r, 0.000_001)
+        assert close(fast.rect.h, base.h, 0.000_001)
+        assert rect_ok(bounds, fast.ratio, mode, fast.rect)
+
+        let a_slow = brejelinha.core.start_drag(base, start_ratio.value())
+        let step = travel / 100.0
+        let last_ratio = start_ratio.value()
+        let last_rect = base
+        let i: u64 = 0u64
+        while i < 100u64 {
+            let res = brejelinha.core.drag_resize(bounds, mode, a_slow, .E, step, 0.0, options)
+            a_slow = res.anchor
+            last_ratio = res.ratio
+            last_rect = res.rect
+            i += 1u64
+        }
+        assert close(last_ratio, fast.ratio, 0.000_001)
+        assert rect_close(last_rect, fast.rect, 0.000_01)
+        assert rect_ok(bounds, last_ratio, mode, last_rect)
+    }
+}
+
+test "pan snap decisions never read the applied snapped rect" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(1000u64, 3000u64).to_f64()
+        let height = random.uint_span(1000u64, 3000u64).to_f64()
+        let source = brejelinha.core.SourceInfo.still(width.to_u32(), height.to_u32())
+        let bounds = brejelinha.core.rotated_size(source, 0u8)
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let r = ratio.value()
+        let mode = brejelinha.core.ScaleMode.Fit
+        let base = brejelinha.core.fit_rect(bounds, ratio)
+        let zoom_in = 0.3 + random.uint_span(0u64, 20u64).to_f64() / 100.0
+        let w = base.w * zoom_in
+        let h = w / r
+        let view_scale = 0.5 + random.uint_span(0u64, 150u64).to_f64() / 100.0
+        let threshold = brejelinha.core.centre_snap_threshold(view_scale)
+        let centred_x = (bounds.w - w) / 2.0
+        let centred_y = (bounds.h - h) / 2.0
+        let start = brejelinha.core.RectF {
+            x: centred_x - threshold,
+            y: centred_y - threshold,
+            w,
+            h,
+        }
+        let options = brejelinha.core.DragPanOptions { snap_centre: true, threshold }
+        let a0 = brejelinha.core.start_drag(start, r)
+        let first_delta = threshold * 0.9
+        let first = brejelinha.core.drag_pan(bounds, ratio, mode, a0, first_delta, first_delta, options)
+        assert rect_close(
+            first.rect,
+            brejelinha.core.RectF { x: centred_x, y: centred_y, w, h },
+            0.000_01,
+        )
+        assert rect_close(first.anchor.rect, start, 0.0)
+        assert close(first.anchor.dx, first_delta, 0.000_001)
+        assert close(first.anchor.dy, first_delta, 0.000_001)
+        let second_delta = threshold * 1.2
+        let second = brejelinha.core.drag_pan(bounds, ratio, mode, first.anchor, second_delta, second_delta, options)
+        let total = first_delta + second_delta
+        let expected = brejelinha.core.RectF {
+            x: start.x + total,
+            y: start.y + total,
+            w,
+            h,
+        }
+        assert rect_close(second.rect, expected, 0.000_01)
+        // Reading the centred applied rect would land 0.1*threshold off.
+        let wrong = brejelinha.core.RectF {
+            x: centred_x + second_delta,
+            y: centred_y + second_delta,
+            w,
+            h,
+        }
+        assert !rect_close(second.rect, wrong, threshold * 0.05)
+        assert rect_ok(bounds, r, mode, second.rect)
+    }
+}
+
+test "zoom and offset readouts derive from the rect and never stored" (seed: u64, mut random: std.Tape) {
+    for _: u64 in 0..25u64 {
+        let width = random.uint_span(100u64, 3000u64).to_u32()
+        let height = random.uint_span(100u64, 3000u64).to_u32()
+        let source = brejelinha.core.SourceInfo.still(width, height)
+        let turns = random.uint_span(0u64, 4u64).to_u8()
+        let ratio = ratio_for_tag(random.pick(14u64))
+        let r = ratio.value()
+        let mode = mode_for(random.pick(4u64))
+        let bounds = brejelinha.core.rotated_size(source, turns)
+        let base = brejelinha.core.base_rect(bounds, ratio, mode)
+        let doc = brejelinha.core.Doc.default()
+        doc.ratio = ratio
+        doc.crop = brejelinha.core.Crop {
+            rect: brejelinha.core.RectF {
+                x: random.uint_span(0u64, 6000u64).to_f64() - 2000.0,
+                y: random.uint_span(0u64, 6000u64).to_f64() - 2000.0,
+                w: random.uint_span(1u64, 7000u64).to_f64(),
+                h: random.uint_span(1u64, 7000u64).to_f64(),
+            },
+            mode,
+            quarter_turns: turns,
+        }
+        let clean = doc.normalize(source)
+        let rect = clean.crop.rect
+        let zoom = clean.zoom_of(source)
+        if base.w > 0.0 && rect.w > 0.0 {
+            assert close(zoom, base.w / rect.w, 0.000_001)
+            assert close(zoom * rect.w, base.w, 0.000_001)
+        }
+        let offset = clean.offset_pct(source)
+        assert close(offset.x, (rect.x + rect.w / 2.0 - bounds.w / 2.0) / rect.w, 0.000_001)
+        assert close(offset.y, (rect.y + rect.h / 2.0 - bounds.h / 2.0) / rect.h, 0.000_001)
+        assert rect_ok(bounds, r, mode, rect)
+    }
+}
