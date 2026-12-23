@@ -3,10 +3,14 @@ name: Blood Windows compiler (G1)
 # Pipeline do portão G1 (issue #28): o job Linux gera o IR LLVM intermediário
 # do Blood preso em toolchain/blood/versions.env; o job Windows compila o IR com
 # clang/lld-link (bootstrap.ps1), roda o bootstrap de ponto fixo, gera o
-# std-store e testa um programa Blood novo. Gatilho manual apenas, para não
-# competir com o release.yml (tags v*) nem rodar em push/PR por acidente.
+# std-store e testa um programa Blood novo. Roda só em dispatch manual ou em
+# push para a branch de trabalho blood-g1; não reage a tags, PRs ou à master,
+# para não competir com o release.yml (tags v*).
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - blood-g1
 
 permissions:
   contents: read
