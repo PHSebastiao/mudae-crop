@@ -22,6 +22,12 @@ compara byte a byte com a codificação em thread principal. Medidas de tempo s�
 medianas de 3–12 rodadas após aquecimento, salvo indicação; detalhes de cada rodada
 estão no JSON.
 
+## Verificação do CLI
+
+`node bench/verify-corpus.mjs ./brejelinha[.exe]` roda o CLI `brejelinha render` sobre o
+corpus e confere as dimensões do IHDR de cada PNG gerado (dimensões M1, modos M2, card/custom e
+decoders JPEG/GIF). O caminho do corpus é resolvido a partir da raiz do repositório.
+
 ## Corpus
 
 12 arquivos em `bench/corpus/` (~11 MB no total), todos desenhados por nós:

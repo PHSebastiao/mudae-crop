@@ -69,18 +69,25 @@ jobs:
           "$bin" --version
           dirname "$bin" >> "$GITHUB_PATH"
 
+      - name: Fetch pinned Blood package dependencies
+        run: blood pkg fetch
+
       - name: blood check
         run: blood check
 
       - name: blood test
         run: blood test
 
+      - name: blood lint
+        run: blood lint
+
       - name: blood build and smoke-run
         shell: bash
         run: |
           set -euo pipefail
           blood build brejelinha.main -o "$RUNNER_TEMP/brejelinha"
-          "$RUNNER_TEMP/brejelinha"
+          "$RUNNER_TEMP/brejelinha" --version
+          node bench/verify-corpus.mjs "$RUNNER_TEMP/brejelinha"
           ls -l "$RUNNER_TEMP/brejelinha"
 
   windows:
@@ -151,11 +158,17 @@ jobs:
           clang --version | Select-Object -First 1
           $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Fetch pinned Blood package dependencies
+        run: blood pkg fetch
+
       - name: blood check
         run: blood check
 
       - name: blood test
         run: blood test
+
+      - name: blood lint
+        run: blood lint
 
       - name: blood build and smoke-run
         shell: pwsh
@@ -164,8 +177,10 @@ jobs:
           $exe = Join-Path $env:RUNNER_TEMP 'brejelinha.exe'
           & blood build brejelinha.main -o $exe
           if ($LASTEXITCODE -ne 0) { throw "blood build failed (exit $LASTEXITCODE)" }
-          & $exe
+          & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "smoke run failed (exit $LASTEXITCODE)" }
+          node bench/verify-corpus.mjs $exe
+          if ($LASTEXITCODE -ne 0) { throw "corpus verification failed (exit $LASTEXITCODE)" }
           Get-Item -LiteralPath $exe | Format-List Name,Length
 
   bench:

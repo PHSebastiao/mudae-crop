@@ -18,6 +18,9 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 
 blood_bin=${BLOOD:-blood}
+if [ -f package.lock ]; then
+    "$blood_bin" pkg fetch
+fi
 if [ "${1:-}" != "" ]; then
     base=$1
 elif [ "${GITHUB_EVENT_BEFORE:-}" != "" ]; then
@@ -58,7 +61,13 @@ if has_previous_skeleton; then
     rm -rf -- "$prev_dir"
     git worktree add --detach --quiet "$prev_dir" "$base"
     echo "bench-compare: baseline da revisão anterior $base"
-    if ( cd "$prev_dir" && "$blood_bin" bench --samples "$samples" --hw --save "$baseline" ); then
+    if (
+        cd "$prev_dir"
+        if [ -f package.lock ]; then
+            "$blood_bin" pkg fetch
+        fi
+        "$blood_bin" bench --samples "$samples" --hw --save "$baseline"
+    ); then
         echo "bench-compare: comparando a revisão atual contra $base (blood bench --compare)"
         "$blood_bin" bench --samples "$samples" --compare "$baseline" --save "$current"
     else
@@ -67,6 +76,9 @@ if has_previous_skeleton; then
         # baseline inicial da revisão atual e exige o compare no próximo push.
         echo "::notice title=blood bench::Baseline da revisão anterior $base não compila; gerando baseline inicial da revisão atual. O --compare passa a ser exigido no próximo push."
         rm -f -- "$baseline"
+        if [ -f package.lock ]; then
+            "$blood_bin" pkg fetch
+        fi
         "$blood_bin" bench --samples "$samples" --hw --save "$current"
         exit 0
     fi
