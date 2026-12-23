@@ -27,8 +27,13 @@ O workspace Blood é definido em [`workspace.blood`](workspace.blood), com o com
 `0154c82c`). Os pacotes ficam em `packages/` e seguem as setas da spec §4 (as dependências só
 descem). De fora do repositório vêm os pacotes oficiais do Blood travados em
 [`package.lock`](package.lock) no ref `v0.0.19` (commit `2d107f13`, hashes blake3 no lock):
-`image`, `ui`, `ui.tokens` e as dependências transitivas de `ui` (`abi`, `ui.authority`,
-`ui.doc`, `ui.handoff`, `ui.render_plan`).
+`image` e `abi`. O `ui` fica como cópia local em `packages/ui/`: o seed Linux v0.0.19 e o
+artefato Windows `0154c82c` calculam o hash de pacote de forma diferente para arquivos
+executáveis (corrigido no upstream depois, #734), e o `pkg/ui` oficial tem três scripts `100755`;
+um mesmo `package.lock` não passaria nos dois compiladores. A cópia local traz `pkg/ui` e os
+submódulos usados (`ui.tokens`, `ui.doc`, `ui.authority`, `ui.handoff`, `ui.render_plan`)
+achatados, sem testes, docs, macOS, `kit` nem exemplos, sob a licença MIT do Blood
+(`packages/ui/LICENSE`).
 
 | Pacote | Pasta | Conteúdo | `caps` |
 |---|---|---|---|
@@ -39,19 +44,20 @@ descem). De fora do repositório vêm os pacotes oficiais do Blood travados em
 | `brejelinha.gif` | `packages/gif/` | redução de cores, diferença entre quadros, LZW, busca pelo alvo | `.Scheduler` |
 | `brejelinha.net` | `packages/net/` | montagem de pedidos e leitura de respostas HTTP sobre o serviço `Http` | nenhuma (`[]`) |
 | `brejelinha.chest` | `packages/chest/` | API do Image Chest e estado do envio em lote | nenhuma (`[]`) |
-| `brejelinha.os` | `packages/os/` | definição dos serviços e camadas Windows/Linux, único lugar com C; `Dialogs` (diálogo nativo de arquivo) | `.Env .Fs .Process` + C (`ffi`) |
+| `brejelinha.os` | `packages/os/` | definição dos serviços e camadas Windows/Linux, único lugar com C próprio; `Dialogs` (diálogo nativo de arquivo) | `.Env .Fs .Process` + C (`ffi`) |
+| `ui` (cópia local) | `packages/ui/` | cópia reduzida do `pkg/ui` oficial v0.0.19 (Blood, MIT): janela, cena, layout, render, canvas, tokens e `FakeShell`; C nativo de Windows/Linux | `[]` + C (`ffi`) |
 
 `brejelinha.net` e `brejelinha.chest` falam pelo contrato `brejelinha.os.Http` sem herdar as
 capabilities da camada de sistema; a única fonte de disco/processo/ambiente/C é
 `packages/os/native/` (`brejelinha_os.c` com a ABI mínima e `brejelinha_dialogs.c` com o
 `IFileOpenDialog` do Windows). Capabilities e `allow_ffi`: o pacote `brejelinha` declara
-`Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`
-e `Dep { name: "ui.tokens", source: .Blood }`; o callback de relayout ao vivo é exigido pelo
-próprio `ui`. O `ui.desktop` não entra na árvore de dependências porque o pacote externo de
-`.Blood` v0.0.19 não linka no alvo MSVC com o compilador preso `0154c82c`: o
-`win/desktop_win.c` inclui `<wchar.h>`, que no Windows SDK inclui `<intrin.h>` com `__asm__`, e
-o scanner de pacote externo do Blood recusa o arquivo. O diálogo nativo ficou na camada C de
-`brejelinha.os.Dialogs`, com a mesma chamada `IFileOpenDialog` que o `ui.desktop` usa.
+`Dep { name: "ui", caps: [], allow_ffi: true }` (o `ui` é membro local do workspace; o callback
+de relayout ao vivo é interno a ele) e mantém `.Env .Fs .Process .Scheduler .Stdio`. O
+`ui.desktop` não entra na árvore de dependências porque o pacote externo de `.Blood` v0.0.19
+não linka no alvo MSVC com o compilador preso `0154c82c`: o `win/desktop_win.c` inclui
+`<wchar.h>`, que no Windows SDK inclui `<intrin.h>` com `__asm__`, e o scanner de pacote externo
+do Blood recusa o arquivo. O diálogo nativo ficou na camada C de `brejelinha.os.Dialogs`, com a
+mesma chamada `IFileOpenDialog` que o `ui.desktop` usa.
 
 ### Núcleo (`brejelinha.core`)
 

@@ -3,16 +3,18 @@
 ///
 /// Issue #43: um único executável. Sem argumentos, abre a janela 1200×800
 /// (mínimo 960×640) com o tema da mesa de luz e a tela vazia; `render` continua
-/// sendo o CLI sem janela da #35. O `pkg/ui` entra com `allow_ffi` e o callback
-/// de relayout ao vivo; `ui.tokens` traz o tema nativo escuro da barra de título.
-/// O diálogo nativo de arquivo fica em `brejelinha.os.Dialogs` (C Win32 no
-/// pacote os): o `ui.desktop` de `.Blood` v0.0.19 não linka no alvo MSVC com o
-/// compilador preso (0154c82c) porque `win/desktop_win.c` inclui `<wchar.h>`,
-/// que puxa `__asm__` de `<intrin.h>` e é recusado pelo scanner de pacote
-/// externo. As demais dependências já concedem só o que cada pacote declara:
-/// `.Scheduler` para pixels/anim/gif, `.Env`/`.Fs`/`.Process` + C para a camada
-/// os e `.Stdio` para o CLI e os diagnósticos. Os pacotes oficiais vêm travados
-/// em `package.lock`.
+/// sendo o CLI sem janela da #35. O `ui` é a cópia local do workspace em
+/// `packages/ui` (com `allow_ffi`), porque o pacote oficial de `.Blood` v0.0.19
+/// tem hash diferente entre o seed Linux e o artefato Windows 0154c82c (o bit
+/// de execução dos três scripts entra em um e não no outro). O diálogo nativo
+/// de arquivo fica em `brejelinha.os.Dialogs` (C Win32 no pacote os): o
+/// `ui.desktop` de `.Blood` v0.0.19 não linka no alvo MSVC com o compilador
+/// preso (0154c82c) porque `win/desktop_win.c` inclui `<wchar.h>`, que puxa
+/// `__asm__` de `<intrin.h>` e é recusado pelo scanner de pacote externo. As
+/// demais dependências já concedem só o que cada pacote declara: `.Scheduler`
+/// para pixels/anim/gif, `.Env`/`.Fs`/`.Process` + C para a camada os e `.Stdio`
+/// para o CLI e os diagnósticos. Os pacotes oficiais restantes (`image`, `abi`)
+/// vêm travados em `package.lock`.
 Package {
     name: "brejelinha"
     version: "0.1.0"
@@ -28,8 +30,7 @@ Package {
         Dep { name: "brejelinha.chest", caps: [] },
         Dep { name: "brejelinha.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
         Dep { name: "image", source: .Blood, caps: [] },
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
-        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui", caps: [], allow_ffi: true },
     ]
     batches: [
         Batch {
