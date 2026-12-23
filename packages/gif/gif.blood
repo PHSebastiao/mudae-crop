@@ -1,0 +1,30 @@
+/// `brejelinha.gif`: codificador de GIF próprio (spec §8).
+///
+/// Esqueleto da issue #29. Stubs do que vem depois:
+/// - Etapa 3: paleta global em Oklab, paleta de quadro só acima do erro,
+///   pontilhado (nenhum/ordenado/difusão), diferença com menor retângulo,
+///   LZW e LZW com perda (A6);
+/// - Etapa 3: busca na escada por divisão em até 4 pontos paralelos, releitura
+///   de verificação e comparação antes/depois (A6, E3);
+/// - Etapa 3: teste de ida e volta com os mesmos quadros e tempos (§16).
+namespace brejelinha.gif
+
+/// Opções de pontilhado da etapa 3 (spec §8).
+@derive(Copy, Eq, Show)
+pub enum Dither {
+    None
+    Ordered
+    Diffusion
+}
+
+/// Eixo da escada de compressão com perda (spec §8).
+@derive(Copy, Eq, Show)
+pub enum SearchAxis {
+    Compression
+    Colors
+}
+
+/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+pub fn skeleton_ready() -> bool {
+    true
+}

@@ -1,0 +1,25 @@
+/// `brejelinha.gif`: codificador de GIF próprio — redução de cores, diferença
+/// entre quadros, LZW e busca pelo alvo de tamanho (spec §4 e §8).
+///
+/// Esqueleto da issue #29. A Etapa 3 implementa a escada de busca, paleta
+/// global em Oklab, pontilhado ordenado/difusão, diferença entre quadros, LZW
+/// com perda controlada e a releitura de verificação. `.Scheduler` é o único
+/// poder concedido, para desenhar/comprimir em paralelo.
+Package {
+    name: "brejelinha.gif"
+    version: "0.1.0"
+    caps: [.Scheduler]
+    test_caps: [.Scheduler]
+    batches: [
+        Batch {
+            name: "brejelinha.gif"
+            include: ["packages/gif/*.blood"]
+            exclude: ["packages/gif/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/gif/*_tests.blood"]
+        }
+    ]
+}

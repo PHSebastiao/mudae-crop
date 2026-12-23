@@ -1,0 +1,6 @@
+/// Teste de fumaça do executável mínimo: todos os pacotes do esqueleto carregam.
+namespace brejelinha
+
+test "todos os pacotes do esqueleto respondem" {
+    assert skeleton_ready()
+}

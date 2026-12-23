@@ -1,0 +1,36 @@
+/// `brejelinha`: executável do app e única camada que compõe telas (`draw`),
+/// mensagens (`on`), fila de tarefas, tema e textos (spec §4 e §12).
+///
+/// Esqueleto da issue #29: o `main` mínimo só confirma que os pacotes carregam.
+/// As telas e o `ui.app` entram na Etapa 2; fila de tarefas, textos e demais
+/// recursos seguem o PLANO. As dependências já concedem só o que cada pacote
+/// declara: `.Scheduler` para pixels/anim/gif e `.Env`/`.Fs`/`.Process` + C para
+/// a camada os.
+Package {
+    name: "brejelinha"
+    version: "0.1.0"
+    entry: "brejelinha.main"
+    caps: [.Env, .Fs, .Process, .Scheduler]
+    test_caps: [.Env, .Fs, .Process, .Scheduler]
+    deps: [
+        Dep { name: "brejelinha.core", caps: [] },
+        Dep { name: "brejelinha.pixels", caps: [.Scheduler] },
+        Dep { name: "brejelinha.anim", caps: [.Scheduler] },
+        Dep { name: "brejelinha.gif", caps: [.Scheduler] },
+        Dep { name: "brejelinha.net", caps: [] },
+        Dep { name: "brejelinha.chest", caps: [] },
+        Dep { name: "brejelinha.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
+    ]
+    batches: [
+        Batch {
+            name: "brejelinha"
+            include: ["packages/brejelinha/*.blood"]
+            exclude: ["packages/brejelinha/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/brejelinha/*_tests.blood"]
+        }
+    ]
+}

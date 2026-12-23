@@ -1,0 +1,9 @@
+/// Testes do esqueleto de `brejelinha.core`.
+namespace brejelinha.core
+
+test "modos de escala do esqueleto são copiáveis e comparáveis" {
+    let fit = ScaleMode.Fit
+    assert fit == ScaleMode.Fit
+    assert fit != ScaleMode.Pad
+    assert skeleton_ready()
+}

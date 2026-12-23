@@ -1,0 +1,24 @@
+/// `brejelinha.net`: protocolo HTTP puro sobre o serviço `Http` (spec §9).
+///
+/// Esqueleto da issue #29. Stubs do que vem depois:
+/// - Etapa 5: `Request`/`Response`, montagem e leitura de cabeçalhos, progresso,
+///   teto de 30 MB e cancelamento pelo `CancelToken` (O6, §9);
+/// - Etapa 5: camada padrão do `curl` do sistema atrás de `brejelinha.os.Http`,
+///   com configuração por stdin e respostas gravadas nos testes;
+/// - Etapa 5: download de links colados com detecção por conteúdo (O4, O5).
+///
+/// Declara `caps: []`; quem executa o `curl` é `brejelinha.os`.
+namespace brejelinha.net
+
+/// Método HTTP usado nas chamadas do app (spec §9 e §10).
+@derive(Copy, Eq, Show)
+pub enum Method {
+    Get
+    Post
+    Put
+}
+
+/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+pub fn skeleton_ready() -> bool {
+    true
+}

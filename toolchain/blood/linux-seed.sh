@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# linux-seed.sh <dest-dir>
+#
+# Instala o compilador Blood do release Linux preso em versions.env (v0.0.19),
+# conferindo o SHA-256, e imprime no stdout o caminho do binário `blood`.
+# É o mesmo seed que o G1 usa para emitir o IR do Windows; no CI do esqueleto
+# ele roda check/test/build/bench direto no Linux.
+set -euo pipefail
+LC_ALL=C
+export LC_ALL
+
+die() {
+    printf 'linux-seed: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    printf 'usage: %s <dest-dir>\n' "$0" >&2
+    exit 2
+}
+
+[ $# -eq 1 ] || usage
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=versions.env
+. "$here/versions.env"
+
+for name in BLOOD_VERSION BLOOD_SEED_TAG BLOOD_SEED_SHA256_LINUX_X86_64; do
+    eval "val=\${$name:-}"
+    [ -n "$val" ] || die "versions.env missing $name"
+done
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{ print $1 }'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{ print $1 }'
+    else
+        die "missing sha256sum/shasum"
+    fi
+}
+
+command -v curl >/dev/null 2>&1 || die "missing required tool: curl"
+command -v tar >/dev/null 2>&1 || die "missing required tool: tar"
+
+dest=$1
+mkdir -p -- "$dest"
+archive="$dest/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+url="https://github.com/anomalyco/blood/releases/download/$BLOOD_SEED_TAG/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+
+if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$BLOOD_SEED_SHA256_LINUX_X86_64" ]; then
+    rm -f -- "$archive" "$archive.part"
+    echo "linux-seed: downloading $url" >&2
+    curl -fsSL --retry 3 --retry-delay 5 -o "$archive.part" "$url" ||
+        die "cannot download seed archive $url"
+    actual_sha=$(sha256_of "$archive.part")
+    if [ "$actual_sha" != "$BLOOD_SEED_SHA256_LINUX_X86_64" ]; then
+        rm -f -- "$archive.part"
+        die "seed archive SHA-256 mismatch: got $actual_sha, expected $BLOOD_SEED_SHA256_LINUX_X86_64"
+    fi
+    mv -- "$archive.part" "$archive"
+fi
+
+if [ -d "$dest/std-store" ] && [ ! -L "$dest/std-store" ]; then
+    chmod -R u+rwX "$dest/std-store" 2>/dev/null || true
+fi
+rm -rf -- "$dest/blood" "$dest/blood-dev" "$dest/std-store"
+tar -xzf "$archive" -C "$dest" || die "cannot extract seed archive $archive"
+chmod +x "$dest/blood"
+
+version=$("$dest/blood" --version | head -n 1)
+case "$version" in
+    "blood $BLOOD_VERSION"* | "blood $BLOOD_VERSION") ;;
+    *) die "seed reports '$version', expected blood $BLOOD_VERSION" ;;
+esac
+
+printf '%s\n' "$dest/blood"

@@ -1,0 +1,27 @@
+/// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §6).
+///
+/// Esqueleto da issue #29. Stubs do que vem depois:
+/// - Etapa 1: `plan`/`render_frame` (amostrar, waifu2x, nitidez, borda),
+///   versões reduzidas pela metade, Lanczos/bicúbica, SIMD de 8 pixels e
+///   paleta em Oklab com até 10 cores (B1, B2, B3, B4, M2–M6);
+/// - Etapa 2: prévia no tamanho exato do monitor e três texturas no bloco ativo;
+/// - Etapa 3: estimativa de tamanho e pontilhado (E3, §8);
+/// - Etapa 6: waifu2x e visualização do resultado (B5).
+namespace brejelinha.pixels
+
+/// Lado máximo de saída em pixels (E2, spec §11).
+pub const MAX_OUTPUT_SIDE: u32 = 4096u32
+
+/// Ordem fixa da composição do quadro: amostrar, waifu2x, nitidez, borda.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Sample
+    Upscale
+    Sharpen
+    Border
+}
+
+/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+pub fn skeleton_ready() -> bool {
+    true
+}

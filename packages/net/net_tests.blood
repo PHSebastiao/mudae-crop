@@ -1,0 +1,8 @@
+/// Testes do esqueleto de `brejelinha.net`.
+namespace brejelinha.net
+
+test "net declara os métodos HTTP do esqueleto" {
+    assert Method.Get != Method.Post
+    assert Method.Put != Method.Get
+    assert skeleton_ready()
+}

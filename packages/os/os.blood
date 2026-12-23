@@ -1,0 +1,27 @@
+/// `brejelinha.os`: definição dos serviços e camadas nativas (spec §4 e §13).
+///
+/// Esqueleto da issue #29. Stubs do que vem depois:
+/// - Etapa 2: `Http` (curl do sistema), `Dialogs` (portal XDG no Linux;
+///   `ui.desktop` no Windows), `Clip` (wl-paste/xclip no Linux) e `Shelf`;
+/// - Etapa 3: `VideoTool` (ffprobe/ffmpeg) e `Upscaler` (waifu2x);
+/// - Etapa 5: `Secrets` (DPAPI no Windows, `secret-tool` no Linux) e `FileDrop`;
+/// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
+///
+/// C fica restrito a este pacote, em arquivos pequenos e revisados (§14).
+namespace brejelinha.os
+
+/// Camada C mínima da plataforma. A Etapa 2 substitui por `extern service`
+/// específicos das camadas Windows/Linux.
+extern service Native {
+    fn abi_version() -> u32 = "brejelinha_os_abi_version"
+}
+
+/// Versão da ABI C do esqueleto, vinda de `native/brejelinha_os.c`.
+pub fn abi_version() -> u32 needs { Native } {
+    Native.abi_version()
+}
+
+/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+pub fn skeleton_ready() -> bool {
+    true
+}

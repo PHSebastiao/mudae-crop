@@ -1,0 +1,24 @@
+/// `brejelinha`: ponto de entrada do app reescrito (spec §1, §4 e §12).
+///
+/// Esqueleto da issue #29: o `main` só devolve 0 depois de confirmar que os
+/// sete pacotes de apoio carregam. A Etapa 2 substitui por `ui.app.run` com o
+/// tema e a tela vazia; a fila de tarefas, os textos e as telas vêm depois,
+/// na ordem do PLANO.
+namespace brejelinha
+
+/// Confirma que todos os pacotes do esqueleto estão ligados e respondem.
+/// Placeholder: some quando o app real tiver um estado para checar.
+pub fn skeleton_ready() -> bool {
+    brejelinha.core.skeleton_ready()
+        && brejelinha.pixels.skeleton_ready()
+        && brejelinha.anim.skeleton_ready()
+        && brejelinha.gif.skeleton_ready()
+        && brejelinha.net.skeleton_ready()
+        && brejelinha.chest.skeleton_ready()
+        && brejelinha.os.skeleton_ready()
+}
+
+/// Entrada do executável. Placeholder da janela `ui.app` (Etapa 2).
+pub fn main() -> u8 {
+    if skeleton_ready() { 0u8 } else { 1u8 }
+}

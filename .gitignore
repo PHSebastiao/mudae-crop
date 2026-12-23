@@ -1,17 +1,22 @@
-node_modules
-dist
-dist-portable
-src-tauri/target
-src-tauri/gen
-src-tauri/waifu2x/*
-!src-tauri/waifu2x/.gitkeep
+# Blood build state and outputs
+.blood/
+/dist/
+/out/
+/brejelinha
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.so
+*.dylib
+
+# Local spec/docs and harness state (not part of the repository)
 /docs/
 /AGENTS.md
 /GLOSSARY.md
-/settings.json
-/history.json
-/window.json
-/release-notes.md
+.pi
 *.local
 .DS_Store
-.pi

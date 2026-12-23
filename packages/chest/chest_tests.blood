@@ -1,0 +1,8 @@
+/// Testes do esqueleto de `brejelinha.chest`.
+namespace brejelinha.chest
+
+test "chest declara os estados do envio em lote" {
+    assert UploadState.Queued != UploadState.Uploaded
+    assert UploadState.Failed != UploadState.Cancelled
+    assert skeleton_ready()
+}

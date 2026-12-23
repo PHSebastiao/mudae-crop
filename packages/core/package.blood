@@ -1,0 +1,27 @@
+/// `brejelinha.core`: regras puras da reescrita — documento, geometria,
+/// proporções, prancheta, desfazer, nomes de arquivo, configurações e histórico
+/// (spec §4, §5, §11 e §14).
+///
+/// Esqueleto da issue #29, sem capabilities: nenhuma regra daqui toca disco,
+/// rede, relógio, processos ou tarefas. A Etapa 1 traz o modelo de dados
+/// (`Doc`, `Crop`, `Ratio`, `RectF`, `OutSize`), normalização e desfazer; a
+/// Etapa 4 traz prancheta e aplicar a todos; a Etapa 5, estados do envio em
+/// lote; a Etapa 6, configurações versionadas e histórico.
+Package {
+    name: "brejelinha.core"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch {
+            name: "brejelinha.core"
+            include: ["packages/core/*.blood"]
+            exclude: ["packages/core/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/core/*_tests.blood"]
+        }
+    ]
+}

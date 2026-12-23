@@ -1,0 +1,32 @@
+/// `brejelinha.anim`: leitores de animação, linha do tempo e cache (spec §7).
+///
+/// Esqueleto da issue #29. Stubs do que vem depois:
+/// - Etapa 3: leitores de WebP e APNG, linha do tempo em grade de 10 ms,
+///   velocidade sobre tempo acumulado, reprodução pelo relógio e cache com
+///   teto de 128 MB (A1–A4, §6);
+/// - Etapa 3: vídeo opcional via `ffprobe`/`ffmpeg` com taxa até 50 fps (A5);
+/// - Etapa 6: feedback de programa auxiliar ausente (§13).
+namespace brejelinha.anim
+
+/// Duração mínima de um quadro na linha do tempo (spec §7).
+pub const MIN_FRAME_MS: u32 = 20u32
+
+/// Duração máxima de um quadro na linha do tempo (spec §7).
+pub const MAX_FRAME_MS: u32 = 655350u32
+
+/// Taxa máxima de saída de vídeo convertida em GIF (spec §7).
+pub const MAX_FPS: u32 = 50u32
+
+/// Formatos de origem animada reconhecidos pelo conteúdo (O5).
+@derive(Copy, Eq, Show)
+pub enum SourceKind {
+    Gif
+    Webp
+    Apng
+    Video
+}
+
+/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+pub fn skeleton_ready() -> bool {
+    true
+}

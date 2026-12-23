@@ -1,0 +1,8 @@
+/// Testes do esqueleto de `brejelinha.pixels`.
+namespace brejelinha.pixels
+
+test "pixels declara o limite de saída e a ordem de composição" {
+    assert MAX_OUTPUT_SIDE == 4096u32
+    assert Stage.Border != Stage.Sample
+    assert skeleton_ready()
+}

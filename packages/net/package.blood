@@ -1,0 +1,25 @@
+/// `brejelinha.net`: montagem de pedidos e leitura de respostas HTTP sobre o
+/// serviço `brejelinha.os.Http` (spec §4 e §9).
+///
+/// Esqueleto da issue #29. A Etapa 5 traz o pedido/resposta puro, a configuração
+/// do `curl` pela entrada padrão (token nunca na linha de comando), limite de
+/// 30 MB contado por nós, redirecionamentos só http/https e cancelamento. Sem
+/// capabilities: o transporte e o processo ficam na camada `os`.
+Package {
+    name: "brejelinha.net"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch {
+            name: "brejelinha.net"
+            include: ["packages/net/*.blood"]
+            exclude: ["packages/net/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/net/*_tests.blood"]
+        }
+    ]
+}

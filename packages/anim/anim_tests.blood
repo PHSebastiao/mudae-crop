@@ -1,0 +1,10 @@
+/// Testes do esqueleto de `brejelinha.anim`.
+namespace brejelinha.anim
+
+test "anim declara os limites da linha do tempo" {
+    assert MIN_FRAME_MS == 20u32
+    assert MAX_FRAME_MS == 655350u32
+    assert MAX_FPS == 50u32
+    assert SourceKind.Apng != SourceKind.Video
+    assert skeleton_ready()
+}

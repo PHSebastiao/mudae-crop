@@ -1,0 +1,9 @@
+/// Testes do esqueleto de `brejelinha.os`.
+namespace brejelinha.os
+
+test "camada C mínima responde pela ABI do esqueleto" {
+    provide { Native } {
+        assert abi_version() == 1u32
+    }
+    assert skeleton_ready()
+}

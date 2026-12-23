@@ -1,0 +1,24 @@
+/// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §4 e §6).
+///
+/// Esqueleto da issue #29. A Etapa 1 implementa `plan`/`render_frame` numa
+/// função só (amostrar, waifu2x, nitidez, borda), Lanczos/bicúbica, média em
+/// caixa deslizante, borda para dentro e paleta em Oklab. `.Scheduler` é o
+/// único poder concedido, para `std.tasks` paralelizar as faixas de linhas.
+Package {
+    name: "brejelinha.pixels"
+    version: "0.1.0"
+    caps: [.Scheduler]
+    test_caps: [.Scheduler]
+    batches: [
+        Batch {
+            name: "brejelinha.pixels"
+            include: ["packages/pixels/*.blood"]
+            exclude: ["packages/pixels/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/pixels/*_tests.blood"]
+        }
+    ]
+}

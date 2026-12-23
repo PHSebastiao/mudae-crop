@@ -1,0 +1,8 @@
+/// Testes do esqueleto de `brejelinha.gif`.
+namespace brejelinha.gif
+
+test "gif declara os modos de pontilhado e a escada de busca" {
+    assert Dither.None != Dither.Ordered
+    assert SearchAxis.Colors != SearchAxis.Compression
+    assert skeleton_ready()
+}

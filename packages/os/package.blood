@@ -1,0 +1,30 @@
+/// `brejelinha.os`: definição dos serviços e as camadas de cada sistema
+/// (Windows e Linux), único lugar com código C (spec §4, §13 e §14).
+///
+/// Esqueleto da issue #29: declara `.Env`, `.Fs`, `.Process` e aceita C via
+/// `ffi`; o arquivo `native/brejelinha_os.c` só prova que a borda nativa
+/// compila e liga nos dois sistemas. A Etapa 2 traz `Http`, `Dialogs`, `Clip`
+/// e `Shelf`; a Etapa 3, `VideoTool` e `Upscaler`; a Etapa 5, `Secrets`,
+/// `FileDrop` e o envio pelo `curl`; a Etapa 6, waifu2x e vídeo opcionais.
+Package {
+    name: "brejelinha.os"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Env, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["brejelinha_os_*"]
+        common: Link { c_sources: ["native/brejelinha_os.c"] }
+    }
+    batches: [
+        Batch {
+            name: "brejelinha.os"
+            include: ["packages/os/*.blood"]
+            exclude: ["packages/os/*_tests.blood"]
+        }
+        Batch {
+            name: "tests"
+            marks: [.Test, .Leaf]
+            include: ["packages/os/*_tests.blood"]
+        }
+    ]
+}
