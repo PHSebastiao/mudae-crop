@@ -52,11 +52,11 @@ blood bench --compare base     # falha (exit 2) em regressão além do portão
 ```
 
 - **Linux/WSL2:** baixe o artefato `blood-linux-x86_64` do workflow Blood toolchain (run verde
-  `51431263435`) e coloque o diretório no `PATH`, ou gere-o localmente com
+  `51449870448`) e coloque o diretório no `PATH`, ou gere-o localmente com
   `bash toolchain/blood/linux-build.sh /tmp/blood-linux-x86_64` (precisa de `clang` 16+; o
   script usa o seed v0.0.19 só como bootstrap e confere o ponto fixo).
 - **Windows:** baixe o artefato `blood-windows-x86_64` do mesmo workflow (run verde
-  `51431263435`) ou gere-o com `toolchain/blood/linux-emit-ir.sh` +
+  `51449870448`) ou gere-o com `toolchain/blood/linux-emit-ir.sh` +
   `toolchain/blood/windows-build.ps1` (veja [`toolchain/blood/README.md`](toolchain/blood/README.md)).
   Precisa de LLVM (clang/lld-link 16+) e MSVC/Windows SDK no `PATH`/ambiente.
 
@@ -67,16 +67,16 @@ blood bench --compare base     # falha (exit 2) em regressão além do portão
 antigo (`release.yml`, tags `v*`) saiu da branch; push na branch não publica release.
 
 - **Linux (`check`, `test`, `build`):** baixa o artefato `blood-linux-x86_64` do run
-  `51431263435` do workflow Blood toolchain (`blood-windows.yml`) via `actions/download-artifact`,
+  `51449870448` do workflow Blood toolchain (`blood-windows.yml`) via `actions/download-artifact`,
   confere versão/commit/seed/target e o SHA-256 do `blood` contra o `BUILD-INFO.json` e roda
   `blood check`, `test`, compila `brejelinha.main` e executa o binário (exit 0). O seed v0.0.19
   não é usado como compilador no CI, só como bootstrap da construção do artefato.
 - **Windows (`check`, `test`, `build`):** baixa o artefato `blood-windows-x86_64` do mesmo run
-  `51431263435` do workflow Blood toolchain (`blood-windows.yml`) via
+  `51449870448` do workflow Blood toolchain (`blood-windows.yml`) via
   `actions/download-artifact`, confere versão/commit/seed/target e o SHA-256 de `blood.exe`
   contra o `BUILD-INFO.json`, e roda os mesmos comandos com LLVM/MSVC do runner. Escolhemos
   baixar os artefatos em vez de rodar o toolchain a cada push porque a construção leva ~30 min
-  (Linux ~12 min + Windows ~20 min em paralelo); os artefatos têm retenção de 14 dias do GitHub
+  (Linux ~16 min + Windows ~23 min em paralelo); os artefatos têm retenção de 14 dias do GitHub
   Actions. Se expirarem, rode `blood-windows.yml` de novo e passe o novo run ID no input
   `blood_g1_run_id` do `workflow_dispatch` (ou ajuste `BLOOD_G1_RUN_ID` no workflow).
 - **Bench (`blood bench --compare`):** baixa o mesmo `blood-linux-x86_64` do run acima e usa
