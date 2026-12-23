@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Runs the built brejelinha CLI over bench/corpus and checks the PNG IHDR
-// dimensions of every output. Run from the blood/ workspace root:
-//   node scripts/verify-corpus.mjs ../path/to/brejelinha.exe
+// dimensions of every output. Run from anywhere:
+//   node bench/verify-corpus.mjs ./path/to/brejelinha[.exe]
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const bin = resolve(process.argv[2] ?? 'brejelinha.exe');
-const corpus = (name) => resolve('..', 'bench', 'corpus', name);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const defaultBin = process.platform === 'win32' ? 'brejelinha.exe' : 'brejelinha';
+const bin = resolve(process.argv[2] ?? defaultBin);
+const corpus = (name) => join(root, 'bench', 'corpus', name);
 const outDir = mkdtempSync(join(tmpdir(), 'brejelinha-corpus-'));
 
 const cases = [

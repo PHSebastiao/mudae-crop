@@ -9,22 +9,27 @@ código novo.
 - PLANO (ordem de construção): [comentário do PLANO na issue #27](https://github.com/PHSebastiao/mudae-crop/issues/27#issuecomment-8005867694)
 - Toolchain do Blood (portão G1): [issue #28](https://github.com/PHSebastiao/mudae-crop/issues/28) e [`toolchain/blood/README.md`](toolchain/blood/README.md)
 - Régua do original (máquina, corpus e medidas): [issue #34](https://github.com/PHSebastiao/mudae-crop/issues/34) e [`bench/`](bench/README.md)
+- Núcleo e render CLI: [issue #35](https://github.com/PHSebastiao/mudae-crop/issues/35)
 
-Estado desta branch: **esqueleto da issue #29**. Só existem os oito pacotes da seção 4 da spec,
-com as permissões declaradas, stubs documentados do que vem nas próximas etapas, um teste por
-pacote e o CI de `check`/`test`/`build` + gancho de `blood bench --compare`.
+Estado: **esqueleto da issue #29 + núcleo da issue #35**. Os oito pacotes da seção 4 da spec
+existem com as permissões declaradas; `brejelinha.core` já traz documento, proporções M1,
+geometria M2 e normalização, `brejelinha.pixels` desenha o card (renderer simplificado de
+imagens paradas) e `brejelinha.main` é o CLI sem janela `render`. Os demais pacotes continuam
+stubs documentados do que vem nas próximas etapas; `brejelinha.anim`, `gif`, `net`, `chest` e
+`os` ainda têm os testes mínimos do esqueleto.
 
 ## Estrutura
 
 O workspace Blood é definido em [`workspace.blood`](workspace.blood), com o compilador preso em
 `toolchain: "0.0.19"` (o mesmo pin de `toolchain/blood/versions.env`: v0.0.19, commit
 `0154c82c`). Os pacotes ficam em `packages/` e seguem as setas da spec §4 (as dependências só
-descem):
+descem). O único pacote de fora do repositório é o oficial `image`, travado em
+[`package.lock`](package.lock) no ref `v0.0.19` (commit `2d107f13`, hash blake3 no lock).
 
 | Pacote | Pasta | Conteúdo | `caps` |
 |---|---|---|---|
-| `brejelinha` | `packages/brejelinha/` | `main`, telas, mensagens, fila de tarefas, tema, textos | `.Env .Fs .Process .Scheduler` (as que os serviços pedem) |
-| `brejelinha.core` | `packages/core/` | documento, geometria, proporções, prancheta, desfazer, nomes, configurações, histórico | nenhuma (`[]`) |
+| `brejelinha` | `packages/brejelinha/` | `main` (CLI `render`), i18n; telas, fila de tarefas, tema e textos vêm depois | `.Env .Fs .Process .Scheduler .Stdio` (as que os serviços e o CLI pedem) |
+| `brejelinha.core` | `packages/core/` | documento, geometria, proporções, normalização; prancheta, desfazer, nomes, configurações, histórico depois | nenhuma (`[]`) |
 | `brejelinha.pixels` | `packages/pixels/` | desenho do quadro, nitidez, borda, paleta | `.Scheduler` |
 | `brejelinha.anim` | `packages/anim/` | leitores de GIF/WebP/APNG, linha do tempo, cache de quadros | `.Scheduler` |
 | `brejelinha.gif` | `packages/gif/` | redução de cores, diferença entre quadros, LZW, busca pelo alvo | `.Scheduler` |
@@ -36,6 +41,68 @@ descem):
 capabilities da camada de sistema; a única fonte de disco/processo/ambiente/C é
 `packages/os/native/brejelinha_os.c` (stub mínimo da ABI, com o teste de FFI).
 
+### Núcleo (`brejelinha.core`)
+
+Regras puras, sem capabilities, em `packages/core/`:
+
+- `Ratio` — os 13 presets da M1 (Mudae 9:14 e 14:9, 4:5, 3:4, 2:3, 1:1, 16:9, 21:9 e as
+  inversas) mais `Custom { w, h }`; `invert`, `from_sides`, `parse`, `value`, `label` e
+  `card_size` (Carta 225×350 / 450×700 e deitada).
+- `ScaleMode` — `Fit` (Cobrir), `Pad` (Conter), `FullWidth`, `FullHeight`.
+- `RectF`/`SizeF` e geometria base dos quatro modos, com `clamp_rect` no zoom mínimo `Fit/8` e
+  limites de modo; rotação por trimestres e teto de saída de 4096 px.
+- `Crop { rect, mode, quarter_turns }`, `OutSize { Native, Card { scale }, Custom { w, h,
+  locked } }`, `Rgb`, `Border`, `Upscale`, `Span`, `Speed`, `FrameEdit` e `SourceInfo { width,
+  height, frames }`.
+- `Doc` com os dez campos da seção 5, `@derive(Eq)`, **sem pixels** (`Vec<u8>` ou imagem não
+  aparecem no tipo).
+- `Doc.normalize(source)` é a única função que corrige valores fora do intervalo: proporção
+  personalizada zerada/reduzida, recorte inválido ou fora dos limites, `quarter_turns % 4`,
+  nitidez até 100, `Upscale.denoise` 0–3 e escala 1/2/4, `Speed` 25–400%, `trim` dentro dos
+  quadros (e `None` em paradas), `FrameEdit` fora do intervalo descartado e atraso 20–655350 ms,
+  `OutSize` limitado a 4096 px (com proporção preservada quando `locked`). É idempotente.
+
+### Renderer (`brejelinha.pixels`)
+
+`render_card(source, doc)` sobre o pacote oficial `image`; `Doc.output_size()` resolve o PNG
+final (Native usa o recorte arredondado e o teto de 4096 px; Card usa a Carta do Mudae; Custom
+usa lados normalizados). O desenho desta entrega é o renderer simplificado da issue #35:
+`image.resample(..., .Bilinear)` sobre a origem inteira e composição do recorte com
+preenchimento (alfa composto sobre a cor de pad; rotação de 90° é cópia de pixels). Ficam para
+a #37/#38/#41:
+
+- Lanczos/bicúbica, alfa pré-multiplicado na redução, pirâmide de versões reduzidas, SIMD de 8
+  pixels e paralelismo por faixas de linhas;
+- `border`, `sharpness` e `upscale` já existem no `Doc` e são normalizados, mas ainda não são
+  aplicados no PNG;
+- gravação atômica por temporário e renomeio, nome sem sobrescrever e limite de 30 MB;
+- animação/vídeo (o CLI lê imagem parada; GIF/WebP usam o primeiro quadro pelo `image.decode`).
+
+## CLI `brejelinha render`
+
+`packages/brejelinha/main.blood` é o executável sem janela: decodifica a imagem, normaliza o
+`Doc`, desenha o card e grava o PNG.
+
+```sh
+brejelinha render <input> <output.png> [options]
+brejelinha --help
+brejelinha --version
+```
+
+Opções:
+
+- `--ratio <W:H|mudae|mudae-landscape|square>` — proporção da moldura (padrão `9:14`);
+- `--invert` — vira a proporção (inclusive a personalizada);
+- `--mode <mode>` — `fit|pad|full-width|full-height` (padrão `fit`), com aliases `cover`,
+  `contain`, `width`, `height` e `cobrir`, `conter`, `largura`, `altura`;
+- `--out <size>` — `native|card1|card2|<W>x<H>` (padrão `native`; `native` usa o recorte
+  arredondado e o teto de 4096 px; `WxH` é personalizado sem trava de proporção);
+- `--pad <RRGGBB>` — cor de preenchimento dos modos que pintam fundo (padrão `FFFFFF`).
+
+Entrada: PNG, JPEG, GIF (primeiro quadro), WebP, BMP, QOI, PPM pelo `image.decode`; saída
+sempre PNG. Códigos de saída: `0` sucesso, `1` falha de leitura/decodificação/escrita, `2` uso
+inválido.
+
 ## Desenvolvimento
 
 O compilador preso é o **Blood 0.0.19**, commit
@@ -45,10 +112,23 @@ são os mesmos nos dois sistemas, a partir da raiz do repositório:
 ```sh
 blood check
 blood test
-blood build brejelinha.main -o ./brejelinha
-blood bench --save base        # gera .blood/bench/base.jsonl
-blood bench --compare base     # falha (exit 2) em regressão além do portão
+blood lint
+blood build brejelinha.main -o ./brejelinha     # no Windows: -o ./brejelinha.exe
+./brejelinha render bench/corpus/png-9x14-portrait-450x700.png out.png \
+    --ratio 9:14 --mode fit
+node bench/verify-corpus.mjs ./brejelinha       # confere o IHDR de 22 casos do corpus
+blood bench --save base                         # gera .blood/bench/base.jsonl
+blood bench --compare base                      # falha (exit 2) em regressão além do portão
 ```
+
+`bench/verify-corpus.mjs` roda o CLI construído sobre `bench/corpus/` (caminhos resolvidos a
+partir da raiz do repositório, independente do diretório atual) e confere as dimensões de cada
+PNG gerado: as nove imagens nas próprias proporções M1, os quatro modos M2, `--invert`,
+proporção personalizada, cores de pad, `card1`/`card2`/`WxH` e os decoders JPEG/GIF.
+
+O [`blood-lint.json`](blood-lint.json) suprime só `unwired_export` enquanto a API de i18n não é
+ligada às telas (o framework da #42 já é público e testado); o restante do lint julga o código
+normalmente.
 
 - **Linux/WSL2:** baixe e verifique o seed preso com
   `bash toolchain/blood/linux-seed.sh /tmp/blood-linux` e coloque `/tmp/blood-linux` no `PATH`

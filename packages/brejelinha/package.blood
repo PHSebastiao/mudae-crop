@@ -1,17 +1,19 @@
 /// `brejelinha`: executável do app e única camada que compõe telas (`draw`),
 /// mensagens (`on`), fila de tarefas, tema e textos (spec §4 e §12).
 ///
-/// Esqueleto da issue #29: o `main` mínimo só confirma que os pacotes carregam.
-/// As telas e o `ui.app` entram na Etapa 2; fila de tarefas, textos e demais
-/// recursos seguem o PLANO. As dependências já concedem só o que cada pacote
-/// declara: `.Scheduler` para pixels/anim/gif e `.Env`/`.Fs`/`.Process` + C para
-/// a camada os.
+/// Núcleo da issue #35: o `main` atual é o CLI sem janela `brejelinha render`,
+/// que decodifica uma imagem, normaliza o `Doc`, desenha o PNG do card e grava
+/// em disco. As telas e o `ui.app` entram na Etapa 2; fila de tarefas, os
+/// serviços de animação/GIF/rede/envio e o restante seguem o PLANO. As
+/// dependências já concedem só o que cada pacote declara: `.Scheduler` para
+/// pixels/anim/gif e `.Env`/`.Fs`/`.Process` + C para a camada os; `.Stdio` é
+/// exigido pelo CLI. O pacote oficial `image` vem travado em `package.lock`.
 Package {
     name: "brejelinha"
     version: "0.1.0"
     entry: "brejelinha.main"
-    caps: [.Env, .Fs, .Process, .Scheduler]
-    test_caps: [.Env, .Fs, .Process, .Scheduler]
+    caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
+    test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "brejelinha.core", caps: [] },
         Dep { name: "brejelinha.pixels", caps: [.Scheduler] },
@@ -20,6 +22,7 @@ Package {
         Dep { name: "brejelinha.net", caps: [] },
         Dep { name: "brejelinha.chest", caps: [] },
         Dep { name: "brejelinha.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
+        Dep { name: "image", source: .Blood, caps: [] },
     ]
     batches: [
         Batch {

@@ -1,7 +1,0 @@
-/// Brejelinha: Blood rewrite of mudae-crop (see docs/blood-rewrite/SPEC.md).
-/// Issue #35 starts the windowless core with brejelinha, brejelinha.core and
-/// brejelinha.pixels; the remaining packages from SPEC §4 join the workspace
-/// when the skeleton (#29) and later tickets land.
-Workspace {
-    members: ["brejelinha", "brejelinha/core", "brejelinha/pixels"]
-}
