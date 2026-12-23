@@ -110,6 +110,7 @@ O compilador preso é o **Blood 0.0.19**, commit
 são os mesmos nos dois sistemas, a partir da raiz do repositório:
 
 ```sh
+blood pkg fetch                                 # baixa o pacote oficial image do package.lock
 blood check
 blood test
 blood lint
@@ -144,19 +145,21 @@ normalmente.
 `blood-skeleton`, em PR para `blood-rewrite` e por `workflow_dispatch`. O workflow de release
 antigo (`release.yml`, tags `v*`) saiu da branch; push na branch não publica release.
 
-- **Linux (`check`, `test`, `build`):** baixa o seed oficial v0.0.19 do Blood, confere o
-  SHA-256 de `toolchain/blood/versions.env`, roda `blood --frozen check`, `test`, compila
-  `brejelinha.main` e executa o binário (exit 0).
-- **Windows (`check`, `test`, `build`):** baixa o artefato `blood-windows-x86_64` do run
+- **Linux (`check`, `test`, `lint`, `build`):** baixa o seed oficial v0.0.19 do Blood, confere o
+  SHA-256 de `toolchain/blood/versions.env`, roda `blood pkg fetch`, `blood check`, `test`,
+  `lint`, compila `brejelinha.main`, confere `--version` e roda `bench/verify-corpus.mjs`.
+- **Windows (`check`, `test`, `lint`, `build`):** baixa o artefato `blood-windows-x86_64` do run
   `51431263435` do workflow G1 (`blood-windows.yml`) via `actions/download-artifact`, confere
   versão/commit/target e o SHA-256 de `blood.exe` contra o `BUILD-INFO.json`, e roda os mesmos
-  comandos com LLVM/MSVC do runner. Escolhemos baixar o artefato em vez de chamar o G1 a cada
-  push porque o G1 leva ~27 min (stage1+stage2 ~13 min); o artefato tem retenção de 14 dias do
-  GitHub Actions. Se expirar, rode `blood-windows.yml` de novo em `blood-g1` e passe o novo run
-  ID no input `blood_g1_run_id` do `workflow_dispatch` (ou ajuste `BLOOD_G1_RUN_ID` no workflow).
+  comandos (com `pkg fetch`, `lint` e `verify-corpus.mjs`) com LLVM/MSVC do runner.
+  Escolhemos baixar o artefato em vez de chamar o G1 a cada push porque o G1 leva ~27 min
+  (stage1+stage2 ~13 min); o artefato tem retenção de 14 dias do GitHub Actions. Se expirar,
+  rode `blood-windows.yml` de novo em `blood-g1` e passe o novo run ID no input
+  `blood_g1_run_id` do `workflow_dispatch` (ou ajuste `BLOOD_G1_RUN_ID` no workflow).
 - **Bench (`blood bench --compare`):** [`ci/bench-compare.sh`](ci/bench-compare.sh) gera o
-  baseline da revisão anterior no mesmo runner (`git worktree`, com `--hw`) e roda
-  `blood bench --compare` na revisão atual; o job habilita os contadores de performance do
+  baseline da revisão anterior no mesmo runner (`git worktree`, com `--hw`; cada árvore com
+  `package.lock` roda `blood pkg fetch` antes) e roda `blood bench --compare` na revisão
+  atual; o job habilita os contadores de performance do
   Linux (`perf_event_paranoid=1`). Qualquer regressão que o `--compare` reprove (exit 2) falha o
   job; no Blood 0.0.19 o portão determinístico de instruções é 3%, alocações/cópias têm limites
   próprios e parede/RSS entram como suspeita acima de 10% (confirmação em 3 passadas, 12% para

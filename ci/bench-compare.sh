@@ -18,6 +18,9 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 
 blood_bin=${BLOOD:-blood}
+if [ -f package.lock ]; then
+    "$blood_bin" pkg fetch
+fi
 if [ "${1:-}" != "" ]; then
     base=$1
 elif [ "${GITHUB_EVENT_BEFORE:-}" != "" ]; then
@@ -60,6 +63,9 @@ if has_previous_skeleton; then
     echo "bench-compare: baseline da revisão anterior $base"
     (
         cd "$prev_dir"
+        if [ -f package.lock ]; then
+            "$blood_bin" pkg fetch
+        fi
         "$blood_bin" bench --samples "$samples" --hw --save "$baseline"
     )
     echo "bench-compare: comparando a revisão atual contra $base (blood bench --compare)"
