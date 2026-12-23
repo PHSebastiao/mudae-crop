@@ -5,13 +5,16 @@
 /// Núcleo da issue #35: `Doc`, `Crop`, `Ratio`, `RectF`, `OutSize`, modos de
 /// escala (M1/M2) e `Doc.normalize` como ponto único de reparo. Sem
 /// capabilities: nenhuma regra daqui toca disco, rede, relógio, processos ou
-/// tarefas. A Etapa 4 traz prancheta e aplicar a todos; a Etapa 5, estados do
-/// envio em lote; a Etapa 6, configurações versionadas e histórico.
+/// tarefas. O histórico de desfazer/refazer (`history.blood`, issue #40) já
+/// modela passos, gestos contínuos e o depósito de origens; a Etapa 4 traz a
+/// UI da prancheta e aplicar a todos; a Etapa 5, estados do envio em lote; a
+/// Etapa 6, configurações versionadas.
 Package {
     name: "brejelinha.core"
     version: "0.1.0"
     caps: []
     test_caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
     batches: [
         Batch {
             name: "brejelinha.core"
