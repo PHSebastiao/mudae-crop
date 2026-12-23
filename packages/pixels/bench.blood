@@ -75,3 +75,95 @@ pub fn bench_render_final_card_450x700(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+/// Filtro final completo com nitidez 100 e borda 1 px (issue #38).
+pub fn bench_render_final_card_stages_450x700(mut b: std.perf.Bencher) -> u64 {
+    let (doc, info) = bench_preview_fixture()
+    doc.sharpness = 100u8
+    let clean = doc.normalize(info)
+    let source = bench_source(4000u32, 3000u32)
+    let pyramid = Pyramid.new(move source)
+    let pl = plan(clean, info, 450u32, 700u32)
+    pyramid.ensure(pl.lod)
+    let out = Pixels.empty(450u32, 700u32)
+    let len = out.pixels.len()
+    let acc: u64 = 0u64
+    let iter: u64 = 0u64
+    while b.step() {
+        render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+        let idx = (iter * 131u64) % len
+        acc = acc.wrapping_add(out.pixels[idx].to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        iter += 1u64
+    }
+    acc
+}
+
+priv fn bench_sharpen_fixture(radius: u32) -> (RenderPlan, Pixels) {
+    let info = brejelinha.core.SourceInfo.still(450u32, 700u32)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Mudae
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.sharpness = 100u8
+    doc.border.width = 0u32
+    let rw = 450.0 / radius.to_f64()
+    let rh = 700.0 / radius.to_f64()
+    doc.crop.rect = brejelinha.core.RectF {
+        x: (450.0 - rw) / 2.0,
+        y: (700.0 - rh) / 2.0,
+        w: rw,
+        h: rh,
+    }
+    let clean = doc.normalize(info)
+    let pl = plan(clean, info, 450u32, 700u32)
+    let out = Pixels.empty(450u32, 700u32)
+    // Tom médio uniforme: a nitidez não muda o valor (blur == original) e o
+    // padrão de ramos é o mesmo em qualquer raio, medindo o custo do fluxo.
+    let data = out.pixels.view_of_mut()
+    let total = 450u64 * 700u64
+    let i: u64 = 0u64
+    while i < total {
+        let p = i * 4u64
+        data[p] = 96u8
+        data[p + 1u64] = 128u8
+        data[p + 2u64] = 160u8
+        data[p + 3u64] = 255u8
+        i += 1u64
+    }
+    (pl, out)
+}
+
+priv fn bench_sharpen_radius(radius: u32, mut b: std.perf.Bencher) -> u64 {
+    let (pl, out) = bench_sharpen_fixture(radius)
+    let len = out.pixels.len()
+    // Aquece o estágio e o escalonador de CPU fora da medição; sem isso o
+    // primeiro benchmark do processo no Windows sai mais lento pelo clock.
+    let warm: u32 = 0u32
+    while warm < 8u32 {
+        sharpen_stage(pl, mut out)
+        warm += 1u32
+    }
+    let acc: u64 = 0u64
+    let iter: u64 = 0u64
+    while b.step() {
+        sharpen_stage(pl, mut out)
+        let idx = (iter * 131u64) % len
+        acc = acc.wrapping_add(out.pixels[idx].to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        iter += 1u64
+    }
+    acc
+}
+
+/// Estágio de nitidez isolado no card 450×700, raio 1.
+pub fn bench_sharpen_radius_1(mut b: std.perf.Bencher) -> u64 {
+    bench_sharpen_radius(1u32, mut b)
+}
+
+/// Estágio de nitidez isolado no card 450×700, raio 2.
+pub fn bench_sharpen_radius_2(mut b: std.perf.Bencher) -> u64 {
+    bench_sharpen_radius(2u32, mut b)
+}
+
+/// Estágio de nitidez isolado no card 450×700, raio 4.
+pub fn bench_sharpen_radius_4(mut b: std.perf.Bencher) -> u64 {
+    bench_sharpen_radius(4u32, mut b)
+}

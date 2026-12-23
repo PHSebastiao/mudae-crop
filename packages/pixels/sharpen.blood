@@ -1,0 +1,383 @@
+/// Nitidez do quadro (spec §6 B4, issue #38).
+///
+/// Máscara de desfoque com média em caixa deslizante: a janela horizontal e a
+/// vertical andam um pixel por vez, então o custo por pixel não cresce com o
+/// raio. Força = `valor / 100 × 1,5`, raio = `arredonda(saída / recorte)` e a
+/// média é pesada pelo alfa (igual ao unsharp mask do original, mas exato em
+/// inteiros e determinístico nos dois sistemas). Custo de memória: um anel com
+/// `raio + 1` linhas originais e as somas verticais; os dois buffers ficam no
+/// `Pixels` de saída, sem alocar no laço aquecido.
+namespace brejelinha.pixels
+
+/// Linhas do anel de origem pré-alocadas em `Pixels.empty`. Raios até 15 não
+/// alocam no render; acima disso o anel cresce sob demanda.
+pub const SHARP_RING_ROWS: u32 = 16u32
+
+@inline(always)
+@overflow(wrap)
+priv fn weighted_px(pixels: [u8], at: u64) -> (u64, u64, u64, u64) {
+    let a = pixels[at + 3u64].to_u64()
+    (
+        pixels[at].to_u64() * a,
+        pixels[at + 1u64].to_u64() * a,
+        pixels[at + 2u64].to_u64() * a,
+        a,
+    )
+}
+
+/// Soma horizontal em x=0 da linha, com a janela `[-reach, reach]` colada nas
+/// bordas por replicação (clamp). Vale para raio maior que a largura.
+priv fn row_hsum_first(
+    pixels: [u8],
+    row_off: u64,
+    w: u32,
+    reach: u32,
+) -> (u64, u64, u64, u64) {
+    if w <= 1u32 {
+        let v = weighted_px(pixels, row_off)
+        let count = 2u64 * reach.to_u64() + 1u64
+        return (v.0 * count, v.1 * count, v.2 * count, v.3 * count)
+    }
+    let v0 = weighted_px(pixels, row_off)
+    let last = w - 1u32
+    if reach <= last {
+        let mult = reach.to_u64() + 1u64
+        let r = v0.0 * mult
+        let g = v0.1 * mult
+        let b = v0.2 * mult
+        let a = v0.3 * mult
+        let i: u64 = 1u64
+        while i <= reach.to_u64() {
+            let v = weighted_px(pixels, row_off + i * 4u64)
+            r += v.0
+            g += v.1
+            b += v.2
+            a += v.3
+            i += 1u64
+        }
+        return (r, g, b, a)
+    }
+    let tr: u64 = 0u64
+    let tg: u64 = 0u64
+    let tb: u64 = 0u64
+    let ta: u64 = 0u64
+    let i: u64 = 0u64
+    while i < w.to_u64() {
+        let v = weighted_px(pixels, row_off + i * 4u64)
+        tr += v.0
+        tg += v.1
+        tb += v.2
+        ta += v.3
+        i += 1u64
+    }
+    let vn = weighted_px(pixels, row_off + last.to_u64() * 4u64)
+    let extra = reach.to_u64() - last.to_u64()
+    let k0 = reach.to_u64()
+    (
+        tr + v0.0 * k0 + vn.0 * extra,
+        tg + v0.1 * k0 + vn.1 * extra,
+        tb + v0.2 * k0 + vn.2 * extra,
+        ta + v0.3 * k0 + vn.3 * extra,
+    )
+}
+
+/// Índice de origem da borda do deslizamento: `v` colado em `[0, last]`.
+@inline(always)
+priv fn clamp_index(v: i64, last: u64) -> u64 {
+    if v <= 0i64 { 0u64 }
+    else if v >= last.to_i64() { last }
+    else { v.to_u64() }
+}
+
+/// Soma `mult` vezes a soma horizontal deslizante da linha em `dst[dst_off..]`.
+priv fn row_hsum_add(
+    pixels: [u8],
+    row_off: u64,
+    w: u32,
+    reach: u32,
+    mult: u64,
+    mut dst: [u64],
+    dst_off: u64,
+) {
+    if w == 0u32 { return }
+    let first = row_hsum_first(pixels, row_off, w, reach)
+    let cr = first.0
+    let cg = first.1
+    let cb = first.2
+    let ca = first.3
+    let last = (w - 1u32).to_u64()
+    let r = reach.to_i64()
+    let x: u64 = 0u64
+    while x < w.to_u64() {
+        let oi = dst_off + x * 4u64
+        dst[oi] += cr * mult
+        dst[oi + 1u64] += cg * mult
+        dst[oi + 2u64] += cb * mult
+        dst[oi + 3u64] += ca * mult
+        x += 1u64
+        if x >= w.to_u64() { break }
+        let sub_i = clamp_index(x.to_i64() - 1i64 - r, last)
+        let add_i = clamp_index(x.to_i64() + r, last)
+        let sv = weighted_px(pixels, row_off + sub_i * 4u64)
+        let av = weighted_px(pixels, row_off + add_i * 4u64)
+        cr = cr - sv.0 + av.0
+        cg = cg - sv.1 + av.1
+        cb = cb - sv.2 + av.2
+        ca = ca - sv.3 + av.3
+    }
+}
+
+/// Subtrai a soma horizontal deslizante da linha de `dst[dst_off..]`.
+priv fn row_hsum_sub(
+    pixels: [u8],
+    row_off: u64,
+    w: u32,
+    reach: u32,
+    mut dst: [u64],
+    dst_off: u64,
+) {
+    if w == 0u32 { return }
+    let first = row_hsum_first(pixels, row_off, w, reach)
+    let cr = first.0
+    let cg = first.1
+    let cb = first.2
+    let ca = first.3
+    let last = (w - 1u32).to_u64()
+    let r = reach.to_i64()
+    let x: u64 = 0u64
+    while x < w.to_u64() {
+        let oi = dst_off + x * 4u64
+        dst[oi] -= cr
+        dst[oi + 1u64] -= cg
+        dst[oi + 2u64] -= cb
+        dst[oi + 3u64] -= ca
+        x += 1u64
+        if x >= w.to_u64() { break }
+        let sub_i = clamp_index(x.to_i64() - 1i64 - r, last)
+        let add_i = clamp_index(x.to_i64() + r, last)
+        let sv = weighted_px(pixels, row_off + sub_i * 4u64)
+        let av = weighted_px(pixels, row_off + add_i * 4u64)
+        cr = cr - sv.0 + av.0
+        cg = cg - sv.1 + av.1
+        cb = cb - sv.2 + av.2
+        ca = ca - sv.3 + av.3
+    }
+}
+
+/// Grava a soma horizontal deslizante da linha em `dst[dst_off..]`.
+priv fn row_hsum_store(
+    pixels: [u8],
+    row_off: u64,
+    w: u32,
+    reach: u32,
+    mut dst: [u64],
+    dst_off: u64,
+) {
+    if w == 0u32 { return }
+    let first = row_hsum_first(pixels, row_off, w, reach)
+    let cr = first.0
+    let cg = first.1
+    let cb = first.2
+    let ca = first.3
+    let last = (w - 1u32).to_u64()
+    let r = reach.to_i64()
+    let x: u64 = 0u64
+    while x < w.to_u64() {
+        let oi = dst_off + x * 4u64
+        dst[oi] = cr
+        dst[oi + 1u64] = cg
+        dst[oi + 2u64] = cb
+        dst[oi + 3u64] = ca
+        x += 1u64
+        if x >= w.to_u64() { break }
+        let sub_i = clamp_index(x.to_i64() - 1i64 - r, last)
+        let add_i = clamp_index(x.to_i64() + r, last)
+        let sv = weighted_px(pixels, row_off + sub_i * 4u64)
+        let av = weighted_px(pixels, row_off + add_i * 4u64)
+        cr = cr - sv.0 + av.0
+        cg = cg - sv.1 + av.1
+        cb = cb - sv.2 + av.2
+        ca = ca - sv.3 + av.3
+    }
+}
+
+/// `original + strength × (original − blur)`, com strength = amount×3/200.
+/// O resultado é arredondado meio-para-cima e limitado a 0..255, como no
+/// original. `sum_c` é a soma de `canal×alfa` na janela; `sum_a` a soma de alfa.
+@inline(always)
+@overflow(wrap)
+priv fn sharpen_channel(c: u8, sum_c: u64, sum_a: u64, amount: u8) -> u8 {
+    let base: i64 = c.to_i64() * sum_a.to_i64()
+    let diff: i64 = base - sum_c.to_i64()
+    let den: i64 = sum_a.to_i64() * 200i64
+    let num: i64 = base * 200i64 + (amount.to_i64() * 3i64) * diff
+    if num <= 0i64 { return 0u8 }
+    if num >= den * 255i64 { return 255u8 }
+    ((num + den / 2i64) / den).to_u8()
+}
+
+/// Aplica a máscara de nitidez a uma linha já desenhada em `pixels`, usando
+/// as somas verticais ponderadas em `sums[sums_off..]`. Alfa não muda.
+priv fn sharpen_row(
+    mut pixels: [u8],
+    row_off: u64,
+    w: u32,
+    amount: u8,
+    sums: [u64],
+    sums_off: u64,
+) {
+    let x: u64 = 0u64
+    while x < w.to_u64() {
+        let at = row_off + x * 4u64
+        let alpha = pixels[at + 3u64]
+        if alpha != 0u8 {
+            let si = sums_off + x * 4u64
+            let r = sharpen_channel(pixels[at], sums[si], sums[si + 3u64], amount)
+            let g = sharpen_channel(pixels[at + 1u64], sums[si + 1u64], sums[si + 3u64], amount)
+            let b = sharpen_channel(pixels[at + 2u64], sums[si + 2u64], sums[si + 3u64], amount)
+            pixels[at] = r
+            pixels[at + 1u64] = g
+            pixels[at + 2u64] = b
+        }
+        x += 1u64
+    }
+}
+
+priv fn copy_row(px: [u8], src_off: u64, mut ring: [u8], dst_off: u64, bytes: u64) {
+    let i: u64 = 0u64
+    while i < bytes {
+        let word = std.bytes.load_u32_le(px, src_off + i)
+        std.bytes.store_u32_le_slice(mut ring, dst_off + i, word)
+        i += 4u64
+    }
+}
+
+/// Caminho normal (`raio < altura - 1`): mantém no anel as linhas originais
+/// ainda necessárias como saída da janela vertical. Cada linha entra uma vez
+/// no anel e a soma vertical anda uma linha por passo.
+priv fn sharpen_ring_band(plan: RenderPlan, mut out: Pixels) {
+    let w = plan.out_w
+    let h = plan.out_h
+    let reach = plan.sharpen_radius
+    let amount = plan.sharpness
+    let row_bytes = w.to_u64() * 4u64
+    let rows_ring = reach.to_u64() + 1u64
+    let ring_need = rows_ring * row_bytes
+    if out.sharp_ring.len() < ring_need {
+        let grown: Vec<u8> = Vec.filled(ring_need, 0u8)
+        out.sharp_ring = move grown
+    }
+    let q_len = w.to_u64() * 4u64
+    if out.sharp_sums.len() < q_len {
+        let grown: Vec<u64> = Vec.filled(q_len, 0u64)
+        out.sharp_sums = move grown
+    }
+    let px = out.pixels.view_of_mut()
+    let ring = out.sharp_ring.view_of_mut()
+    let sums = out.sharp_sums.view_of_mut()
+    let q: u64 = 0u64
+    while q < q_len {
+        sums[q] = 0u64
+        q += 1u64
+    }
+    // Janela de y=0: linha 0 repetida (reach + 1) vezes, depois linhas 1..=reach.
+    row_hsum_add(px, 0u64, w, reach, reach.to_u64() + 1u64, mut sums, 0u64)
+    let r: u32 = 1u32
+    while r <= reach {
+        row_hsum_add(px, r.to_u64() * row_bytes, w, reach, 1u64, mut sums, 0u64)
+        r += 1u32
+    }
+    let y: u32 = 0u32
+    while y < h {
+        let slot = (y % (reach + 1u32)).to_u64()
+        let slot_off = slot * row_bytes
+        copy_row(px, y.to_u64() * row_bytes, mut ring, slot_off, row_bytes)
+        sharpen_row(mut px, y.to_u64() * row_bytes, w, amount, sums, 0u64)
+        if y + 1u32 < h {
+            let out_row = if y >= reach { y - reach } else { 0u32 }
+            let out_slot = (out_row % (reach + 1u32)).to_u64()
+            row_hsum_sub(ring, out_slot * row_bytes, w, reach, mut sums, 0u64)
+            let in_raw = y.to_u64() + reach.to_u64() + 1u64
+            let in_row = if in_raw >= h.to_u64() { h - 1u32 } else { in_raw.to_u32() }
+            row_hsum_add(px, in_row.to_u64() * row_bytes, w, reach, 1u64, mut sums, 0u64)
+        }
+        y += 1u32
+    }
+}
+
+/// Caminho de raio largo (`raio >= altura - 1`): a janela vertical cobre todas
+/// as linhas, com as bordas repetidas. As somas das linhas 0 e h-1 ficam em
+/// `sums` e a soma vertical é atualizada por uma diferença constante por passo.
+priv fn sharpen_wide_band(plan: RenderPlan, mut out: Pixels) {
+    let w = plan.out_w
+    let h = plan.out_h
+    let reach = plan.sharpen_radius
+    let amount = plan.sharpness
+    let row_bytes = w.to_u64() * 4u64
+    let q_len = w.to_u64() * 4u64
+    let sums_need = q_len * 3u64
+    if out.sharp_sums.len() < sums_need {
+        let grown: Vec<u64> = Vec.filled(sums_need, 0u64)
+        out.sharp_sums = move grown
+    }
+    let px = out.pixels.view_of_mut()
+    let sums = out.sharp_sums.view_of_mut()
+    let off_h0 = q_len
+    let off_hl = q_len * 2u64
+    let q: u64 = 0u64
+    while q < q_len {
+        sums[q] = 0u64
+        q += 1u64
+    }
+    row_hsum_store(px, 0u64, w, reach, mut sums, off_h0)
+    let q2: u64 = 0u64
+    while q2 < q_len {
+        sums[q2] += sums[off_h0 + q2]
+        q2 += 1u64
+    }
+    let y: u32 = 1u32
+    while y < h {
+        row_hsum_store(px, y.to_u64() * row_bytes, w, reach, mut sums, off_hl)
+        let q3: u64 = 0u64
+        while q3 < q_len {
+            sums[q3] += sums[off_hl + q3]
+            q3 += 1u64
+        }
+        y += 1u32
+    }
+    let last_row = (h - 1u32).to_u64()
+    let e_top = reach.to_u64()
+    let e_bot = reach.to_u64() - last_row
+    let q4: u64 = 0u64
+    while q4 < q_len {
+        sums[q4] += e_top * sums[off_h0 + q4] + e_bot * sums[off_hl + q4]
+        q4 += 1u64
+    }
+    let oy: u32 = 0u32
+    while oy < h {
+        sharpen_row(mut px, oy.to_u64() * row_bytes, w, amount, sums, 0u64)
+        if oy + 1u32 < h {
+            let q5: u64 = 0u64
+            while q5 < q_len {
+                sums[q5] = sums[q5] + sums[off_hl + q5] - sums[off_h0 + q5]
+                q5 += 1u64
+            }
+        }
+        oy += 1u32
+    }
+}
+
+/// Estágio de nitidez sobre o raster já amostrado/preenchido. Não aloca no
+/// caminho aquecido (o `Pixels.empty` já traz anel e somas dimensionados).
+pub fn sharpen_stage(plan: RenderPlan, mut out: Pixels) {
+    if !plan.sharpen_enabled || plan.sharpness == 0u8 { return }
+    let w = plan.out_w
+    let h = plan.out_h
+    if w < 2u32 || h < 2u32 { return }
+    let reach = if plan.sharpen_radius < 1u32 { 1u32 } else { plan.sharpen_radius }
+    if reach >= h - 1u32 {
+        sharpen_wide_band(plan, mut out)
+    } else {
+        sharpen_ring_band(plan, mut out)
+    }
+}

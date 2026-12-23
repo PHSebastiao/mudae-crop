@@ -1,0 +1,59 @@
+/// Borda do quadro (spec §6 B1, issue #38).
+///
+/// A largura é guardada em pixels do card 1× e o traço final é
+/// `max(1, arredonda(largura × saída / referência))`, com a referência sendo a
+/// largura da Carta 1× nas proporções do Mudae e o recorte nativo nas demais.
+/// A borda é desenhada para dentro e sempre por último, depois de o transform
+/// da amostragem ter sido restaurado — por isso não inclina com a rotação.
+/// Quando os lados opostos se encontram, o quadro inteiro vira a cor da borda.
+namespace brejelinha.pixels
+
+@inline(always)
+@overflow(wrap)
+priv fn border_word(r: u8, g: u8, b: u8) -> u32 {
+    r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16) | (255u32 << 24)
+}
+
+priv fn fill_border_run(mut dst: [u8], offset_bytes: u64, pixels: u64, word: u32) {
+    let i: u64 = 0u64
+    let at = offset_bytes
+    while i < pixels {
+        std.bytes.store_u32_le_slice(mut dst, at, word)
+        at += 4u64
+        i += 1u64
+    }
+}
+
+/// Pinta a borda dentro do raster de saída, por último. `plan.border_stroke`
+/// já chega em pixels da saída; `draw_border = false` (amostragem de paleta)
+/// pula o estágio inteiro.
+pub fn paint_border(plan: RenderPlan, mut out: Pixels) {
+    if !plan.draw_border { return }
+    let stroke = plan.border_stroke
+    if stroke == 0u32 { return }
+    let w = plan.out_w
+    let h = plan.out_h
+    if w == 0u32 || h == 0u32 { return }
+    let px = out.pixels.view_of_mut()
+    let sw = stroke.to_u64()
+    let ww = w.to_u64()
+    let hh = h.to_u64()
+    let word = border_word(plan.border_color.r, plan.border_color.g, plan.border_color.b)
+    if sw * 2u64 >= ww || sw * 2u64 >= hh {
+        fill_border_run(mut px, 0u64, ww * hh, word)
+        return
+    }
+    let row_bytes = ww * 4u64
+    // Faixas de cima e de baixo são contíguas na memória.
+    fill_border_run(mut px, 0u64, sw * ww, word)
+    fill_border_run(mut px, (hh - sw) * row_bytes, sw * ww, word)
+    // Nas linhas do meio sobram as colunas esquerda e direita.
+    let y = sw
+    let y_end = hh - sw
+    while y < y_end {
+        let row_off = y * row_bytes
+        fill_border_run(mut px, row_off, sw, word)
+        fill_border_run(mut px, row_off + (ww - sw) * 4u64, sw, word)
+        y += 1u64
+    }
+}

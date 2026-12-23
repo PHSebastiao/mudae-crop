@@ -1,12 +1,14 @@
-/// Desenho do quadro: amostragem e preenchimento (spec §6, issue #37).
+/// Desenho do quadro: amostragem/preenchimento, nitidez e borda (spec §6,
+/// issues #37 e #38).
 ///
-/// `plan` transforma um `Doc` normalizado em geometria e (no modo final) nas
-/// janelas de pesos dos filtros. `render_frame` desenha a única função que
-/// prévia, miniatura, paleta, estimativa e exportação vão chamar: amostra a
-/// região do recorte com rotação, preenche o resto com a cor escolhida e
-/// paraleliza as linhas com `std.tasks.par_for_chunks_mut`. `render_frame_serial`
-/// é o mesmo caminho sem `Tasks` (usado pelo CLI, por `render_card` e pelos
-/// benches); não aloca depois do plano.
+/// `plan` transforma um `Doc` normalizado em geometria, janelas de pesos e os
+/// parâmetros dos estágios (força/raio da nitidez, traço/cor da borda).
+/// `render_frame` desenha a única função que prévia, miniatura, paleta,
+/// estimativa e exportação vão chamar: amostra a região do recorte com rotação,
+/// preenche o resto com a cor escolhida, paraleliza as linhas com
+/// `std.tasks.par_for_chunks_mut`, depois aplica nitidez e por último a borda.
+/// `render_frame_serial` é o mesmo caminho sem `Tasks` (usado pelo CLI, por
+/// `render_card` e pelos benches); não aloca depois do plano.
 namespace brejelinha.pixels
 
 /// Plano completo de um quadro: geometria já resolvida, nível da pirâmide e,
@@ -29,6 +31,12 @@ pub struct RenderPlan {
     pub dest_w: u64
     pub dest_h: u64
     pub downscale: bool
+    pub sharpness: u8
+    pub sharpen_radius: u32
+    pub sharpen_enabled: bool
+    pub draw_border: bool
+    pub border_stroke: u32
+    pub border_color: brejelinha.core.Rgb
     x_windows: Vec<TapWindow>
     y_windows: Vec<TapWindow>
     x_weights: Vec<i32>
@@ -64,6 +72,12 @@ priv fn empty_render_plan(
         dest_w: 0u64,
         dest_h: 0u64,
         downscale: false,
+        sharpness: 0u8,
+        sharpen_radius: 1u32,
+        sharpen_enabled: false,
+        draw_border: false,
+        border_stroke: 0u32,
+        border_color: brejelinha.core.Rgb.white(),
         x_windows: [],
         y_windows: [],
         x_weights: [],
@@ -80,6 +94,19 @@ pub fn plan(doc: brejelinha.core.Doc, src: brejelinha.core.SourceInfo, out_w: u3
     plan_quality(doc, src, out_w, out_h, .Final)
 }
 
+/// Planeja um quadro na qualidade final com a borda ligada/desligada. A
+/// amostragem de paleta usa `border = false` para nunca depender da cor da
+/// borda, mantendo o mesmo caminho de planejamento.
+pub fn plan_with_border(
+    doc: brejelinha.core.Doc,
+    src: brejelinha.core.SourceInfo,
+    out_w: u32,
+    out_h: u32,
+    border: bool,
+) -> RenderPlan {
+    plan_quality_with_border(doc, src, out_w, out_h, .Final, border)
+}
+
 /// Planeja um quadro na qualidade pedida. `Preview` não pré-calcula pesos (e
 /// não aloca): o gesto usa bilinear sobre o nível `lod` da pirâmide.
 pub fn plan_quality(
@@ -88,6 +115,19 @@ pub fn plan_quality(
     out_w: u32,
     out_h: u32,
     quality: RenderQuality,
+) -> RenderPlan {
+    plan_quality_with_border(doc, src, out_w, out_h, quality, true)
+}
+
+/// Igual a `plan_quality`, decidindo se a borda entra no plano (`false` é o
+/// caminho da amostragem de paleta, que nunca depende da cor da borda).
+pub fn plan_quality_with_border(
+    doc: brejelinha.core.Doc,
+    src: brejelinha.core.SourceInfo,
+    out_w: u32,
+    out_h: u32,
+    quality: RenderQuality,
+    border: bool,
 ) -> RenderPlan {
     let ow = if out_w == 0u32 { 1u32 } else { out_w }
     let oh = if out_h == 0u32 { 1u32 } else { out_h }
@@ -169,6 +209,28 @@ pub fn plan_quality(
         y_windows = py.windows
         y_weights = py.weights
     }
+    let sharpness = std.num.min<u8>(100u8, doc.sharpness)
+    let sharpen_enabled = sharpness > 0u8 && ow >= 2u32 && oh >= 2u32
+    let max_scale = std.num.max<f64>(sx_out, sy_out)
+    let radius_f = if std.f64.is_finite(max_scale) && max_scale > 1.0 {
+        std.f64.round(max_scale)
+    } else {
+        1.0
+    }
+    let radius_u = if radius_f > 4294967295.0 { 4294967295u32 } else { radius_f.to_u32() }
+    let sharpen_radius = if radius_u < 1u32 { 1u32 } else { radius_u }
+    let reference_w = match ratio.card_size(1u8) {
+        .Some((card_w, _)) => card_w,
+        .None => {
+            let (native_w, _) = brejelinha.core.native_size(rect)
+            native_w
+        },
+    }
+    let border_stroke = if border {
+        border_stroke_for(doc.border.width, ow, reference_w)
+    } else {
+        0u32
+    }
     RenderPlan {
         out_w: ow,
         out_h: oh,
@@ -187,11 +249,36 @@ pub fn plan_quality(
         dest_w,
         dest_h,
         downscale,
+        sharpness,
+        sharpen_radius,
+        sharpen_enabled,
+        draw_border: border,
+        border_stroke,
+        border_color: doc.border.color,
         x_windows,
         y_windows,
         x_weights,
         y_weights,
     }
+}
+
+/// Traço da borda em pixels da saída: `max(1, arredonda(largura × saída /
+/// referência))`; zero desliga quando a largura guardada é zero.
+pub fn border_stroke_for(width: u32, out_w: u32, reference_w: u32) -> u32 {
+    if width == 0u32 || out_w == 0u32 || reference_w == 0u32 { return 0u32 }
+    let num = width.to_u64() * out_w.to_u64()
+    let ref_u = reference_w.to_u64()
+    let q = num / ref_u
+    let rem = num % ref_u
+    let rounded = if rem * 2u64 >= ref_u { q + 1u64 } else { q }
+    if rounded < 1u64 { 1u32 }
+    else if rounded > std.u32.MAX.to_u64() { std.u32.MAX }
+    else { rounded.to_u32() }
+}
+
+priv fn apply_post_stages(plan: RenderPlan, mut out: Pixels) {
+    sharpen_stage(plan, mut out)
+    paint_border(plan, mut out)
 }
 
 /// Desenha um quadro usando faixas de linhas paralelas (o caminho de prévia,
@@ -211,6 +298,7 @@ pub fn render_frame(plan: RenderPlan, src: PixelsView, mut out: Pixels) -> () ne
         let rows = (chunk.len() / row_bytes).to_u32()
         render_rows_into(plan, src, mut chunk, first_row, rows)
     })
+    apply_post_stages(plan, mut out)
 }
 
 /// Mesmo desenho de `render_frame`, sem `Tasks` (CLI, `render_card` e benches).
@@ -219,6 +307,7 @@ pub fn render_frame_serial(plan: RenderPlan, src: PixelsView, mut out: Pixels) {
     if plan.out_w == 0u32 || plan.out_h == 0u32 { return }
     let data = out.pixels.view_of_mut()
     render_rows_into(plan, src, mut data, 0u32, plan.out_h)
+    apply_post_stages(plan, mut out)
 }
 
 /// Mantém o caminho do CLI (issue #35): renderiza um `image.Image` no tamanho

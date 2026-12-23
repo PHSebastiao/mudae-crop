@@ -1,10 +1,11 @@
 /// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §4 e §6).
 ///
-/// Núcleo da issue #35 (documento, recorte e CLI) e #37 (amostragem): o
-/// sampler em `render.blood` usa a pirâmide de meios-tons de `pyramid.blood` e
-/// os pesos de `filter.blood`. `.Scheduler` é o único poder concedido, para as
-/// faixas de linhas em `std.tasks`; nitidez/borda (#38) e paleta (#39) ainda
-/// chegam nas issues seguintes.
+/// `render.blood` desenha o quadro (`plan` + `render_frame`) na ordem
+/// amostragem/preenchimento → nitidez (`sharpen.blood`) → borda
+/// (`border.blood`); `pyramid.blood` e `filter.blood` concentram a pirâmide de
+/// meios-tons e os pesos dos filtros. `.Scheduler` é o único poder concedido,
+/// para as faixas de linhas em `std.tasks`; a paleta em Oklab chega na #39.
+/// A borda pode ser desligada no plano para a amostragem de paleta.
 Package {
     name: "brejelinha.pixels"
     version: "0.1.0"

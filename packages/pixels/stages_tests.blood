@@ -1,0 +1,563 @@
+/// Testes dos estágios de nitidez e borda (issue #38, spec §6).
+namespace brejelinha.pixels.tests
+
+priv fn stage_solid(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> brejelinha.pixels.Pixels {
+    let total = w.to_u64() * h.to_u64()
+    let data: Vec<u8> = Vec.filled(total * 4u64, 0u8)
+    let i: u64 = 0u64
+    while i < total {
+        data[i * 4u64] = r
+        data[i * 4u64 + 1u64] = g
+        data[i * 4u64 + 2u64] = b
+        data[i * 4u64 + 3u64] = a
+        i += 1u64
+    }
+    brejelinha.pixels.Pixels.new(w, h, move data)
+}
+
+priv fn stage_pattern(w: u32, h: u32) -> brejelinha.pixels.Pixels {
+    let total = w.to_u64() * h.to_u64()
+    let data: Vec<u8> = Vec.filled(total * 4u64, 0u8)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let i = (y * w.to_u64() + x) * 4u64
+            data[i] = ((x * 17u64 + y * 5u64) % 256u64).to_u8()
+            data[i + 1u64] = ((x * 3u64 + y * 29u64) % 256u64).to_u8()
+            data[i + 2u64] = ((240u64 + x * 7u64 - y * 3u64) % 256u64).to_u8()
+            data[i + 3u64] = if ((x + y) % 5u64) == 0u64 { 0u8 } else {
+                if ((x + y) % 3u64) == 0u64 { 130u8 } else { 255u8 }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    brejelinha.pixels.Pixels.new(w, h, move data)
+}
+
+priv fn stage_render(
+    mut pyr: brejelinha.pixels.Pyramid,
+    doc: brejelinha.core.Doc,
+    info: brejelinha.core.SourceInfo,
+    ow: u32,
+    oh: u32,
+) -> brejelinha.pixels.Pixels {
+    let clean = doc.normalize(info)
+    let pl = brejelinha.pixels.plan(clean, info, ow, oh)
+    pyr.ensure(pl.lod)
+    let out = brejelinha.pixels.Pixels.empty(ow, oh)
+    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    out
+}
+
+priv fn stage_render_plan(
+    mut pyr: brejelinha.pixels.Pyramid,
+    info: brejelinha.core.SourceInfo,
+    pl: brejelinha.pixels.RenderPlan,
+    ow: u32,
+    oh: u32,
+) -> brejelinha.pixels.Pixels {
+    pyr.ensure(pl.lod)
+    let out = brejelinha.pixels.Pixels.empty(ow, oh)
+    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    out
+}
+
+priv fn stage_byte(p: brejelinha.pixels.Pixels, x: u32, y: u32, c: u32) -> u8 {
+    let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4u64 + c.to_u64()
+    p.pixels[i]
+}
+
+priv fn stage_is_rgba(
+    p: brejelinha.pixels.Pixels,
+    x: u32,
+    y: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> bool {
+    stage_byte(p, x, y, 0u32) == r
+        && stage_byte(p, x, y, 1u32) == g
+        && stage_byte(p, x, y, 2u32) == b
+        && stage_byte(p, x, y, 3u32) == a
+}
+
+priv fn stage_clamp_u32(v: i64, len: u32) -> u32 {
+    if v <= 0i64 { 0u32 }
+    else if v >= (len - 1u32).to_i64() { len - 1u32 }
+    else { v.to_u32() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn stage_channel(c: u8, sum_c: u64, sum_a: u64, amount: u8) -> u8 {
+    let base: i64 = c.to_i64() * sum_a.to_i64()
+    let diff: i64 = base - sum_c.to_i64()
+    let den: i64 = sum_a.to_i64() * 200i64
+    let num: i64 = base * 200i64 + (amount.to_i64() * 3i64) * diff
+    if num <= 0i64 { return 0u8 }
+    if num >= den * 255i64 { return 255u8 }
+    ((num + den / 2i64) / den).to_u8()
+}
+
+/// Referência escalar do desfoque em caixa com clamp nas bordas e peso de
+/// alfa (O(raio²) por pixel, só para testar o deslizante O(1)).
+priv fn stage_unsharp_naive(
+    base: brejelinha.pixels.Pixels,
+    radius: u32,
+    amount: u8,
+) -> brejelinha.pixels.Pixels {
+    let w = base.w
+    let h = base.h
+    let data: Vec<u8> = base.pixels.clone()
+    let r = radius.to_i64()
+    let y: u32 = 0u32
+    while y < h {
+        let x: u32 = 0u32
+        while x < w {
+            let idx = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            let alpha = base.pixels[idx + 3u64]
+            if alpha != 0u8 {
+                let sr: u64 = 0u64
+                let sg: u64 = 0u64
+                let sb: u64 = 0u64
+                let sa: u64 = 0u64
+                let dy: i64 = -r
+                while dy <= r {
+                    let sy = stage_clamp_u32(y.to_i64() + dy, h)
+                    let dx: i64 = -r
+                    while dx <= r {
+                        let sx = stage_clamp_u32(x.to_i64() + dx, w)
+                        let p = (sy.to_u64() * w.to_u64() + sx.to_u64()) * 4u64
+                        let a = base.pixels[p + 3u64].to_u64()
+                        sr += base.pixels[p].to_u64() * a
+                        sg += base.pixels[p + 1u64].to_u64() * a
+                        sb += base.pixels[p + 2u64].to_u64() * a
+                        sa += a
+                        dx += 1i64
+                    }
+                    dy += 1i64
+                }
+                data[idx] = stage_channel(base.pixels[idx], sr, sa, amount)
+                data[idx + 1u64] = stage_channel(base.pixels[idx + 1u64], sg, sa, amount)
+                data[idx + 2u64] = stage_channel(base.pixels[idx + 2u64], sb, sa, amount)
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+    brejelinha.pixels.Pixels.new(w, h, move data)
+}
+
+test "sharpen: radius follows output/crop scale (round, min 1)" {
+    let info = brejelinha.core.SourceInfo.still(450u32, 700u32)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Mudae
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    let base = doc.normalize(info)
+    let p1 = brejelinha.pixels.plan(base, info, 450u32, 700u32)
+    assert p1.sharpen_radius == 1u32
+    let z2 = doc.clone()
+    z2.crop.rect = brejelinha.core.RectF { x: 112.5, y: 175.0, w: 225.0, h: 350.0 }
+    let c2 = z2.normalize(info)
+    let p2 = brejelinha.pixels.plan(c2, info, 450u32, 700u32)
+    assert p2.sharpen_radius == 2u32
+    let z4 = doc.clone()
+    z4.crop.rect = brejelinha.core.RectF { x: 168.75, y: 262.5, w: 112.5, h: 175.0 }
+    let c4 = z4.normalize(info)
+    let p4 = brejelinha.pixels.plan(c4, info, 450u32, 700u32)
+    assert p4.sharpen_radius == 4u32
+    // Stretch uses the larger axis for the radius (original max(scaleX, scaleY)).
+    let info2 = brejelinha.core.SourceInfo.still(64u32, 64u32)
+    let st = brejelinha.core.Doc.default()
+    st.ratio = brejelinha.core.Ratio.Square
+    st.crop.mode = brejelinha.core.ScaleMode.Fit
+    st.crop.rect = brejelinha.core.RectF { x: 24.0, y: 24.0, w: 16.0, h: 16.0 }
+    let cst = st.normalize(info2)
+    let pst = brejelinha.pixels.plan_quality(cst, info2, 48u32, 24u32, .Final)
+    assert pst.sharpen_radius == 3u32
+}
+
+test "sharpen: 0 leaves the raster byte-identical and 100 darkens/lightens edges" {
+    let data: Vec<u8> = Vec.filled(9u64 * 5u64 * 4u64, 255u8)
+    let y: u32 = 0u32
+    while y < 5u32 {
+        let x: u32 = 0u32
+        while x < 9u32 {
+            let i = (y.to_u64() * 9u64 + x.to_u64()) * 4u64
+            let v: u8 = if x < 4u32 { 40u8 } else { 200u8 }
+            data[i] = v
+            data[i + 1u64] = v
+            data[i + 2u64] = v
+            data[i + 3u64] = 255u8
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let py = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(9u32, 5u32, move data))
+    let info = brejelinha.core.SourceInfo.still(9u32, 5u32)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Custom { w: 9u32, h: 5u32 }
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 9u32, h: 5u32, locked: false }
+    doc.border.width = 0u32
+    let clean0 = doc.normalize(info)
+    let pl0 = brejelinha.pixels.plan(clean0, info, 9u32, 5u32)
+    assert pl0.sharpness == 0u8 && !pl0.sharpen_enabled
+    let zero = stage_render_plan(mut py, info, pl0, 9u32, 5u32)
+    let doc100 = doc.clone()
+    doc100.sharpness = 100u8
+    let c100 = doc100.normalize(info)
+    let pl100 = brejelinha.pixels.plan(c100, info, 9u32, 5u32)
+    assert pl100.sharpen_enabled && pl100.sharpen_radius == 1u32
+    let sharp = stage_render_plan(mut py, info, pl100, 9u32, 5u32)
+    assert stage_byte(zero, 3u32, 2u32, 0u32) == 40u8
+    assert stage_byte(zero, 4u32, 2u32, 0u32) == 200u8
+    assert stage_byte(sharp, 3u32, 2u32, 0u32) < 40u8
+    assert stage_byte(sharp, 4u32, 2u32, 0u32) > 200u8
+    assert stage_byte(sharp, 0u32, 2u32, 0u32) == 40u8
+    assert stage_byte(sharp, 8u32, 2u32, 0u32) == 200u8
+    assert stage_byte(sharp, 4u32, 2u32, 3u32) == 255u8
+    // Byte-identical at 0: render time with sharpness disabled does not pass
+    // through the sharpen stage at all.
+    let again = stage_render(mut py, doc, info, 9u32, 5u32)
+    let i: u64 = 0u64
+    while i < zero.pixels.len() {
+        assert zero.pixels[i] == again.pixels[i]
+        i += 1u64
+    }
+}
+
+test "sharpen: sliding alpha-weighted box matches naive O(r^2) at radii 1, 2, 4" {
+    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
+    let radii: [u32; 3] = [1u32, 2u32, 4u32]
+    for idx in 0..3u64 {
+        let radius = radii[idx]
+        let doc0 = brejelinha.core.Doc.default()
+        doc0.ratio = brejelinha.core.Ratio.Square
+        doc0.crop.mode = brejelinha.core.ScaleMode.Fit
+        doc0.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+        doc0.border.width = 0u32
+        let size = 32.0 / radius.to_f64()
+        let off = (32.0 - size) / 2.0
+        doc0.crop.rect = brejelinha.core.RectF { x: off, y: off, w: size, h: size }
+        let base = stage_render(mut py, doc0, info, 32u32, 32u32)
+        let doc1 = doc0.clone()
+        doc1.sharpness = 100u8
+        let clean = doc1.normalize(info)
+        let pl = brejelinha.pixels.plan(clean, info, 32u32, 32u32)
+        assert pl.sharpen_radius == radius
+        let actual = stage_render_plan(mut py, info, pl, 32u32, 32u32)
+        let expected = stage_unsharp_naive(base, radius, 100u8)
+        let i: u64 = 0u64
+        while i < expected.pixels.len() {
+            assert actual.pixels[i] == expected.pixels[i]
+            i += 1u64
+        }
+    }
+}
+
+test "sharpen: transparent neighbours do not darken opaque edges and alpha is untouched" {
+    let data: Vec<u8> = [
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 128u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 128u8,
+    ]
+    let py = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(4u32, 2u32, move data))
+    let info = brejelinha.core.SourceInfo.still(4u32, 2u32)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Custom { w: 4u32, h: 2u32 }
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 4u32, h: 2u32, locked: false }
+    doc.border.width = 0u32
+    doc.sharpness = 100u8
+    let clean = doc.normalize(info)
+    let pl = brejelinha.pixels.plan(clean, info, 4u32, 2u32)
+    let out = stage_render_plan(mut py, info, pl, 4u32, 2u32)
+    assert stage_byte(out, 0u32, 0u32, 3u32) == 0u8
+    assert stage_byte(out, 1u32, 0u32, 3u32) == 0u8
+    assert stage_byte(out, 2u32, 0u32, 3u32) == 255u8
+    // The opaque red pixel at (2,0) is bordered by transparent zeros; the
+    // alpha-weighted blur stays red, so sharpness cannot darken it.
+    assert stage_byte(out, 2u32, 0u32, 0u32) == 255u8
+    assert stage_byte(out, 2u32, 0u32, 1u32) == 0u8
+    assert stage_byte(out, 2u32, 0u32, 2u32) == 0u8
+    assert stage_byte(out, 3u32, 0u32, 3u32) == 128u8
+}
+
+test "border: default 1x card and 2x card strokes 1 and 2 px from the card reference" {
+    let info = brejelinha.core.SourceInfo.still(450u32, 700u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_solid(450u32, 700u32, 40u8, 80u8, 120u8, 255u8))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Mudae
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 128u8 }
+    // Card 1x: 225x350, stroke 1.
+    let c1 = doc.normalize(info)
+    let p1 = brejelinha.pixels.plan(c1, info, 225u32, 350u32)
+    assert p1.border_stroke == 1u32 && p1.draw_border
+    let one = stage_render_plan(mut py, info, p1, 225u32, 350u32)
+    assert stage_is_rgba(one, 0u32, 0u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(one, 224u32, 0u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(one, 0u32, 349u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(one, 224u32, 349u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(one, 1u32, 1u32, 40u8, 80u8, 120u8, 255u8)
+    assert stage_is_rgba(one, 112u32, 175u32, 40u8, 80u8, 120u8, 255u8)
+    // Card 2x: 450x700, stroke 2.
+    let p2 = brejelinha.pixels.plan(c1, info, 450u32, 700u32)
+    assert p2.border_stroke == 2u32
+    let two = stage_render_plan(mut py, info, p2, 450u32, 700u32)
+    assert stage_is_rgba(two, 0u32, 0u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(two, 1u32, 0u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(two, 0u32, 1u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(two, 1u32, 1u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(two, 448u32, 698u32, 255u8, 0u8, 128u8, 255u8)
+    assert stage_is_rgba(two, 2u32, 2u32, 40u8, 80u8, 120u8, 255u8)
+    assert stage_is_rgba(two, 225u32, 350u32, 40u8, 80u8, 120u8, 255u8)
+}
+
+test "border: non-Mudae reference is the native crop width" {
+    let info = brejelinha.core.SourceInfo.still(8u32, 8u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_solid(8u32, 8u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
+    doc.border.color = brejelinha.core.Rgb { r: 0u8, g: 255u8, b: 0u8 }
+    let clean = doc.normalize(info)
+    let pl = brejelinha.pixels.plan(clean, info, 16u32, 16u32)
+    // Crop width 8 at 16 px -> width 1 scales to stroke 2.
+    assert pl.border_stroke == 2u32
+    let out = stage_render_plan(mut py, info, pl, 16u32, 16u32)
+    assert stage_is_rgba(out, 0u32, 0u32, 0u8, 255u8, 0u8, 255u8)
+    assert stage_is_rgba(out, 1u32, 1u32, 0u8, 255u8, 0u8, 255u8)
+    assert stage_is_rgba(out, 2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    // Mudae landscape uses its own 1x card width (350).
+    let info_land = brejelinha.core.SourceInfo.still(700u32, 450u32)
+    let d2 = brejelinha.core.Doc.default()
+    d2.ratio = brejelinha.core.Ratio.MudaeLandscape
+    let c2 = d2.normalize(info_land)
+    let pl2 = brejelinha.pixels.plan(c2, info_land, 700u32, 450u32)
+    assert pl2.border_stroke == 2u32
+}
+
+test "border: opposite sides meeting fills the whole frame, just before does not" {
+    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_solid(32u32, 32u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
+    doc.border.color = brejelinha.core.Rgb { r: 200u8, g: 30u8, b: 90u8 }
+    // Native crop width 32, output 16: width 16 gives stroke 8 (2*8 >= 16).
+    doc.border.width = 16u32
+    let clean = doc.normalize(info)
+    let pl = brejelinha.pixels.plan(clean, info, 16u32, 16u32)
+    assert pl.border_stroke == 8u32
+    let out = stage_render_plan(mut py, info, pl, 16u32, 16u32)
+    let i: u64 = 0u64
+    while i < 16u64 * 16u64 {
+        let idx = i * 4u64
+        assert out.pixels[idx] == 200u8
+        assert out.pixels[idx + 1u64] == 30u8
+        assert out.pixels[idx + 2u64] == 90u8
+        assert out.pixels[idx + 3u64] == 255u8
+        i += 1u64
+    }
+    // Width 14 -> stroke 7, leaving a 2x2 hole in the middle.
+    let doc2 = doc.clone()
+    doc2.border.width = 14u32
+    let c2 = doc2.normalize(info)
+    let pl2 = brejelinha.pixels.plan(c2, info, 16u32, 16u32)
+    assert pl2.border_stroke == 7u32
+    let out2 = stage_render_plan(mut py, info, pl2, 16u32, 16u32)
+    assert stage_is_rgba(out2, 0u32, 0u32, 200u8, 30u8, 90u8, 255u8)
+    assert stage_is_rgba(out2, 7u32, 7u32, 10u8, 20u8, 30u8, 255u8)
+    assert stage_is_rgba(out2, 8u32, 8u32, 10u8, 20u8, 30u8, 255u8)
+    assert stage_is_rgba(out2, 9u32, 9u32, 200u8, 30u8, 90u8, 255u8)
+}
+
+test "border: drawn last and straight with a 90 degree source rotation" {
+    let info = brejelinha.core.SourceInfo.still(64u32, 64u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_pattern(64u32, 64u32))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+    doc.sharpness = 100u8
+    let t: u8 = 0u8
+    while t < 2u8 {
+        let d = doc.clone()
+        d.crop.quarter_turns = if t == 0u8 { 0u8 } else { 1u8 }
+        let clean = d.normalize(info)
+        let pl = brejelinha.pixels.plan(clean, info, 32u32, 32u32)
+        assert pl.border_stroke == 1u32
+        let out = stage_render_plan(mut py, info, pl, 32u32, 32u32)
+        let bcol = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+        let x: u32 = 0u32
+        while x < 32u32 {
+            assert stage_is_rgba(out, x, 0u32, bcol.r, bcol.g, bcol.b, 255u8)
+            assert stage_is_rgba(out, x, 31u32, bcol.r, bcol.g, bcol.b, 255u8)
+            x += 1u32
+        }
+        let y: u32 = 0u32
+        while y < 32u32 {
+            assert stage_is_rgba(out, 0u32, y, bcol.r, bcol.g, bcol.b, 255u8)
+            assert stage_is_rgba(out, 31u32, y, bcol.r, bcol.g, bcol.b, 255u8)
+            y += 1u32
+        }
+        // Interior is not replaced by the border (and sharpening ran before it).
+        assert !stage_is_rgba(out, 16u32, 16u32, bcol.r, bcol.g, bcol.b, 255u8)
+        t += 1u8
+    }
+}
+
+test "border: draw_border=false and plan_with_border(false) match width 0" {
+    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    doc.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+    doc.sharpness = 80u8
+    let clean = doc.normalize(info)
+    let no_border = doc.clone()
+    no_border.border.width = 0u32
+    let c0 = no_border.normalize(info)
+    let final_expected: brejelinha.pixels.Pixels = brejelinha.pixels.Pixels.empty(0u32, 0u32)
+    for quality in 0..2u32 {
+        let q = if quality == 0u32 {
+            brejelinha.pixels.RenderQuality.Preview
+        } else {
+            brejelinha.pixels.RenderQuality.Final
+        }
+        let pl0 = brejelinha.pixels.plan_quality(c0, info, 32u32, 32u32, q)
+        let expected = stage_render_plan(mut py, info, pl0, 32u32, 32u32)
+        let pl = brejelinha.pixels.plan_quality_with_border(clean, info, 32u32, 32u32, q, false)
+        assert !pl.draw_border && pl.border_stroke == 0u32
+        let out = stage_render_plan(mut py, info, pl, 32u32, 32u32)
+        let i: u64 = 0u64
+        while i < expected.pixels.len() {
+            assert out.pixels[i] == expected.pixels[i]
+            i += 1u64
+        }
+        if quality == 1u32 { final_expected = expected }
+    }
+    let plf = brejelinha.pixels.plan_with_border(clean, info, 32u32, 32u32, false)
+    assert !plf.draw_border && plf.border_stroke == 0u32
+    let out2 = stage_render_plan(mut py, info, plf, 32u32, 32u32)
+    let i2: u64 = 0u64
+    while i2 < final_expected.pixels.len() {
+        assert out2.pixels[i2] == final_expected.pixels[i2]
+        i2 += 1u64
+    }
+}
+
+test "border: default is white 1 px and stroke rounding is half-up" {
+    let info = brejelinha.core.SourceInfo.still(64u32, 64u32)
+    let py = brejelinha.pixels.Pyramid.new(stage_solid(64u32, 64u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Mudae
+    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    let clean = doc.normalize(info)
+    let pl = brejelinha.pixels.plan(clean, info, 225u32, 350u32)
+    assert pl.border_stroke == 1u32 && pl.border_color == brejelinha.core.Rgb.white()
+    let out = stage_render_plan(mut py, info, pl, 225u32, 350u32)
+    assert stage_is_rgba(out, 0u32, 0u32, 255u8, 255u8, 255u8, 255u8)
+    assert stage_is_rgba(out, 224u32, 349u32, 255u8, 255u8, 255u8, 255u8)
+    assert stage_is_rgba(out, 1u32, 1u32, 10u8, 20u8, 30u8, 255u8)
+    assert brejelinha.pixels.border_stroke_for(1u32, 800u32, 225u32) == 4u32
+    assert brejelinha.pixels.border_stroke_for(2u32, 225u32, 225u32) == 2u32
+    assert brejelinha.pixels.border_stroke_for(0u32, 800u32, 225u32) == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stage_budget_preview(
+    doc: brejelinha.core.Doc,
+    info: brejelinha.core.SourceInfo,
+    pyramid: brejelinha.pixels.Pyramid,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 {
+    let pl = brejelinha.pixels.plan_quality(doc, info, 160u32, 90u32, .Preview)
+    brejelinha.pixels.render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+    out.pixels[0].to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stage_budget_serial(
+    pl: brejelinha.pixels.RenderPlan,
+    src: brejelinha.pixels.PixelsView,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 {
+    brejelinha.pixels.render_frame_serial(pl, src, mut out)
+    out.pixels[0].to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stage_budget_parallel(
+    pl: brejelinha.pixels.RenderPlan,
+    src: brejelinha.pixels.PixelsView,
+    mut out: brejelinha.pixels.Pixels,
+) -> u64 needs { std.tasks.Tasks } {
+    brejelinha.pixels.render_frame(pl, src, mut out)
+    out.pixels[0].to_u64()
+}
+
+test "stages: warmed sharpen and border render allocate nothing and parallel matches serial" {
+    let data: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 32u32 {
+        let x: u32 = 0u32
+        while x < 32u32 {
+            data.push((x * 8u32).to_u8())
+            data.push((y * 8u32).to_u8())
+            data.push(((x + y) * 4u32).to_u8())
+            data.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let px = brejelinha.pixels.Pixels.new(32u32, 32u32, move data)
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.R16x9
+    doc.crop.mode = brejelinha.core.ScaleMode.Pad
+    doc.out = brejelinha.core.OutSize.Custom { w: 160u32, h: 90u32, locked: false }
+    doc.sharpness = 100u8
+    doc.border.width = 2u32
+    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 0u8 }
+    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    let clean = doc.normalize(info)
+    let pyr = brejelinha.pixels.Pyramid.new(px)
+    let plp = brejelinha.pixels.plan_quality(clean, info, 160u32, 90u32, .Preview)
+    assert plp.sharpen_enabled && plp.border_stroke > 0u32
+    pyr.ensure(plp.lod)
+    let out = brejelinha.pixels.Pixels.empty(160u32, 90u32)
+    // Warm all scratch buffers outside the budgets.
+    brejelinha.pixels.render_frame_serial(plp, pyr.view_at(plp.lod), mut out)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        brejelinha.pixels.render_frame(plp, pyr.view_at(plp.lod), mut out)
+    }
+    let _ = stage_budget_preview(clean, info, pyr, mut out)
+    let plf = brejelinha.pixels.plan(clean, info, 160u32, 90u32)
+    pyr.ensure(plf.lod)
+    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out)
+    let out_serial = brejelinha.pixels.Pixels.empty(160u32, 90u32)
+    let out_par = brejelinha.pixels.Pixels.empty(160u32, 90u32)
+    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out_serial)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        brejelinha.pixels.render_frame(plf, pyr.view_at(plf.lod), mut out_par)
+    }
+    let i: u64 = 0u64
+    while i < out_serial.pixels.len() {
+        assert out_serial.pixels[i] == out_par.pixels[i]
+        i += 1u64
+    }
+    let _ = stage_budget_serial(plf, pyr.view_at(plf.lod), mut out)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = stage_budget_parallel(plf, pyr.view_at(plf.lod), mut out)
+    }
+}

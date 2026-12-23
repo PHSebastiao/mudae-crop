@@ -1,12 +1,14 @@
-/// Imagens de referência do render (issue #37, spec §16).
+/// Imagens de referência do render (issue #37 e #38, spec §16).
 ///
 /// As referências em `packages/pixels/testdata/ref/` são PNGs RGBA gerados pelo
 /// próprio `plan` + `render_frame_serial` a partir do corpus em `bench/corpus/`.
 /// Cobrem os quatro modos de escala, os quatro giros de 90°, redução Lanczos
-/// pela pirâmide, ampliação bicúbica, alfa pré-multiplicado e o JPEG de 12 MP.
-/// A comparação usa `image.diff` com tolerância de 1 LSB por canal para
-/// absorver diferenças de arredondamento de ponto flutuante entre Windows e
-/// Linux; qualquer diferença maior é regressão.
+/// pela pirâmide, ampliação bicúbica, alfa pré-multiplicado, o JPEG de 12 MP,
+/// a nitidez 0/forte e as bordas 1 px a 1× e 2×, de preenchimento total e com
+/// rotação de 90°. A comparação usa `image.diff` com tolerância de 1 LSB por
+/// canal para absorver diferenças de arredondamento de ponto flutuante entre
+/// Windows e Linux; qualquer diferença maior é regressão. O caso de nitidez 0
+/// exige igualdade byte a byte.
 namespace brejelinha.pixels.tests
 
 priv const REFERENCE_TOLERANCE: u8 = 1u8
@@ -41,6 +43,18 @@ priv fn ref_check(name: str, actual: image.Image) needs { std.sys.Fs, std.test.A
         std.test.assert_eq("REFERENCE $name max delta", report.max_delta, 0u8)
     }
     assert report.passed()
+}
+
+priv fn ref_check_exact(name: str, actual: image.Image) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read("packages/pixels/testdata/ref/$name.png")?
+    let expected = image.decode(bytes, image.Caps.default())?
+    assert expected.w == actual.w && expected.h == actual.h
+    assert expected.pixels.len() == actual.pixels.len()
+    let i: u64 = 0u64
+    while i < expected.pixels.len() {
+        assert expected.pixels[i] == actual.pixels[i]
+        i += 1u64
+    }
 }
 
 priv fn ref_mode_key(m: u32) -> str {
@@ -135,5 +149,64 @@ test "reference: 12MP JPEG rendered to Card 2x, portrait and quarter-turned" {
             let img = ref_render(mut pyr, doc, info, 450u32, 700u32)
             ref_check("jpeg-card2-t${t}", img)?
         }
+    }
+}
+
+test "reference: sharpness 0 is byte-identical to no sharpness; strong sharpness matches" {
+    provide { std.sys.SystemFs } {
+        let (pyr, info) = ref_load("png-9x14-portrait-450x700.png")?
+        let zero = brejelinha.core.Doc.default()
+        zero.ratio = brejelinha.core.Ratio.Mudae
+        zero.crop.mode = brejelinha.core.ScaleMode.Fit
+        zero.out = brejelinha.core.OutSize.Card { scale: 1u8 }
+        zero.sharpness = 0u8
+        let img0 = ref_render(mut pyr, zero, info, 225u32, 350u32)
+        ref_check_exact("sharpen-zero", img0)?
+        // Same sampling/planning without any sharpness stage: the old reference
+        // of the portrait card is the byte-identical baseline.
+        ref_check_exact("portrait-card1-t0", img0)?
+        let strong = zero.clone()
+        strong.sharpness = 100u8
+        let img1 = ref_render(mut pyr, strong, info, 225u32, 350u32)
+        ref_check("sharpen-strong", img1)?
+        let changed: u64 = 0u64
+        let n = img0.pixels.len()
+        for i in 0..n {
+            if img0.pixels[i] != img1.pixels[i] { changed += 1u64 }
+        }
+        assert changed > 1000u64
+    }
+}
+
+test "reference: border 1px at 1x, 2px at 2x, full when sides meet and straight at 90 degrees" {
+    provide { std.sys.SystemFs } {
+        let bcol = brejelinha.core.Rgb { r: 230u8, g: 48u8, b: 106u8 }
+        let (pyr, info) = ref_load("png-9x14-portrait-450x700.png")?
+        let b1 = brejelinha.core.Doc.default()
+        b1.ratio = brejelinha.core.Ratio.Mudae
+        b1.crop.mode = brejelinha.core.ScaleMode.Fit
+        b1.out = brejelinha.core.OutSize.Card { scale: 1u8 }
+        b1.border.width = 1u32
+        b1.border.color = bcol
+        let img1 = ref_render(mut pyr, b1, info, 225u32, 350u32)
+        ref_check("border-1x", img1)?
+        let b2 = b1.clone()
+        b2.out = brejelinha.core.OutSize.Card { scale: 2u8 }
+        let img2 = ref_render(mut pyr, b2, info, 450u32, 700u32)
+        ref_check("border-2x", img2)?
+        let br = b1.clone()
+        br.crop.quarter_turns = 1u8
+        let imgr = ref_render(mut pyr, br, info, 225u32, 350u32)
+        ref_check("border-rot90", imgr)?
+
+        let (pyr_s, info_s) = ref_load("png-1x1-square-800x800.png")?
+        let fill = brejelinha.core.Doc.default()
+        fill.ratio = brejelinha.core.Ratio.Square
+        fill.crop.mode = brejelinha.core.ScaleMode.Fit
+        fill.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+        fill.border.width = 400u32
+        fill.border.color = brejelinha.core.Rgb { r: 0u8, g: 200u8, b: 120u8 }
+        let imgf = ref_render(mut pyr_s, fill, info_s, 32u32, 32u32)
+        ref_check("border-fill", imgf)?
     }
 }

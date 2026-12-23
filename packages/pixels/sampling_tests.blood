@@ -47,6 +47,7 @@ test "sampling: native Fit at all four quarter turns maps every pixel exactly" {
         }
         doc.crop.mode = brejelinha.core.ScaleMode.Fit
         doc.crop.quarter_turns = t
+        doc.border.width = 0u32
         let info = brejelinha.core.SourceInfo.still(3u32, 2u32)
         let clean = doc.normalize(info)
         let (ow, oh) = clean.output_size()
@@ -93,6 +94,7 @@ test "sampling: Pad note stretches the source into 16:9 and fills bars with pad 
     doc.crop.mode = brejelinha.core.ScaleMode.Pad
     doc.pad_color = brejelinha.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
     doc.out = brejelinha.core.OutSize.Custom { w: 320u32, h: 180u32, locked: false }
+    doc.border.width = 0u32
     let info = brejelinha.core.SourceInfo.still(8u32, 8u32)
     let clean = doc.normalize(info)
     let plf = brejelinha.pixels.plan_quality(clean, info, 320u32, 180u32, .Final)
@@ -123,6 +125,7 @@ test "sampling: Fit preserves transparency and Pad paints the pad colour behind 
         doc.crop.mode = if mode == 0u32 { brejelinha.core.ScaleMode.Fit } else { brejelinha.core.ScaleMode.Pad }
         doc.pad_color = brejelinha.core.Rgb { r: 200u8, g: 0u8, b: 0u8 }
         doc.out = brejelinha.core.OutSize.Custom { w: 4u32, h: 4u32, locked: false }
+        doc.border.width = 0u32
         let clean = doc.normalize(info)
         let pl = brejelinha.pixels.plan(clean, info, 4u32, 4u32)
         let pyr = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(px.w, px.h, px.pixels.clone()))
@@ -149,6 +152,7 @@ test "sampling: Lanczos reduction weights colour by alpha (no transparent colour
     doc.ratio = brejelinha.core.Ratio.Custom { w: 2u32, h: 1u32 }
     doc.crop.mode = brejelinha.core.ScaleMode.Fit
     doc.out = brejelinha.core.OutSize.Custom { w: 1u32, h: 1u32, locked: false }
+    doc.border.width = 0u32
     let info = brejelinha.core.SourceInfo.still(2u32, 1u32)
     let clean = doc.normalize(info)
     let (ow, oh) = clean.output_size()
@@ -391,6 +395,7 @@ test "sampling: Preview bilinear matches an independent scalar bilinear referenc
         doc.crop.mode = brejelinha.core.ScaleMode.Fit
         doc.crop.quarter_turns = t
         doc.out = brejelinha.core.OutSize.Custom { w: ow, h: oh, locked: false }
+        doc.border.width = 0u32
         let clean = doc.normalize(info)
         let pl = brejelinha.pixels.plan_quality(clean, info, ow, oh, .Preview)
         pyr.ensure(pl.lod)
