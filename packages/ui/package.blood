@@ -11,6 +11,10 @@
 /// `ui.render_plan`) foram achatados aqui, sem testes, docs, macOS, kit nem
 /// exemplos. Licença MIT em `LICENSE` (Copyright (c) 2026 Anomaly).
 ///
+/// No Windows, `win/d3d12_win.c` recebeu o porte hunk a hunk do patch local
+/// 0001 (upload de textura persistente, issue #71), originalmente feito contra
+/// o `pkg/ui` do commit preso 0154c82c; a cópia local é do tag v0.0.19.
+///
 /// `ffi` é o host nativo: `linux/*.c` (Wayland/X11 + wgpu/Vulkan + HarfBuzz/
 /// FreeType) no Linux e `win/*.c` (Win32/DirectComposition + D3D12 + DirectWrite
 /// + IMM32 + UIA) no Windows.

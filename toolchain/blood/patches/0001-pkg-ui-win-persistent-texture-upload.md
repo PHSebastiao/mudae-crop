@@ -60,6 +60,19 @@ no Windows") e na mitigação da issue #71.
 4. Regenere o patch com `git diff --no-color -- pkg/ui/win/d3d12_win.c` e
    atualize os READMEs/versões descritos em [`README.md`](README.md).
 
+## Cópia local do app (`packages/ui/`)
+
+O app não compila o `pkg/ui` do checkout do Blood: usa a cópia local reduzida
+`packages/ui/`, vinda do tag v0.0.19 (issue #43). Como o `d3d12_win.c` local
+diverge do commit preso `0154c82c` só nas partes de swapchain/waitable, o
+mesmo patch 0001 foi **portado hunk a hunk** para
+`packages/ui/win/d3d12_win.c` (issue #71, remate) em vez de substituir o arquivo.
+O resultado é o mesmo caminho quente: `TexSlot.fmt`, anel de staging
+persistente `UPLOAD_RING`, command list/allocators dedicados e
+`upload_rgba_to_slot` com fence por slot. A sonda G3 compilada contra a cópia
+local mediu p50 de 0,13–0,15 ms em 450×700 e 0,26 ms em 1 MP (antes ~2,9 ms e
+~3,6 ms).
+
 ## Verificação feita neste pin
 
 - `tools/g3` (60 s, 3 slots rotativos, auto-checagem vermelho→verde): 450×700 e
