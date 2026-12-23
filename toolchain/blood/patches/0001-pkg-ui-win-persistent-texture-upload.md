@@ -1,0 +1,69 @@
+# 0001 — Upload de textura persistente no host D3D12 do Windows
+
+Arquivo: [`0001-pkg-ui-win-persistent-texture-upload.patch`](0001-pkg-ui-win-persistent-texture-upload.patch)
+Alvo: `pkg/ui/win/d3d12_win.c` (somente este arquivo)
+Base: Blood v0.0.19 @ `0154c82ca169f3809c1c4db43080b37073abb193`
+
+## O quê
+
+Substitui `upload_rgba_to_tex` por `upload_rgba_to_slot`, que:
+
+- mantém **uma textura persistente por slot** (`TexSlot` em `g->images[]`,
+  `g->externals[]` e o dummy 1×1); mesma largura/altura/formato reutiliza a
+  textura sem recriar nem reescrever o SRV;
+- mantém um **anel de staging persistente** de 3 slots mapeados em CPU
+  (`UPLOAD_RING`, cada slot alinhado a `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`)
+  e um **command list/allocators dedicados** de upload;
+- no envio normal (mesmo tamanho/formato), copia os pixels para o slot do anel,
+  grava `CopyTextureRegion` + barriers (PIXEL_SHADER_RESOURCE → COPY_DEST →
+  PIXEL_SHADER_RESOURCE) num command list curto, submete na fila e sinaliza o
+  fence — sem esperar a GPU ociosa. Antes de reutilizar um slot do anel, espera
+  **somente** o fence daquele upload anterior (`upload_fence[ri]`);
+- em mudança de tamanho/formato (ou criação do slot), mantém um caminho lento
+  seguro: um único `wait_gpu_idle`, cria a textura nova, só então libera a
+  antiga e marca `tex_changed` para o chamador reescrever o descritor SRV;
+- libera staging, command list, allocators e fences no `release_gpu_objects`
+  (usado também na recuperação de device removido) e cria os objetos de upload
+  em `create_gpu_objects` antes do dummy.
+
+## Por quê
+
+O G3 (issue #31) mediu que o custo de `replace_image` / `upload_external` no
+Windows era dominado por overhead fixo: duas chamadas `wait_gpu_idle`
+(`Signal` + `WaitForSingleObject`) e criação/liberação de textura + staging de
+upload a cada chamada. A sonda de 16 KB já custava ~2,3 ms p50; 450×700 ~2,9 ms
+p50/p95 ~4,0 ms (meta ≤ 2 ms); 1 MP ~3,6 ms p50/p95 ~6,1 ms (meta ≤ 4 ms).
+A cópia em si é barata; remover as esperas de fila e reutilizar recursos deve
+deixar o envio dominado por `memcpy` + submissão de um command list curto.
+Este é o caminho previsto na spec (§17, risco "enviar textura trava a animação
+no Windows") e na mitigação da issue #71.
+
+## Como rebasear
+
+1. Num checkout limpo do novo commit preso, rode
+   `git apply --check` neste patch. Se aplicar, rode o smoke do `pkg/ui/win`
+   (`smoke_win.c` com `-DUI_WIN_TEST`) e o harness do G3 antes de seguir.
+2. Se falhar, use `git apply --reject` e reconcilie os pontos abaixo pelo
+   conteúdo das funções, não por número de linha:
+   - `TexSlot` (campo `fmt`) e `struct UiGpu` (bloco "Persistent upload staging
+     ring + dedicated command submission");
+   - `ensure_upload_stage` / `upload_rgba_to_slot` (substituem
+     `upload_rgba_to_tex`);
+   - `release_gpu_objects` (limpeza do staging/upload_cmd/upload_allocs/fences);
+   - `create_gpu_objects` (criar `upload_allocs`/`upload_cmd` antes do dummy e
+     trocar a chamada `upload_rgba_to_tex` do dummy por `upload_rgba_to_slot`);
+   - `ui_gpu_upload_image` e `ui_gpu_upload_external_pixels` (passar o
+     `TexSlot` persistente, usar o `out_tex_changed` para decidir se reescreve
+     `write_tex_srv`).
+3. Se o upstream já tiver um upload persistente/sem espera dupla, **descarte
+   este patch** e re-rode o G3 no pin novo.
+4. Regenere o patch com `git diff --no-color -- pkg/ui/win/d3d12_win.c` e
+   atualize os READMEs/versões descritos em [`README.md`](README.md).
+
+## Verificação feita neste pin
+
+- `tools/g3` (60 s, 3 slots rotativos, auto-checagem vermelho→verde): 450×700 e
+  1 MP cumprem p95 ≤ 2 ms / ≤ 4 ms, FPS ≥ 58, WorkingSet e heap estáveis.
+- `pkg/ui/win/smoke_win.c` (`--headless-render --both`): WARP e HW, 257×193
+  ímpar, upload repetido no mesmo slot, textura externa BGRA, leitura de volta,
+  recuperação de device removido e zero vazamento de handles.
