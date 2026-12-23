@@ -1,0 +1,16 @@
+/// Portao G2 (issue #30): harness de fumaca do `pkg/ui` no Windows.
+/// Copiado pelo script de build para `pkg/g2/` no checkout do Blood preso, onde
+/// o workspace o encontra como membro (`pkg/**`).
+Package {
+    name: "g2"
+    src: "."
+    entry: "g2.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.tokens" },
+    ]
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    batches: [
+        Batch { name: "g2", marks: [.Leaf], include: ["pkg/g2/main.blood"] }
+    ]
+}
