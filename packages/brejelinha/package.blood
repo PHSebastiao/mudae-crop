@@ -1,13 +1,20 @@
 /// `brejelinha`: executável do app e única camada que compõe telas (`draw`),
 /// mensagens (`on`), fila de tarefas, tema e textos (spec §4 e §12).
 ///
-/// Núcleo da issue #35: o `main` atual é o CLI sem janela `brejelinha render`,
-/// que decodifica uma imagem, normaliza o `Doc`, desenha o PNG do card e grava
-/// em disco. As telas e o `ui.app` entram na Etapa 2; fila de tarefas, os
-/// serviços de animação/GIF/rede/envio e o restante seguem o PLANO. As
-/// dependências já concedem só o que cada pacote declara: `.Scheduler` para
-/// pixels/anim/gif e `.Env`/`.Fs`/`.Process` + C para a camada os; `.Stdio` é
-/// exigido pelo CLI. O pacote oficial `image` vem travado em `package.lock`.
+/// Issue #43: um único executável. Sem argumentos, abre a janela 1200×800
+/// (mínimo 960×640) com o tema da mesa de luz e a tela vazia; `render` continua
+/// sendo o CLI sem janela da #35. O `ui` é a cópia local do workspace em
+/// `packages/ui` (com `allow_ffi`), porque o pacote oficial de `.Blood` v0.0.19
+/// tem hash diferente entre o seed Linux e o artefato Windows 0154c82c (o bit
+/// de execução dos três scripts entra em um e não no outro). O diálogo nativo
+/// de arquivo fica em `brejelinha.os.Dialogs` (C Win32 no pacote os): o
+/// `ui.desktop` de `.Blood` v0.0.19 não linka no alvo MSVC com o compilador
+/// preso (0154c82c) porque `win/desktop_win.c` inclui `<wchar.h>`, que puxa
+/// `__asm__` de `<intrin.h>` e é recusado pelo scanner de pacote externo. As
+/// demais dependências já concedem só o que cada pacote declara: `.Scheduler`
+/// para pixels/anim/gif, `.Env`/`.Fs`/`.Process` + C para a camada os e `.Stdio`
+/// para o CLI e os diagnósticos. Os pacotes oficiais restantes (`image`, `abi`)
+/// vêm travados em `package.lock`.
 Package {
     name: "brejelinha"
     version: "0.1.0"
@@ -23,6 +30,7 @@ Package {
         Dep { name: "brejelinha.chest", caps: [] },
         Dep { name: "brejelinha.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
         Dep { name: "image", source: .Blood, caps: [] },
+        Dep { name: "ui", caps: [], allow_ffi: true },
     ]
     batches: [
         Batch {

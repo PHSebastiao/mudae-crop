@@ -1,0 +1,54 @@
+/// Tema da mesa de luz do app (spec §12): cores, forma e tipografia.
+///
+/// Os tokens são os da tabela de cores da seção 12. O app pinta a janela, os
+/// painéis e os textos com estes valores; o `pkg/ui` continua com o tema
+/// nativo escuro só para a barra de título do sistema.
+namespace brejelinha.theme
+
+/// Valores sRGB empacotados (`0xRRGGBB`), na ordem da tabela da spec.
+pub const BG_DEEP_RGB: u32 = 0x100f15u32
+pub const BG_RGB: u32 = 0x15141au32
+pub const PANEL_RGB: u32 = 0x1a1920u32
+pub const RAISED_RGB: u32 = 0x24222cu32
+pub const LINE_RGB: u32 = 0x2b2934u32
+pub const LINE_CONTROL_RGB: u32 = 0x726d80u32
+pub const TEXT_RGB: u32 = 0xece9f2u32
+pub const TEXT_DIM_RGB: u32 = 0xc3becdu32
+pub const TEXT_FAINT_RGB: u32 = 0x948fa2u32
+pub const ACCENT_RGB: u32 = 0xf4f1f9u32
+pub const ACCENT_INK_RGB: u32 = 0x17151cu32
+pub const FOCUS_RGB: u32 = 0xa99bf5u32
+pub const DANGER_RGB: u32 = 0xff8a9au32
+pub const OK_RGB: u32 = 0x9be3c0u32
+pub const WARN_RGB: u32 = 0xf0c674u32
+
+/// Forma e texto da mesa de luz: espaçamento em múltiplos de 4, cantos 6/8/12,
+/// corpo 13, rótulo 12, seção 11 em caixa alta, foco de 2 px.
+pub const SPACING: f32 = 4.0
+pub const RADIUS_FIELD: f32 = 6.0
+pub const RADIUS_CONTROL: f32 = 8.0
+pub const RADIUS_DIALOG: f32 = 12.0
+pub const FONT_BODY: f32 = 13.0
+pub const FONT_LABEL: f32 = 12.0
+pub const FONT_SECTION: f32 = 11.0
+pub const FOCUS_WIDTH: f32 = 2.0
+
+priv fn token(rgb: u32) -> ui.Color {
+    ui.Color.from_rgb(rgb, 1.0)
+}
+
+pub fn bg_deep() -> ui.Color { token(BG_DEEP_RGB) }
+pub fn bg() -> ui.Color { token(BG_RGB) }
+pub fn panel() -> ui.Color { token(PANEL_RGB) }
+pub fn raised() -> ui.Color { token(RAISED_RGB) }
+pub fn line() -> ui.Color { token(LINE_RGB) }
+pub fn line_control() -> ui.Color { token(LINE_CONTROL_RGB) }
+pub fn text() -> ui.Color { token(TEXT_RGB) }
+pub fn text_dim() -> ui.Color { token(TEXT_DIM_RGB) }
+pub fn text_faint() -> ui.Color { token(TEXT_FAINT_RGB) }
+pub fn accent() -> ui.Color { token(ACCENT_RGB) }
+pub fn accent_ink() -> ui.Color { token(ACCENT_INK_RGB) }
+pub fn focus() -> ui.Color { token(FOCUS_RGB) }
+pub fn danger() -> ui.Color { token(DANGER_RGB) }
+pub fn ok() -> ui.Color { token(OK_RGB) }
+pub fn warn() -> ui.Color { token(WARN_RGB) }

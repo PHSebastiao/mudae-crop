@@ -201,6 +201,7 @@ priv fn ja(key: Key) -> str {
         .EmptySubtitlePreset => "それぞれが {label} のカードになり、すぐに書き出せます。",
         .EmptySubtitle => "それぞれが選んだ縦横比のカードになり、すぐに書き出せます。",
         .EmptyOpen => "画像を開く…",
+        .EmptyInvite => "画像をドロップ、貼り付け、または開く",
         .EmptyHintBefore => "または上部にリンクを貼り付け ·",
         .EmptyHintAfter => "· 複数ファイルをまとめてドラッグ",
         .DownloadNotFound => "リンクが存在しません（404）。アドレスを確認してください。",

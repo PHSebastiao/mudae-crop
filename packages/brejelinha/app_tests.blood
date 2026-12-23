@@ -1,0 +1,198 @@
+/// Testes da tela vazia no harness sem janela do `pkg/ui` (`ui.Scene` +
+/// `FakeShell` + `OutlineText`) e do tema da mesa de luz (spec §12).
+namespace brejelinha.app_tests
+
+priv fn rgb_of(c: ui.Color) -> (u8, u8, u8) {
+    (ui.linear_to_srgb_u8(c.r), ui.linear_to_srgb_u8(c.g), ui.linear_to_srgb_u8(c.b))
+}
+
+priv fn assert_rgb(c: ui.Color, r: u8, g: u8, b: u8) {
+    let (cr, cg, cb) = rgb_of(c)
+    assert cr == r && cg == g && cb == b
+}
+
+test "tema usa os tokens da seção 12" {
+    assert_rgb(brejelinha.theme.bg_deep(), 0x10u8, 0x0fu8, 0x15u8)
+    assert_rgb(brejelinha.theme.bg(), 0x15u8, 0x14u8, 0x1au8)
+    assert_rgb(brejelinha.theme.panel(), 0x1au8, 0x19u8, 0x20u8)
+    assert_rgb(brejelinha.theme.raised(), 0x24u8, 0x22u8, 0x2cu8)
+    assert_rgb(brejelinha.theme.line(), 0x2bu8, 0x29u8, 0x34u8)
+    assert_rgb(brejelinha.theme.line_control(), 0x72u8, 0x6du8, 0x80u8)
+    assert_rgb(brejelinha.theme.text(), 0xecu8, 0xe9u8, 0xf2u8)
+    assert_rgb(brejelinha.theme.text_dim(), 0xc3u8, 0xbeu8, 0xcdu8)
+    assert_rgb(brejelinha.theme.text_faint(), 0x94u8, 0x8fu8, 0xa2u8)
+    assert_rgb(brejelinha.theme.accent(), 0xf4u8, 0xf1u8, 0xf9u8)
+    assert_rgb(brejelinha.theme.accent_ink(), 0x17u8, 0x15u8, 0x1cu8)
+    assert_rgb(brejelinha.theme.focus(), 0xa9u8, 0x9bu8, 0xf5u8)
+    assert_rgb(brejelinha.theme.danger(), 0xffu8, 0x8au8, 0x9au8)
+    assert_rgb(brejelinha.theme.ok(), 0x9bu8, 0xe3u8, 0xc0u8)
+    assert_rgb(brejelinha.theme.warn(), 0xf0u8, 0xc6u8, 0x74u8)
+    assert brejelinha.theme.FONT_BODY == 13.0
+    assert brejelinha.theme.FONT_LABEL == 12.0
+    assert brejelinha.theme.FONT_SECTION == 11.0
+    assert brejelinha.theme.RADIUS_CONTROL == 8.0
+}
+
+priv fn decl_text(w: ui.Scene<brejelinha.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+test "tela vazia desenha retângulo 9:14 centralizado, convite e botão" {
+    let state = brejelinha.app.State.new(.PtBr)
+    let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let kind = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+    assert !(kind is ui.engine.FrameKind.Idle)
+    assert sh.presented == 1u64
+    assert w.slab.v.decl.strokes.len() == 4u64
+    assert sh.strokes >= 4u64
+
+    let frame_id = ui.key("root").child("empty").child("empty-frame")
+    let .Some(frame) = ui.Scene.rect_of(w, frame_id) else { assert false; return }
+    assert (frame.w - brejelinha.app.FRAME_W).abs() < 0.01
+    assert (frame.h - brejelinha.app.FRAME_H).abs() < 0.01
+    assert (frame.w * 14.0 - frame.h * 9.0).abs() < 0.01
+
+    let group_id = ui.key("root").child("empty")
+    let .Some(group) = ui.Scene.rect_of(w, group_id) else { assert false; return }
+    assert (group.x + group.w * 0.5 - 600.0).abs() < 0.5
+    assert (group.y + group.h * 0.5 - 400.0).abs() < 0.5
+
+    let invite_id = group_id.child("invite")
+    let open_id = group_id.child("open")
+    let .Some(invite) = ui.Scene.rect_of(w, invite_id) else { assert false; return }
+    let .Some(open) = ui.Scene.rect_of(w, open_id) else { assert false; return }
+    assert invite.w > 0.0 && invite.h > 0.0
+    assert open.w >= 28.0 && open.h >= 28.0
+
+    let text = decl_text(w)?
+    assert text.contains("Solte, cole ou abra uma imagem")
+    assert text.contains("Abrir")
+}
+
+test "todo texto da tela vazia troca com o idioma ativo" {
+    let state = brejelinha.app.State.new(.En)
+    let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Drop, paste or open an image")
+    assert text.contains("Open")
+}
+
+test "parada, a tela vazia não apresenta quadro nenhum" {
+    let state = brejelinha.app.State.new(.PtBr)
+    let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let first = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+    assert !(first is ui.engine.FrameKind.Idle)
+    assert sh.presented == 1u64
+    for _i in 0..8u64 {
+        let kind = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+        assert kind is ui.engine.FrameKind.Idle
+    }
+    assert sh.presented == 1u64
+    assert !ui.Scene.wants_frame(w)
+}
+
+test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
+    let state = brejelinha.app.State.new(.PtBr)
+    let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+
+    assert w.slab.v.decl.keys.len() == 1u64
+    w.input_with(
+        mut state,
+        .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } },
+        brejelinha.app.draw,
+        brejelinha.app.on,
+    )
+    assert state.open_requested
+    state.open_requested = false
+
+    let open_id = ui.key("root").child("empty").child("open")
+    let .Some(open) = ui.Scene.rect_of(w, open_id) else { assert false; return }
+    let x = open.x + open.w * 0.5
+    let y = open.y + open.h * 0.5
+    w.input_with(mut state, .Move { x, y }, brejelinha.app.draw, brejelinha.app.on)
+    w.input_with(mut state, .Down { x, y }, brejelinha.app.draw, brejelinha.app.on)
+    w.input_with(mut state, .Up { x, y }, brejelinha.app.draw, brejelinha.app.on)
+    assert state.open_requested
+}
+
+priv layer MockOpenOk: brejelinha.os.Dialogs {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { brejelinha.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Some("C:\\fotos\\carta 9x14.png")
+    }
+}
+
+priv layer MockOpenCancel: brejelinha.os.Dialogs {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { brejelinha.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .None
+    }
+}
+
+priv layer MockOpenFail: brejelinha.os.Dialogs {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { brejelinha.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        fail .Failed { message: "host recusou" }
+    }
+}
+
+test "diálogo escolhido guarda o caminho e aparece na tela" {
+    provide { MockOpenOk } {
+        let state = brejelinha.app.State.new(.PtBr)
+        brejelinha.app.request_open(mut state)
+        assert state.picked_path == "C:\\fotos\\carta 9x14.png"
+        assert state.error_reason == ""
+
+        let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+        let text = decl_text(w)?
+        assert text.contains("C:\\fotos\\carta 9x14.png")
+        assert ui.Scene.rect_of(w, ui.key("root").child("empty").child("picked-row").child("picked-path")) is .Some(_)
+    }
+}
+
+test "cancelar mantém o caminho anterior e não mostra erro" {
+    provide { MockOpenCancel } {
+        let state = brejelinha.app.State.new(.PtBr)
+        state.picked_path = "C:/anterior.png"
+        brejelinha.app.request_open(mut state)
+        assert state.picked_path == "C:/anterior.png"
+        assert state.error_reason == ""
+    }
+}
+
+test "falha do diálogo vira frase traduzida na tela" {
+    provide { MockOpenFail } {
+        let state = brejelinha.app.State.new(.PtBr)
+        brejelinha.app.request_open(mut state)
+        assert state.picked_path == ""
+        assert state.error_reason.contains("host recusou")
+
+        let w = ui.Scene.open<brejelinha.app.Msg>(64u64, 1200.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, brejelinha.app.draw)
+        let text = decl_text(w)?
+        assert text.contains("Não foi possível abrir o diálogo de arquivos.")
+        assert ui.Scene.rect_of(w, ui.key("root").child("empty").child("open-error")) is .Some(_)
+    }
+}

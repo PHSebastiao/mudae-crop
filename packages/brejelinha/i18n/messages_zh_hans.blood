@@ -201,6 +201,7 @@ priv fn zh_hans(key: Key) -> str {
         .EmptySubtitlePreset => "每张图片都会变成一张 {label} 的 Carta，随时可导出。",
         .EmptySubtitle => "每张图片都会变成所选比例的 Carta，随时可导出。",
         .EmptyOpen => "打开图片…",
+        .EmptyInvite => "拖入、粘贴或打开一张图片",
         .EmptyHintBefore => "或在顶部粘贴链接 ·",
         .EmptyHintAfter => "· 可拖入多个文件",
         .DownloadNotFound => "链接不存在（404）。请检查地址。",

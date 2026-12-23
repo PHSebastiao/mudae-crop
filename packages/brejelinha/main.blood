@@ -2,7 +2,7 @@ namespace brejelinha
 
 pub const VERSION: str = "0.1.0"
 
-priv const USAGE_TEXT: str = "brejelinha — card PNG renderer (issue #35)\n\nusage:\n  brejelinha render <input> <output> [options]\n  brejelinha --help\n  brejelinha --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
+priv const USAGE_TEXT: str = "brejelinha — Mudae card editor\n\nusage:\n  brejelinha                                  open the app window\n  brejelinha render <input> <output> [options]\n  brejelinha --help\n  brejelinha --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
 
 pub struct CardResult {
     pub bytes: Vec<u8>
@@ -212,7 +212,21 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
-        run(std.os.args())
+    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    if args.len() == 0u64 {
+        provide {
+            std.sys.SystemEnv,
+            std.sys.SystemFs,
+            std.sys.SystemStdio,
+            ui.WindowHost,
+            brejelinha.os.Native,
+            brejelinha.os.Dialogs.Live,
+        } {
+            brejelinha.app.run()
+        }
+    } else {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+            run(args)
+        }
     }
 }

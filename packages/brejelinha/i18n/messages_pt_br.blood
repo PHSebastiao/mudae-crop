@@ -201,6 +201,7 @@ priv fn pt_br(key: Key) -> str {
         .EmptySubtitlePreset => "Cada uma vira uma carta {label}, pronta para exportar.",
         .EmptySubtitle => "Cada uma vira uma carta na proporção escolhida, pronta para exportar.",
         .EmptyOpen => "Abrir imagens…",
+        .EmptyInvite => "Solte, cole ou abra uma imagem",
         .EmptyHintBefore => "ou cole um link no topo ·",
         .EmptyHintAfter => "· arraste vários arquivos",
         .DownloadNotFound => "O link não existe (404). Confira o endereço.",
