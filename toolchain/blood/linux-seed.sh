@@ -3,8 +3,9 @@
 #
 # Instala o compilador Blood do release Linux preso em versions.env (v0.0.19),
 # conferindo o SHA-256, e imprime no stdout o caminho do binário `blood`.
-# É o mesmo seed que o G1 usa para emitir o IR do Windows; no CI do esqueleto
-# ele roda check/test/build/bench direto no Linux.
+# É o seed de bootstrap da construção (linux-build.sh e linux-emit-ir.sh), não
+# o compilador do dia a dia no CI: o CI usa o artefato blood-linux-x86_64
+# construído do commit preso em versions.env.
 set -euo pipefail
 LC_ALL=C
 export LC_ALL

@@ -1,11 +1,17 @@
-name: Blood Windows compiler (G1)
+name: Blood toolchain (G1)
 
-# Pipeline do portão G1 (issue #28): o job Linux gera o IR LLVM intermediário
-# do Blood preso em toolchain/blood/versions.env; o job Windows compila o IR com
-# clang/lld-link (bootstrap.ps1), roda o bootstrap de ponto fixo, gera o
-# std-store e testa um programa Blood novo. Roda só em dispatch manual ou em
-# push para a branch de trabalho blood-g1; não reage a tags, PRs ou à master,
-# para não competir com o release.yml (tags v*).
+# Pipeline do portão G1 (issue #28) e do compilador Linux unificado (issue #70):
+# tudo sai do commit preso em toolchain/blood/versions.env (v0.0.19, commit
+# 0154c82c), com o seed oficial v0.0.19 usado só como bootstrap.
+#   - build-linux: o seed compila o fonte preso no Linux e roda o bootstrap de
+#     ponto fixo (B1 -> B2 -> B3), gera o std-store, testa um programa novo e
+#     publica o artefato blood-linux-x86_64.
+#   - emit-ir + build-windows: o job Linux gera o IR LLVM intermediário; o
+#     job Windows compila o IR com clang/lld-link (bootstrap.ps1), roda o
+#     bootstrap de ponto fixo, gera o std-store, testa um programa Blood novo e
+#     publica o artefato blood-windows-x86_64.
+# Roda só em dispatch manual ou em push para a branch de trabalho blood-g1; não
+# reage a tags, PRs ou à master, para não competir com o release.yml (tags v*).
 on:
   workflow_dispatch:
   push:
@@ -16,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: blood-windows-${{ github.ref }}
+  group: blood-toolchain-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -53,6 +59,57 @@ jobs:
           path: ${{ runner.temp }}/blood-g1/ir-win
           if-no-files-found: error
           retention-days: 7
+
+  build-linux:
+    name: Build and smoke-test blood (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show pinned Blood version
+        shell: bash
+        run: |
+          set -euo pipefail
+          . toolchain/blood/versions.env
+          printf 'blood_version=%s blood_commit=%s seed=%s\n' "$BLOOD_VERSION" "$BLOOD_COMMIT" "$BLOOD_SEED_TAG"
+          {
+            echo "### Blood toolchain — compilador Linux"
+            echo ""
+            echo "- Versão: \`$BLOOD_VERSION\`"
+            echo "- Commit: \`$BLOOD_COMMIT\`"
+            echo "- Seed bootstrap: \`$BLOOD_SEED_TAG\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ensure Clang 16+
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version | head -n 1
+          major=$(clang --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          if [ -z "$major" ] || [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16+ (found major '${major:-unknown}')" >&2
+            exit 1
+          fi
+
+      - name: Build pinned Linux Blood (seed bootstrap, fixed point, smoke)
+        shell: bash
+        run: bash toolchain/blood/linux-build.sh "$RUNNER_TEMP/dist/blood-linux-x86_64"
+
+      - name: Upload blood and std-store (Linux)
+        uses: actions/upload-artifact@v7
+        with:
+          name: blood-linux-x86_64
+          path: ${{ runner.temp }}/dist/blood-linux-x86_64
+          if-no-files-found: error
+          retention-days: 14
 
   build-windows:
     name: Build and smoke-test blood.exe (Windows)

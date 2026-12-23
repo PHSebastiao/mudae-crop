@@ -1,18 +1,28 @@
-# Blood para Windows — portão G1 (issue #28)
+# Blood para Windows e Linux — toolchain G1 (issues #28 e #70)
 
-Pipeline que produz `blood.exe` para Windows x86-64 a partir do código-fonte do
-[Blood](https://github.com/anomalyco/blood), sem compilar nada à mão, e prova que
-um programa Blood novo compila, passa em um teste e roda no Windows.
+Pipeline que produz, a partir do mesmo commit preso do
+[Blood](https://github.com/anomalyco/blood), os dois compiladores usados pelo
+projeto:
+
+- `blood-linux-x86_64` — compilador nativo Linux x86-64, bootstrapado a partir
+  do seed oficial v0.0.19;
+- `blood-windows-x86_64` — compilador Windows x86-64, gerado a partir do IR
+  LLVM emitido no Linux e bootstrapado no Windows.
+
+O seed oficial v0.0.19 é **só bootstrap da construção** do compilador Linux
+(`linux-build.sh` e o stage 1 do `linux-emit-ir.sh`), não o compilador do dia a
+dia no CI. O CI do esqueleto (`ci.yml`) baixa os dois artefatos do mesmo run do
+workflow e confere versão, commit, target e SHA-256 pelo `BUILD-INFO.json`.
 
 ## Versão presa
 
-Tudo vem de [`versions.env`](versions.env):
+Tudo vem de [`versions.env`](versions.env), o pin único da toolchain:
 
 | Campo | Valor |
 |---|---|
 | Blood | v0.0.19 |
 | Commit | `0154c82ca169f3809c1c4db43080b37073abb193` |
-| Seed Linux | `blood-0.0.19-linux-x86_64.tar.gz`, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8` |
+| Seed Linux (bootstrap) | `blood-0.0.19-linux-x86_64.tar.gz`, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8` |
 | LLVM Windows | 21.1.8 (`clang.exe`, `lld-link.exe`, `LLVM-C.dll`) |
 
 A spec foi escrita lendo o v0.0.19 no commit
@@ -25,33 +35,51 @@ corrige isso — ainda na versão 0.0.19 e com o mesmo seed — é
 ("fix(runner): use DirFd.borrow().fstat() in host_temp_fd_dir_id for Windows
 emit (#2544)"). A versão e o motivo ficam registrados em `versions.env`.
 
-O Blood não publica binário pronto para Windows. A pipeline segue a rota
-documentada em `docs/windows-bootstrap.md` do próprio Blood: um Linux roda um
-compilador Blood e escreve o código intermediário LLVM IR; o Windows só compila
-esse IR com Clang/lld-link, gera o primeiro compilador (`blood0.exe`), e usa ele
-para construir o compilador real e o `std-store`.
+Antes da issue #70 o CI usava o seed v0.0.19 (tag) no Linux e o artefato do
+`0154c82c` no Windows; o skew reprovava código bom no Linux (run
+51441939538) enquanto o Windows aceitava. Agora os dois lados saem do mesmo
+commit preso.
 
 ## Como roda
 
-O workflow é [`../.github/workflows/blood-windows.yml`](../../.github/workflows/blood-windows.yml),
-só com gatilho manual (`workflow_dispatch`) — não roda em push, PR ou tag, então
-não interfere no `release.yml`.
+O workflow é [`../.github/workflows/blood-windows.yml`](../../.github/workflows/blood-windows.yml)
+(título `Blood toolchain (G1)`), só com gatilho manual (`workflow_dispatch`) ou
+push para a branch de trabalho `blood-g1` — não roda em tags ou PRs, então não
+interfere no `release.yml`.
 
 ```sh
-gh workflow run blood-windows.yml --ref blood-g1
+gh workflow run blood-windows.yml --ref blood-unify
 gh run watch
 ```
 
-1. **Job Linux (`emit-ir`, ubuntu-latest)** chama [`linux-emit-ir.sh`](linux-emit-ir.sh):
-   - baixa o fonte do Blood no commit preso e confere `compiler/ir/version.blood`;
-   - baixa o seed Linux v0.0.19 e confere o SHA-256;
-   - monta o workspace mínimo de bootstrap com `tools/stage-bootstrap-ws.sh` do Blood;
-   - compila o stage 1 com o seed no commit preso;
-   - o stage 1 emite `blood.drive.main` para `x86_64-pc-windows-msvc` com
-     `blood build --emit-ir` (shards `.ll`, fontes C nativas, `MANIFEST.txt`,
-     `bootstrap.ps1` e `blood0.res`).
+Ele publica três artefatos no mesmo run:
+
+1. **Job Linux (`build-linux`, ubuntu-latest)** chama
+   [`linux-build.sh`](linux-build.sh):
+   - confere o checkout do fonte do Blood no commit preso e
+     `compiler/ir/version.blood`;
+   - baixa o seed Linux oficial v0.0.19 e confere o SHA-256 (B0, só bootstrap);
+   - monta o workspace mínimo de bootstrap com `tools/stage-bootstrap-ws.sh` do
+     Blood;
+   - roda os estágios auto-hospedados: o seed compila o fonte preso (B1), B1
+     compila o fonte preso (B2) e, se `B1 != B2`, B2 compila o fonte preso (B3),
+     exigindo ponto fixo byte a byte (`B1 == B2` ou `B2 == B3`);
+   - o compilador final sela o `std-store`;
+   - monta a distribuição e testa num diretório/HOME limpos: `blood new hello`,
+     `blood load .`, `blood check`, `blood --json test` (1 teste passa),
+     `blood build hello.main -o hello` e executa `hello` esperando
+     `hello from hello`;
+   - grava `BUILD-INFO.json` com versão, commit, hashes dos estágios, SHA-256
+     do `blood` e do `hello`, tempos e resultado do smoke;
+   - sobe o artefato `blood-linux-x86_64`.
+2. **Job Linux (`emit-ir`, ubuntu-latest)** chama
+   [`linux-emit-ir.sh`](linux-emit-ir.sh):
+   - usa o mesmo fonte/seed presos para compilar o stage 1 com o seed e emiti-lo
+     para `x86_64-pc-windows-msvc` com `blood build --emit-ir` (shards `.ll`,
+     fontes C nativas, `MANIFEST.txt`, `bootstrap.ps1` e `blood0.res`);
    - sobe o artefato `blood-win-ir`.
-2. **Job Windows (`build-windows`, windows-2025)** chama [`windows-build.ps1`](windows-build.ps1):
+3. **Job Windows (`build-windows`, windows-2025)** chama
+   [`windows-build.ps1`](windows-build.ps1):
    - baixa/provisiona LLVM 21.1.8 em `C:\blood-ci-tools\llvm-21.1.8` e ativa o
      MSVC + Windows SDK via `vswhere` + `Enter-VsDevShell`;
    - baixa o checkout do Blood no commit preso;
@@ -65,12 +93,29 @@ gh run watch
      fora do checkout e testa: `blood new hello`, `blood load .`, `blood check`,
      `blood --json test` (1 teste passa), `blood build hello.main -o hello.exe`
      e executa `hello.exe` esperando `hello from hello`;
-   - grava `BUILD-INFO.json` com hashes, tamanhos e tempos.
+   - grava `BUILD-INFO.json` com hashes, tamanhos e tempos;
    - sobe o artefato `blood-windows-x86_64`.
 
-## Artefato
+Os dois compiladores publicados no mesmo run reportam a mesma versão
+(`0.0.19`) e foram construídos do mesmo commit (`0154c82c`).
 
-`blood-windows-x86_64` contém:
+## Artefatos
+
+### `blood-linux-x86_64`
+
+- `blood` — compilador Linux x86-64 (ELF 64-bit); `--version` diz
+  `blood 0.0.19 ...`;
+- `std-store/` — biblioteca padrão selada (fica ao lado do `blood`, que a
+  encontra sozinho sem `BLOOD_STD_STORE`);
+- `BUILD-INFO.json` — schema `mudae-crop.blood-toolchain.v1`:
+  `blood_version`, `blood_commit`, `seed_tag`, `seed_sha256`,
+  `target` (`x86_64-unknown-linux-gnu`), `clang_version`, hashes/tamanhos dos
+  estágios `b1`/`b2`/`b3`, `fixed_point`, `stage_seconds`,
+  `blood_exe_bytes`, `blood_exe_sha256`, `std_store_files`,
+  `std_store_bytes` e o bloco `smoke`;
+- `LICENSE`, `UNICODE-LICENSE.txt`, `THIRD-PARTY-NOTICES.md` do Blood.
+
+### `blood-windows-x86_64`
 
 - `blood.exe` — compilador Windows x86-64; `--version` deve dizer `blood 0.0.19 ...`;
 - `std-store/` — biblioteca padrão selada (fica ao lado do `blood.exe`; o
@@ -79,8 +124,42 @@ gh run watch
   `blood.exe`, resultado do smoke test;
 - `LICENSE`, `UNICODE-LICENSE.txt`, `THIRD-PARTY-NOTICES.md` do Blood.
 
-Se `BLOOD_STD_STORE` não estiver definido, o `blood.exe` procura `std-store/` ao
-seu lado. Outra opção é apontar `BLOOD_STD_STORE` para a pasta extraída.
+Se `BLOOD_STD_STORE` não estiver definido, o `blood`/`blood.exe` procura
+`std-store/` ao seu lado. Outra opção é apontar `BLOOD_STD_STORE` para a pasta
+extraída.
+
+## CI consumindo os artefatos
+
+O CI do esqueleto ([`../.github/workflows/ci.yml`](../../.github/workflows/ci.yml))
+usa `actions/download-artifact` com o run id informado no input
+`blood_g1_run_id` do `workflow_dispatch` (ou no `BLOOD_G1_RUN_ID` padrão do
+workflow). Os jobs Linux, Windows e Bench baixam os respectivos artefatos do
+mesmo run e conferem, contra `toolchain/blood/versions.env`:
+
+- `blood_version`, `blood_commit`, `seed_tag` e `target` no `BUILD-INFO.json`;
+- SHA-256 do binário `blood`/`blood.exe` contra `blood_exe_sha256`;
+- `--version` do compilador executado.
+
+Os logs dos dois jobs imprimem a mesma versão/commit (`blood_version=0.0.19`,
+`blood_commit=0154c82c...`) e o SHA-256 do binário. O seed v0.0.19 não é
+baixado pelo `ci.yml`; ele só existe dentro da construção do toolchain. Se o
+artefato expirar (retenção de 14 dias), rode o workflow de novo e passe o novo
+run id no dispatch.
+
+## Pré-requisitos para rodar localmente no Linux/WSL2
+
+- Linux x86-64 (Ubuntu 24.04 ou WSL2) com AVX2;
+- `git`, `curl`, `tar`, `awk`, `sha256sum`, `od`, `python3` e `clang` 16+;
+- rede para baixar o fonte preso do Blood e o seed v0.0.19.
+
+```sh
+bash toolchain/blood/linux-build.sh /tmp/blood-linux-x86_64
+/tmp/blood-linux-x86_64/blood --version
+```
+
+O script aceita `BLOOD_SOURCE_DIR=/caminho/do/blood` (checkout no commit preso)
+e `BLOOD_WORK_DIR=/caminho/de/trabalho`. O resultado fica em
+`/tmp/blood-linux-x86_64` com o mesmo layout do artefato do CI.
 
 ## Pré-requisitos para rodar localmente no Windows
 
@@ -113,18 +192,20 @@ com `BLOOD_SOURCE_DIR=/caminho/do/blood` (o HEAD precisa ser o commit preso).
 
 ## Alternativa local: WSL2
 
-O Blood publica binário pronto para Linux (`blood-0.0.19-linux-x86_64.tar.gz`)
-e o próprio projeto diz que o Windows x86-64 é experimental. Para desenvolver no
-dia a dia sem depender do CI:
+Para desenvolver no dia a dia sem depender do CI, use o artefato
+`blood-linux-x86_64` do run do workflow (ou gere-o localmente com
+`linux-build.sh`) e coloque o diretório do `blood` no `PATH`. O seed oficial
+v0.0.19 serve só para bootstrapar essa construção; o compilador resultante é
+o do commit `0154c82c`.
 
 1. No WSL2 (Ubuntu 24.04), instale `clang` 16+ e as bibliotecas de sistema que
    o Blood pede (Vulkan/Wayland/X11 etc. para `pkg/ui`).
-2. Baixe e verifique o release Linux v0.0.19 pelo
-   `.github/release/seed.sh linux-x86_64` do checkout do Blood no commit preso,
-   ou baixe `blood-0.0.19-linux-x86_64.tar.gz` e confira o SHA-256 de
-   `versions.env`.
-3. Compile e rode o projeto Blood dentro do WSL com o `blood` Linux. Para
-   gerar um `blood.exe` a partir do WSL, rode
+2. Baixe o artefato `blood-linux-x86_64` do run do workflow, ou rode
+   `bash toolchain/blood/linux-build.sh /tmp/blood-linux-x86_64` (o script
+   baixa e confere o seed v0.0.19 pelo SHA-256 de `versions.env` apenas como
+   bootstrap).
+3. Compile e rode o projeto Blood dentro do WSL com esse `blood`. Para gerar um
+   `blood.exe` a partir do WSL, rode
    `bash toolchain/blood/linux-emit-ir.sh /mnt/c/temp/ir-win` e depois o
    `windows-build.ps1` no Windows (ou abra o WSL e execute `bootstrap.ps1` com
    `clang.exe`/`lld-link.exe` e Visual Studio Build Tools acessíveis pelo
