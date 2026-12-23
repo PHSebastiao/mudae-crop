@@ -625,6 +625,11 @@ pub enum Key {
     TourExportUpload,
     TourBorderTitle,
     TourBorderBody,
+    // --- limites e nomes (issue #41) ---
+    LimitsSourceBytes,
+    LimitsExportSide,
+    LimitsSourcePixels,
+    LimitsNameNoFree,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1250,5 +1255,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TourExportUpload)
     keys.push(Key.TourBorderTitle)
     keys.push(Key.TourBorderBody)
+    // --- limites e nomes (issue #41) ---
+    keys.push(Key.LimitsSourceBytes)
+    keys.push(Key.LimitsExportSide)
+    keys.push(Key.LimitsSourcePixels)
+    keys.push(Key.LimitsNameNoFree)
     keys
 }

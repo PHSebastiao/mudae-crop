@@ -1,0 +1,40 @@
+/// Testes do bloco de limites e nomes (issue #41): o mapeamento código → chave
+/// e a resolução das quatro chaves novas nos seis idiomas.
+namespace brejelinha.i18n.tests
+
+test "limit and name error codes map to keys that resolve in all six languages" {
+    let limits: Vec<brejelinha.core.LimitError> = [
+        .SourceTooLarge,
+        .ExportSideTooLarge,
+        .SourceTooManyPixels,
+    ]
+    let locales = brejelinha.i18n.Locale.all()
+    for error in limits {
+        let key: brejelinha.i18n.Key = brejelinha.i18n.limit_key(error)
+        for locale in locales {
+            assert brejelinha.i18n.pattern(locale, key).len() > 0u64
+        }
+    }
+
+    let name_error: brejelinha.core.NameError = .NoFreeName
+    let name_key: brejelinha.i18n.Key = brejelinha.i18n.name_key(name_error)
+    for locale in locales {
+        let text: str = brejelinha.i18n.pattern(locale, name_key)
+        assert text.len() > 0u64
+        assert text.contains("{name}")
+    }
+
+    assert brejelinha.i18n.limit_key(.SourceTooLarge) == .LimitsSourceBytes
+    assert brejelinha.i18n.limit_key(.ExportSideTooLarge) == .LimitsExportSide
+    assert brejelinha.i18n.limit_key(.SourceTooManyPixels) == .LimitsSourcePixels
+    assert brejelinha.i18n.name_key(.NoFreeName) == .LimitsNameNoFree
+
+    assert brejelinha.i18n.pattern(.PtBr, .LimitsSourceBytes).contains("30 MB")
+    assert brejelinha.i18n.pattern(.PtBr, .LimitsExportSide).contains("4096 px")
+    assert brejelinha.i18n.pattern(.PtBr, .LimitsSourcePixels).contains("100 megapixels")
+
+    let name_text = brejelinha.i18n.TextRef.new(.LimitsNameNoFree).text("name", "carta.png")
+    let rendered: str = brejelinha.i18n.render_text(.PtBr, name_text)
+    assert rendered.contains("carta.png")
+    assert !rendered.contains("{name}")
+}

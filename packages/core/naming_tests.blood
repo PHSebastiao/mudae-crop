@@ -1,0 +1,302 @@
+/// Testes de nomes de exportação e do nome livre (issue #41): formato
+/// `origem-proporção-AAAAMMDD-HHMMSS.ext`, sufixos -2..-99, nunca sobrescrever
+/// (nem a origem) e propriedade de não colisão.
+namespace brejelinha.core.tests
+
+priv fn naming_stamp() -> brejelinha.core.DateParts {
+    brejelinha.core.DateParts {
+        year: 2026u32,
+        month: 11u8,
+        day: 6u8,
+        hour: 14u8,
+        minute: 5u8,
+        second: 9u8,
+    }
+}
+
+priv fn naming_card(source: str, ratio: brejelinha.core.Ratio, format: brejelinha.core.ExportFormat) -> brejelinha.core.ExportCard {
+    brejelinha.core.ExportCard.new(source, ratio, naming_stamp(), format)
+}
+
+priv fn naming_ratio(tag: u64) -> brejelinha.core.Ratio {
+    match tag % 15u64 {
+        0u64 => .Mudae,
+        1u64 => .MudaeLandscape,
+        2u64 => .R4x5,
+        3u64 => .R5x4,
+        4u64 => .R3x4,
+        5u64 => .R4x3,
+        6u64 => .R2x3,
+        7u64 => .R3x2,
+        8u64 => .Square,
+        9u64 => .R16x9,
+        10u64 => .R9x16,
+        11u64 => .R21x9,
+        12u64 => .R9x21,
+        13u64 => .Custom { w: 12u32, h: 10u32 },
+        _ => .Custom { w: 0u32, h: 5u32 },
+    }
+}
+
+priv fn naming_candidate(card: brejelinha.core.ExportCard, attempt: u64) -> str {
+    let prefix = brejelinha.core.export_name_prefix(card)
+    let out: str = prefix
+    if attempt > 1u64 {
+        out.push("-")
+        out.push_u64(attempt)
+    }
+    out.push(".")
+    out.push(card.format.extension())
+    out
+}
+
+priv fn naming_leaf(path: str) -> str {
+    let cut: u64 = 0u64
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' {
+            cut = i + 1u64
+        }
+    }
+    path[cut..path.len()].clone()
+}
+
+priv fn naming_taken(existing: Vec<str>, source: str, candidate: str) -> bool {
+    if std.text.eq_ignore_ascii_case(candidate, naming_leaf(source)) {
+        return true
+    }
+    for i in 0..existing.len() {
+        let entry: str = existing[i]
+        if std.text.eq_ignore_ascii_case(candidate, entry) {
+            return true
+        }
+        if std.text.eq_ignore_ascii_case(candidate, naming_leaf(entry)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn naming_suffix(card: brejelinha.core.ExportCard, chosen: str) -> u64 {
+    let prefix = brejelinha.core.export_name_prefix(card)
+    if chosen == naming_candidate(card, 1u64) {
+        return 1u64
+    }
+    let tail: str = chosen[prefix.len() + 1u64..chosen.len() - card.format.extension().len() - 1u64].clone()
+    try {
+        std.text.parse_u64(tail)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0u64,
+    }
+}
+
+test "export name follows origem-proporção-AAAAMMDD-HHMMSS.ext" {
+    let card = naming_card("My Card.PNG", .Mudae, .Png)
+    assert brejelinha.core.base_export_name(card) == "my-card-mudae-20261106-140509.png"
+    assert brejelinha.core.export_name_prefix(card) == "my-card-mudae-20261106-140509"
+
+    let path_card = naming_card("C:\\art\\Waifu 01.jpg", .Mudae, .Png)
+    assert brejelinha.core.base_export_name(path_card) == "c-art-waifu-01-mudae-20261106-140509.png"
+
+    let emoji = naming_card("✨✨.png", .Mudae, .Png)
+    assert brejelinha.core.base_export_name(emoji) == "source-mudae-20261106-140509.png"
+
+    let loop_card = naming_card("Loop.GIF", .MudaeLandscape, .Gif)
+    assert brejelinha.core.base_export_name(loop_card) == "loop-mudae-landscape-20261106-140509.gif"
+
+    let weird = naming_card("  --Some__Name!!  .png", .Square, .Png)
+    assert brejelinha.core.base_export_name(weird) == "some__name-square-20261106-140509.png"
+
+    let no_ext = naming_card("no-extension", .Custom { w: 12u32, h: 10u32 }, .Png)
+    assert brejelinha.core.base_export_name(no_ext) == "no-extension-6x5-20261106-140509.png"
+
+    let bad_ratio = naming_card("x.png", .Custom { w: 0u32, h: 5u32 }, .Png)
+    assert brejelinha.core.base_export_name(bad_ratio) == "x-mudae-20261106-140509.png"
+
+    let digit_slug = naming_card("shot.PNG", .R16x9, .Png)
+    assert brejelinha.core.base_export_name(digit_slug) == "shot-16x9-20261106-140509.png"
+
+    // Slug de cada preset e das proporções personalizadas.
+    assert brejelinha.core.Ratio.Mudae.slug() == "mudae"
+    assert brejelinha.core.Ratio.R4x5.slug() == "4x5"
+    assert brejelinha.core.Ratio.Square.slug() == "square"
+    assert brejelinha.core.Ratio.R21x9.slug() == "21x9"
+    assert brejelinha.core.Ratio.Custom { w: 12u32, h: 10u32 }.slug() == "6x5"
+}
+
+test "free name tries -2 through -99 and never returns a taken name" {
+    let card = naming_card("Card.png", .Mudae, .Png)
+    let base = brejelinha.core.base_export_name(card)
+    let folder = "/exports"
+
+    let empty: Vec<str> = []
+    let free = try {
+        brejelinha.core.choose_export_name(folder, empty, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert free.name == base
+    assert free.path == "/exports/$base"
+
+    let taken: Vec<str> = []
+    taken.push(base.clone())
+    taken.push("card-mudae-20261106-140509-2.png")
+    let next = try {
+        brejelinha.core.choose_export_name(folder, taken, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert next.name == "card-mudae-20261106-140509-3.png"
+
+    // Case-insensitive: no Windows `CARD...PNG` é o mesmo arquivo.
+    let upper: Vec<str> = []
+    upper.push("CARD-MUDAE-20261106-140509.PNG")
+    let after_upper = try {
+        brejelinha.core.choose_export_name(folder, upper, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert after_upper.name == "card-mudae-20261106-140509-2.png"
+
+    // Caminho da origem na lista também ocupa o nome (e nunca é escolhido).
+    let with_source: Vec<str> = []
+    with_source.push("C:/art/Card.png")
+    let source_card = naming_card("C:\\art\\Card.png", .Mudae, .Png)
+    let from_source = try {
+        brejelinha.core.choose_export_name(folder, with_source, source_card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert from_source.name != "Card.png"
+    assert from_source.name != "card.png"
+
+    // Todos os 98 sufixos além do base ocupados: sobra o -99.
+    let almost: Vec<str> = []
+    for attempt in 1u64..99u64 {
+        almost.push(naming_candidate(card, attempt))
+    }
+    let last = try {
+        brejelinha.core.choose_export_name(folder, almost, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert last.name == "card-mudae-20261106-140509-99.png"
+    assert last.path == "/exports/card-mudae-20261106-140509-99.png"
+
+    // Os 99 ocupados: falha com NoFreeName em vez de sobrescrever.
+    let full = almost.clone()
+    full.push(naming_candidate(card, 99u64))
+    let failure: Option<brejelinha.core.NameError> = try {
+        let _ = brejelinha.core.choose_export_name(folder, full, card)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert failure == .Some(.NoFreeName)
+
+    // Pasta com separador final não duplica a barra; pasta do Windows mantém a barra invertida.
+    let with_slash = try {
+        brejelinha.core.choose_export_name("/exports/", empty, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert with_slash.path == "/exports/$base"
+    let windows_folder = try {
+        brejelinha.core.choose_export_name("C:\\Exports", empty, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+    }
+    assert windows_folder.path == "C:\\Exports\\$base"
+}
+
+priv fn naming_prop(mut t: std.Tape) -> bool {
+    let sources: [str; 6] = [
+        "My Card.png",
+        "C:\\art\\Waifu 01.jpg",
+        "✨✨.png",
+        "loop.gif",
+        "  weird__name--.PNG",
+        "",
+    ]
+    let source = sources[t.pick(6u64)]
+    let ratio = naming_ratio(t.pick(15u64))
+    let stamp = brejelinha.core.DateParts {
+        year: t.uint_span(1999u64, 2101u64).to_u32(),
+        month: t.uint_span(1u64, 13u64).to_u8(),
+        day: t.uint_span(1u64, 29u64).to_u8(),
+        hour: t.uint_span(0u64, 24u64).to_u8(),
+        minute: t.uint_span(0u64, 60u64).to_u8(),
+        second: t.uint_span(0u64, 60u64).to_u8(),
+    }
+    let format = if t.bool() { brejelinha.core.ExportFormat.Png } else { brejelinha.core.ExportFormat.Gif }
+    let card = brejelinha.core.ExportCard.new(source, ratio, stamp, format)
+    let base = brejelinha.core.base_export_name(card)
+    let prefix = brejelinha.core.export_name_prefix(card)
+
+    let existing: Vec<str> = []
+    let noise = t.pick(5u64)
+    for i in 0..noise {
+        let k = t.pick(4u64)
+        let item: str = if k == 0u64 {
+            base.clone()
+        } else if k == 1u64 {
+            naming_candidate(card, 2u64)
+        } else if k == 2u64 {
+            let other: str = prefix.clone()
+            other.push(".png")
+            other
+        } else {
+            "other-$i.png"
+        }
+        if !existing.contains(item.clone()) {
+            existing.push(item)
+        }
+    }
+    if t.bool() {
+        existing.push(source.clone())
+    }
+
+    let target = try {
+        brejelinha.core.choose_export_name("/out", existing, card)?
+    } catch {
+        brejelinha.core.NameError.NoFreeName => return false,
+    }
+    if target.name.len() == 0u64 || !target.path.ends_with(target.name) {
+        return false
+    }
+    if target.name.ends_with(".png") != (format == .Png) {
+        return false
+    }
+    if naming_taken(existing, source, target.name) {
+        return false
+    }
+    // O nome escolhido é sempre um dos 99 candidatos, nunca o nome da origem.
+    let suffix = naming_suffix(card, target.name)
+    if suffix < 1u64 || suffix > 99u64 {
+        return false
+    }
+    if std.text.eq_ignore_ascii_case(target.name, naming_leaf(source)) {
+        return false
+    }
+    // Nenhum candidato anterior estava livre.
+    let earlier = 1u64
+    while earlier < suffix {
+        let candidate = naming_candidate(card, earlier)
+        if !naming_taken(existing, source, candidate) {
+            return false
+        }
+        earlier += 1u64
+    }
+    true
+}
+
+test "export name never collides with existing names or the source (property)" {
+    verify.property(
+        name: "naming_never_collides",
+        seed: 0x4E41_4D45_5334_3121u64,
+        trials: 128u64,
+        shrink_replays: 192u64,
+    ) { mut t =>
+        naming_prop(mut t)
+    }
+}

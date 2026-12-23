@@ -1,0 +1,65 @@
+/// Tetos de importação e exportação (spec §2, §6, §9, §11, issue #41).
+///
+/// Regras puras: cada teto responde com o seu código de erro do núcleo
+/// (`LimitError`); o mapeamento código → chave de tradução mora no pacote app.
+/// O teto de 30 MB é o mesmo da spec (30 × 1024 × 1024 bytes), aceito por
+/// inteiro e recusado a partir de um byte acima. O limite de lado de exportação
+/// é a constante `MAX_EXPORT_SIDE` da geometria (4096 px), exposta aqui como
+/// `EXPORT_SIDE_LIMIT`. O teto de origem é de 100 megapixels (100 000 000 de
+/// pixels), medido por largura × altura em `u64` para não estourar.
+namespace brejelinha.core
+
+/// Teto por origem, em bytes: 30 MB (30 × 1024 × 1024).
+pub const MAX_SOURCE_BYTES: u64 = 30u64 * 1024u64 * 1024u64
+
+/// Teto de origem, em megapixels: 100 MP.
+pub const MAX_SOURCE_MEGAPIXELS: u64 = 100u64
+
+/// Teto de origem, em pixels: 100 megapixels = 100 × 1 000 000.
+pub const MAX_SOURCE_PIXELS: u64 = 100u64 * 1_000_000u64
+
+/// Teto por lado de exportação, em pixels: 4096 px (mesmo valor de `MAX_EXPORT_SIDE`).
+pub const EXPORT_SIDE_LIMIT: u32 = MAX_EXPORT_SIDE
+
+/// Código de erro de cada teto. Pequeno e copiável para o app mapear para a
+/// sua chave de idioma.
+@derive(Copy, Eq, Show)
+pub enum LimitError {
+    /// Origem acima de 30 MB.
+    SourceTooLarge,
+    /// Exportação com algum lado acima de 4096 px.
+    ExportSideTooLarge,
+    /// Origem acima de 100 megapixels.
+    SourceTooManyPixels,
+}
+
+/// `None` quando `bytes` cabe no teto de 30 MB; `Some(.SourceTooLarge)` acima.
+pub fn check_source_bytes(bytes: u64) -> Option<LimitError> {
+    if bytes > MAX_SOURCE_BYTES { .Some(.SourceTooLarge) } else { .None }
+}
+
+/// `None` quando a origem cabe nos 100 megapixels; `Some(.SourceTooManyPixels)`
+/// acima. A multiplicação é feita em `u64`.
+pub fn check_source_pixels(width: u32, height: u32) -> Option<LimitError> {
+    let pixels: u64 = width.to_u64() * height.to_u64()
+    if pixels > MAX_SOURCE_PIXELS { .Some(.SourceTooManyPixels) } else { .None }
+}
+
+/// `None` quando os dois lados caem no teto de 4096 px; `Some(.ExportSideTooLarge)`
+/// quando qualquer um passa.
+pub fn check_export_side(width: u32, height: u32) -> Option<LimitError> {
+    if width > EXPORT_SIDE_LIMIT || height > EXPORT_SIDE_LIMIT {
+        .Some(.ExportSideTooLarge)
+    } else {
+        .None
+    }
+}
+
+/// Confere uma origem completa: primeiro os bytes (30 MB), depois os pixels
+/// (100 MP). Devolve o primeiro teto violado, ou `None` se cabe em ambos.
+pub fn check_source(size_bytes: u64, width: u32, height: u32) -> Option<LimitError> {
+    match check_source_bytes(size_bytes) {
+        .Some(error) => .Some(error),
+        .None => check_source_pixels(width, height),
+    }
+}

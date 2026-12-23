@@ -622,5 +622,10 @@ priv fn pt_br(key: Key) -> str {
         .TourExportUpload => "envia para o Image Chest.",
         .TourBorderTitle => "Borda e paleta",
         .TourBorderBody => "A Borda é desenhada por último, depois do realce. A paleta sugere cores tiradas da própria imagem.",
+        // --- limites e nomes (issue #41) ---
+        .LimitsSourceBytes => "A origem passa de 30 MB. Use um arquivo menor.",
+        .LimitsExportSide => "A exportação passa de 4096 px por lado. Reduza o tamanho.",
+        .LimitsSourcePixels => "A origem passa de 100 megapixels. Use uma imagem menor.",
+        .LimitsNameNoFree => "Não há nome livre para \"{name}\" nesta pasta.",
     }
 }

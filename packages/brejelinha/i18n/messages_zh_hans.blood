@@ -622,5 +622,10 @@ priv fn zh_hans(key: Key) -> str {
         .TourExportUpload => "上传到 Image Chest。",
         .TourBorderTitle => "边框与调色板",
         .TourBorderBody => "边框最后绘制，位于增强之后。调色板会推荐从图片本身取出的颜色。",
+        // --- limites e nomes (issue #41) ---
+        .LimitsSourceBytes => "源文件超过 30 MB。请使用更小的文件。",
+        .LimitsExportSide => "导出尺寸有一边超过 4096 px。请减小尺寸。",
+        .LimitsSourcePixels => "源文件超过 100 兆像素。请使用更小的图片。",
+        .LimitsNameNoFree => "此文件夹中没有可用于 \"{name}\" 的名称。",
     }
 }

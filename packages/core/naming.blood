@@ -1,0 +1,303 @@
+/// Nomes de exportação e escolha de nome livre (spec §11, issue #41).
+///
+/// O nome base é `origem-proporção-AAAAMMDD-HHMMSS.ext`:
+/// - `origem` é o nome da origem sem a extensão, em ASCII minúsculo, com cada
+///   sequência de caracteres fora de `[a-z0-9_-]` virando um `-`, sem `-` nas
+///   pontas; se nada sobrar, vira `source`;
+/// - `proporção` é o slug estável da moldura (`mudae`, `mudae-landscape`,
+///   `4x5`, `1x1`… ou `WxH` reduzido para uma proporção personalizada);
+/// - `AAAAMMDD-HHMMSS` é a data/hora local fornecida pelo chamador (o núcleo
+///   não lê relógio).
+///
+/// `choose_export_name` é pura: recebe a pasta, o conjunto de nomes já
+/// existentes e os dados do card, e devolve o alvo (nome + caminho) sem tocar
+/// em disco. Se o nome base estiver ocupado, tenta `-2` até `-99`; nunca devolve
+/// um nome que colida (comparação ASCII sem caixa, segura no Windows) nem o
+/// nome da própria origem. Se todos os 99 estiverem ocupados, falha com
+/// `NameError.NoFreeName`. A listagem real da pasta entra depois, via serviço.
+namespace brejelinha.core
+
+/// Formato de saída do app; cada um tem a sua extensão em minúsculas.
+@derive(Copy, Eq, Show)
+pub enum ExportFormat {
+    Png
+    Gif
+}
+
+pub fn ExportFormat.extension(format: ExportFormat) -> str {
+    match format {
+        .Png => "png",
+        .Gif => "gif",
+    }
+}
+
+/// Lê o formato pelo nome (`png`/`gif`, sem diferenciar caixa). Qualquer outro
+/// valor é inválido e devolve `None` para o chamador usar o padrão.
+pub fn ExportFormat.parse(raw: str) -> Option<ExportFormat> {
+    let s = raw.trim()
+    if std.text.eq_ignore_ascii_case(s, "png") { return .Some(.Png) }
+    if std.text.eq_ignore_ascii_case(s, "gif") { return .Some(.Gif) }
+    .None
+}
+
+/// Data e hora local já resolvidas pelo chamador; o núcleo não tem relógio.
+@derive(Copy, Eq, Show)
+pub struct DateParts {
+    pub year: u32
+    pub month: u8
+    pub day: u8
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+}
+
+/// Dados do card que entram no nome e na proteção contra sobrescrita.
+@derive(Eq, Show)
+pub struct ExportCard {
+    /// Nome ou caminho da origem (a extensão final é removida e o resto é
+    /// saneado; separadores de pasta viram `-`, como no original).
+    pub source_name: str
+    pub ratio: Ratio
+    pub stamp: DateParts
+    pub format: ExportFormat
+}
+
+pub fn ExportCard.new(
+    source_name: str,
+    ratio: Ratio,
+    stamp: DateParts,
+    format: ExportFormat,
+) -> ExportCard {
+    ExportCard { source_name: source_name.clone(), ratio, stamp, format }
+}
+
+/// Nome escolhido e caminho montado na pasta pedida.
+@derive(Eq, Show)
+pub struct ExportTarget {
+    pub name: str
+    pub path: str
+}
+
+/// Código de erro da escolha de nome; o mapeamento para a chave de idioma vive
+/// no pacote app.
+@derive(Copy, Eq, Show)
+pub enum NameError {
+    /// Os 99 nomes (`base`, `-2` … `-99`) estão ocupados.
+    NoFreeName,
+}
+
+/// Quantas tentativas o nome livre tenta: base (1) + sufixos 2..99.
+pub const MAX_NAME_ATTEMPTS: u64 = 99u64
+
+/// Slug estável da moldura para o nome do arquivo. Presets mantêm os ids do
+/// original; proporções personalizadas viram o `WxH` reduzido.
+pub fn Ratio.slug(r: Ratio) -> str {
+    match r.normalized() {
+        .Mudae => "mudae",
+        .MudaeLandscape => "mudae-landscape",
+        .R4x5 => "4x5",
+        .R5x4 => "5x4",
+        .R3x4 => "3x4",
+        .R4x3 => "4x3",
+        .R2x3 => "2x3",
+        .R3x2 => "3x2",
+        .Square => "square",
+        .R16x9 => "16x9",
+        .R9x16 => "9x16",
+        .R21x9 => "21x9",
+        .R9x21 => "9x21",
+        .Custom { w, h } => {
+            let out: str = ""
+            out.push_u64(w.to_u64())
+            out.push("x")
+            out.push_u64(h.to_u64())
+            out
+        },
+    }
+}
+
+priv fn strip_extension(name: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            dot = .Some(i)
+        }
+    }
+    match dot {
+        .Some(at) => name[0..at].clone(),
+        .None => name.clone(),
+    }
+}
+
+priv fn source_stem(source_name: str) -> str {
+    let raw: str = strip_extension(source_name)
+    let out: str = ""
+    let in_junk: bool = false
+    for i in 0..raw.len() {
+        let b: u8 = raw.byte(i)
+        let lower: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        let kept: bool = (lower >= 'a' && lower <= 'z')
+            || (lower >= '0' && lower <= '9')
+            || lower == '_'
+            || lower == '-'
+        if kept {
+            if in_junk {
+                out.push("-")
+                in_junk = false
+            }
+            out.push(std.text.from_scalar(lower.to_u32()))
+        } else {
+            in_junk = true
+        }
+    }
+    let start: u64 = 0u64
+    while start < out.len() && out.byte(start) == '-' {
+        start += 1u64
+    }
+    let end: u64 = out.len()
+    while end > start && out.byte(end - 1u64) == '-' {
+        end -= 1u64
+    }
+    let trimmed: str = out[start..end].clone()
+    if trimmed.len() == 0u64 { "source" } else { trimmed }
+}
+
+priv fn push_padded(mut out: str, value: u64, width: u64) {
+    let digits: str = ""
+    digits.push_u64(value)
+    if digits.len() < width {
+        let pad: u64 = width - digits.len()
+        let i: u64 = 0u64
+        while i < pad {
+            out.push_byte('0')
+            i += 1u64
+        }
+    }
+    out.push(digits)
+}
+
+/// A parte comum de todos os nomes do card: `origem-proporção-AAAAMMDD-HHMMSS`.
+pub fn export_name_prefix(card: ExportCard) -> str {
+    let stamp = card.stamp
+    let out: str = ""
+    out.push(source_stem(card.source_name))
+    out.push("-")
+    out.push(card.ratio.slug())
+    out.push("-")
+    push_padded(mut out, stamp.year.to_u64(), 4u64)
+    push_padded(mut out, stamp.month.to_u64(), 2u64)
+    push_padded(mut out, stamp.day.to_u64(), 2u64)
+    out.push("-")
+    push_padded(mut out, stamp.hour.to_u64(), 2u64)
+    push_padded(mut out, stamp.minute.to_u64(), 2u64)
+    push_padded(mut out, stamp.second.to_u64(), 2u64)
+    out
+}
+
+/// Nome base sem sufixo de colisão: `origem-proporção-AAAAMMDD-HHMMSS.ext`.
+pub fn base_export_name(card: ExportCard) -> str {
+    let out: str = export_name_prefix(card)
+    out.push(".")
+    out.push(card.format.extension())
+    out
+}
+
+priv fn file_name_of_path(path: str) -> str {
+    let cut: u64 = 0u64
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' {
+            cut = i + 1u64
+        }
+    }
+    path[cut..path.len()].clone()
+}
+
+/// Comparação sem caixa ASCII: no Windows dois nomes que só mudam de caixa são
+/// o mesmo arquivo, então evitamos colidir também nesse caso.
+priv fn same_file_name(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a, b)
+}
+
+priv fn name_is_taken(candidate: str, existing: Vec<str>, source_name: str) -> bool {
+    let source_file = file_name_of_path(source_name)
+    if same_file_name(candidate, source_file) {
+        return true
+    }
+    for i in 0..existing.len() {
+        let entry: str = existing[i]
+        if same_file_name(candidate, entry) {
+            return true
+        }
+        if same_file_name(candidate, file_name_of_path(entry)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn folder_separator(folder: str) -> str {
+    let sep: str = "/"
+    for i in 0..folder.len() {
+        let b: u8 = folder.byte(i)
+        if b == '/' {
+            sep = "/"
+        } else if b == '\\' {
+            sep = "\\"
+        }
+    }
+    sep
+}
+
+priv fn join_folder(folder: str, name: str) -> str {
+    if folder.len() == 0u64 {
+        return name.clone()
+    }
+    let last: u8 = folder.byte(folder.len() - 1u64)
+    if last == '/' || last == '\\' {
+        let out: str = folder.clone()
+        out.push(name)
+        return out
+    }
+    let out: str = folder.clone()
+    out.push(folder_separator(folder))
+    out.push(name)
+    out
+}
+
+/// Escolhe o primeiro nome livre na pasta: o base, depois `-2` até `-99`.
+/// Nunca devolve um nome contido em `existing` (comparação sem caixa) nem o
+/// arquivo da própria origem. Falha com `NameError.NoFreeName` se os 99 nomes
+/// estiverem ocupados.
+pub fn choose_export_name(
+    folder: str,
+    existing: Vec<str>,
+    card: ExportCard,
+) -> ExportTarget fails { NameError } {
+    let prefix: str = export_name_prefix(card)
+    let extension: str = card.format.extension()
+    let attempt: u64 = 1u64
+    while attempt <= MAX_NAME_ATTEMPTS {
+        let candidate: str = if attempt == 1u64 {
+            let base: str = prefix.clone()
+            base.push(".")
+            base.push(extension)
+            base
+        } else {
+            let suffixed: str = prefix.clone()
+            suffixed.push("-")
+            suffixed.push_u64(attempt)
+            suffixed.push(".")
+            suffixed.push(extension)
+            suffixed
+        }
+        if !name_is_taken(candidate, existing, card.source_name) {
+            return ExportTarget {
+                name: candidate.clone(),
+                path: join_folder(folder, candidate),
+            }
+        }
+        attempt += 1u64
+    }
+    fail NameError.NoFreeName
+}

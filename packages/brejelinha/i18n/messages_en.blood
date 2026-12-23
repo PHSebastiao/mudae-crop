@@ -622,5 +622,10 @@ priv fn en(key: Key) -> str {
         .TourExportUpload => "uploads to Image Chest.",
         .TourBorderTitle => "Border and Palette",
         .TourBorderBody => "The Border is drawn last, after the enhancement. The Palette suggests colors taken from the image itself.",
+        // --- limites e nomes (issue #41) ---
+        .LimitsSourceBytes => "The Source is over 30 MB. Use a smaller file.",
+        .LimitsExportSide => "The Export is over 4096 px per side. Reduce the size.",
+        .LimitsSourcePixels => "The Source is over 100 megapixels. Use a smaller image.",
+        .LimitsNameNoFree => "There is no free name for \"{name}\" in this folder.",
     }
 }

@@ -622,5 +622,10 @@ priv fn ja(key: Key) -> str {
         .TourExportUpload => "で Image Chest に送信します。",
         .TourBorderTitle => "枠線とパレット",
         .TourBorderBody => "枠線は画質補正のあと、最後に描かれます。パレットは画像そのものから取った色を提案します。",
+        // --- limites e nomes (issue #41) ---
+        .LimitsSourceBytes => "ソースが 30 MB を超えています。小さいファイルを使ってください。",
+        .LimitsExportSide => "書き出しが 1 辺 4096 px を超えています。サイズを小さくしてください。",
+        .LimitsSourcePixels => "ソースが 100 メガピクセルを超えています。小さい画像を使ってください。",
+        .LimitsNameNoFree => "このフォルダーに「{name}」で使える名前がありません。",
     }
 }

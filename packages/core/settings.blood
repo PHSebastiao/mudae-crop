@@ -1,0 +1,544 @@
+/// Configurações persistidas em `settings.json` (spec §14, issue #41).
+///
+/// O JSON leva o campo `version` (hoje `SETTINGS_VERSION = 1`). A leitura é
+/// leniente e campo a campo: JSON quebrado, que não seja objeto ou com um campo
+/// de tipo/valor inválido nunca derruba os outros campos; só o campo ruim volta
+/// ao padrão. Campos desconhecidos são ignorados. O token do Image Chest não
+/// mora aqui: ele é guardado pelo serviço `Secrets` (spec §13/§14).
+///
+/// A gravação é sempre atômica no molde da spec: escreve num arquivo temporário
+/// irmão (`settings.json.tmp`), depois renomeia por cima do destino. Uma falha
+/// na escrita ou no renomeio remove o temporário e deixa o destino como estava.
+/// O núcleo não toca em disco: a costura `SettingsIo` é injetada (em produção
+/// pelo serviço de sistema; nos testes por `MemorySettingsIo`), como o
+/// `SourceDepot` do histórico.
+namespace brejelinha.core
+
+/// Versão atual do esquema de `settings.json`.
+pub const SETTINGS_VERSION: u64 = 1u64
+
+/// Sufixo do arquivo temporário irmão usado na gravação atômica.
+pub const SETTINGS_TEMP_SUFFIX: str = ".tmp"
+
+/// Privacidade padrão das publicações do Image Chest.
+@derive(Copy, Eq, Show)
+pub enum Privacy {
+    Public
+    Hidden
+    Secret
+}
+
+pub fn Privacy.tag(value: Privacy) -> str {
+    match value {
+        .Public => "public",
+        .Hidden => "hidden",
+        .Secret => "secret",
+    }
+}
+
+pub fn Privacy.parse(raw: str) -> Option<Privacy> {
+    let s = raw.trim()
+    if std.text.eq_ignore_ascii_case(s, "public") { .Some(.Public) }
+    else if std.text.eq_ignore_ascii_case(s, "hidden") { .Some(.Hidden) }
+    else if std.text.eq_ignore_ascii_case(s, "secret") { .Some(.Secret) }
+    else { .None }
+}
+
+/// O que importar com blocos já abertos na prancheta.
+@derive(Copy, Eq, Show)
+pub enum ImportMode {
+    Append
+    Replace
+}
+
+pub fn ImportMode.tag(value: ImportMode) -> str {
+    match value {
+        .Append => "append",
+        .Replace => "replace",
+    }
+}
+
+pub fn ImportMode.parse(raw: str) -> Option<ImportMode> {
+    let s = raw.trim()
+    if std.text.eq_ignore_ascii_case(s, "append") { .Some(.Append) }
+    else if std.text.eq_ignore_ascii_case(s, "replace") { .Some(.Replace) }
+    else { .None }
+}
+
+/// Tudo que o app guarda entre aberturas, sem token e sem documento aberto.
+@derive(Eq)
+pub struct Settings {
+    /// Etiqueta canônica de idioma (`pt-BR`, `en`, `es`, `ru`, `ja`, `zh-Hans`).
+    pub language: str
+    pub default_privacy: Privacy
+    pub save_folder: Option<str>
+    pub border_color: Rgb
+    pub border_width: u32
+    pub export_format: ExportFormat
+    pub frame_ratio: Ratio
+    pub snap_ratios: bool
+    pub upload_credit: bool
+    pub import_mode: ImportMode
+    pub image_chest_gold: Option<bool>
+    pub same_post: bool
+    pub skipped_update_version: str
+    pub tour_seen: bool
+    pub editor_tour_seen: bool
+}
+
+pub fn Settings.default() -> Settings {
+    Settings {
+        language: "en",
+        default_privacy: .Hidden,
+        save_folder: .None,
+        border_color: Rgb.white(),
+        border_width: DEFAULT_BORDER_WIDTH,
+        export_format: .Gif,
+        frame_ratio: .Mudae,
+        snap_ratios: true,
+        upload_credit: false,
+        import_mode: .Append,
+        image_chest_gold: .None,
+        same_post: false,
+        skipped_update_version: "",
+        tour_seen: false,
+        editor_tour_seen: false,
+    }
+}
+
+priv fn valid_language_tag(tag: str) -> bool {
+    tag == "pt-BR" || tag == "en" || tag == "es"
+        || tag == "ru" || tag == "ja" || tag == "zh-Hans"
+}
+
+priv fn read_language(root: std.json.Value, fallback: str) -> str {
+    match root.get_view("language") {
+        .Some(value) => match value.as_str_view() {
+            .Some(tag) => if valid_language_tag(tag) { tag.to_owned() } else { fallback.clone() },
+            .None => fallback.clone(),
+        },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn read_privacy(root: std.json.Value, fallback: Privacy) -> Privacy {
+    match root.get_view("defaultPrivacy") {
+        .Some(value) => match value.as_str_view() {
+            .Some(tag) => Privacy.parse(tag).unwrap_or(fallback),
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_save_folder(root: std.json.Value) -> Option<str> {
+    match root.get_view("saveFolder") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => {
+                let trimmed: str = raw.trim()
+                if trimmed.len() == 0u64 { .None } else { .Some(trimmed.clone()) }
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn read_border_color(root: std.json.Value, fallback: Rgb) -> Rgb {
+    match root.get_view("borderColor") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => Rgb.from_hex(raw).unwrap_or(fallback),
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_border_width(root: std.json.Value, fallback: u32) -> u32 {
+    match root.get_view("borderWidth") {
+        .Some(value) => match value.as_f64() {
+            .Some(raw) => {
+                if !std.f64.is_finite(raw) || raw <= 0.0 {
+                    0u32
+                } else if raw >= std.u32.MAX.to_f64() {
+                    std.u32.MAX
+                } else {
+                    std.f64.round(raw).to_u32()
+                }
+            },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_export_format(root: std.json.Value, fallback: ExportFormat) -> ExportFormat {
+    match root.get_view("exportFormat") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => ExportFormat.parse(raw).unwrap_or(fallback),
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_frame_ratio(root: std.json.Value, fallback: Ratio) -> Ratio {
+    match root.get_view("frameRatio") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => Ratio.parse(raw).unwrap_or(fallback),
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_bool(root: std.json.Value, key: str, fallback: bool) -> bool {
+    match root.get_view(key) {
+        .Some(value) => value.as_bool().unwrap_or(fallback),
+        .None => fallback,
+    }
+}
+
+priv fn read_import_mode(root: std.json.Value, fallback: ImportMode) -> ImportMode {
+    match root.get_view("importMode") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => ImportMode.parse(raw).unwrap_or(fallback),
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_optional_bool(root: std.json.Value, key: str) -> Option<bool> {
+    match root.get_view(key) {
+        .Some(value) => value.as_bool(),
+        .None => .None,
+    }
+}
+
+priv fn read_skipped_update_version(root: std.json.Value) -> str {
+    match root.get_view("skippedUpdateVersion") {
+        .Some(value) => match value.as_str_view() {
+            .Some(raw) => {
+                let trimmed: str = raw.trim()
+                if trimmed.len() > 0u64 {
+                    let first: u8 = trimmed.byte(0u64)
+                    if first == 'v' || first == 'V' {
+                        trimmed[1u64..trimmed.len()].clone()
+                    } else {
+                        trimmed.clone()
+                    }
+                } else {
+                    ""
+                }
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+/// Lê um JSON de configurações sem nunca falhar. Texto vazio, JSON quebrado
+/// ou raiz que não seja objeto devolvem os padrões; com objeto, cada campo é
+/// validado sozinho e o inválido cai no padrão sem apagar os demais.
+pub fn parse_settings(raw: str) -> Settings {
+    let defaults = Settings.default()
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return defaults,
+    }
+    if !parsed.is_object() {
+        return defaults
+    }
+    Settings {
+        language: read_language(parsed, defaults.language),
+        default_privacy: read_privacy(parsed, defaults.default_privacy),
+        save_folder: read_save_folder(parsed),
+        border_color: read_border_color(parsed, defaults.border_color),
+        border_width: read_border_width(parsed, defaults.border_width),
+        export_format: read_export_format(parsed, defaults.export_format),
+        frame_ratio: read_frame_ratio(parsed, defaults.frame_ratio),
+        snap_ratios: read_bool(parsed, "snapRatios", defaults.snap_ratios),
+        upload_credit: read_bool(parsed, "uploadCredit", defaults.upload_credit),
+        import_mode: read_import_mode(parsed, defaults.import_mode),
+        image_chest_gold: read_optional_bool(parsed, "imageChestGold"),
+        same_post: read_bool(parsed, "samePost", defaults.same_post),
+        skipped_update_version: read_skipped_update_version(parsed),
+        tour_seen: read_bool(parsed, "tourSeen", defaults.tour_seen),
+        editor_tour_seen: read_bool(parsed, "editorTourSeen", defaults.editor_tour_seen),
+    }
+}
+
+priv fn rgb_to_hex(color: Rgb) -> str {
+    let out: str = "#"
+    let channels: [u8; 3] = [color.r, color.g, color.b]
+    for channel in channels {
+        let hi: u8 = channel >> 4u8
+        let lo: u8 = channel & 15u8
+        out.push(std.text.from_scalar(hex_upper_digit(hi).to_u32()))
+        out.push(std.text.from_scalar(hex_upper_digit(lo).to_u32()))
+    }
+    out
+}
+
+priv fn hex_upper_digit(value: u8) -> u8 {
+    if value < 10u8 { 48u8 + value } else { 55u8 + value }
+}
+
+/// Monta o JSON compacto com `version` na frente e todas as configurações.
+/// Campo opcional ausente vira `null`; o objeto sempre tem todos os campos.
+pub fn encode_settings(settings: Settings) -> str {
+    let out = std.json.object()
+    out.push("version", std.json.Value.from_u64(SETTINGS_VERSION))
+    out.push("language", .Str { value: settings.language.clone() })
+    out.push("defaultPrivacy", .Str { value: settings.default_privacy.tag() })
+    match settings.save_folder {
+        .Some(folder) => out.push("saveFolder", .Str { value: folder.clone() }),
+        .None => out.push("saveFolder", .Null),
+    }
+    out.push("borderColor", .Str { value: rgb_to_hex(settings.border_color) })
+    out.push("borderWidth", std.json.Value.from_u64(settings.border_width.to_u64()))
+    out.push("exportFormat", .Str { value: settings.export_format.extension() })
+    out.push("frameRatio", .Str { value: settings.frame_ratio.normalized().label() })
+    out.push("snapRatios", .Bool { value: settings.snap_ratios })
+    out.push("uploadCredit", .Bool { value: settings.upload_credit })
+    out.push("importMode", .Str { value: settings.import_mode.tag() })
+    match settings.image_chest_gold {
+        .Some(gold) => out.push("imageChestGold", .Bool { value: gold }),
+        .None => out.push("imageChestGold", .Null),
+    }
+    out.push("samePost", .Bool { value: settings.same_post })
+    out.push("skippedUpdateVersion", .Str { value: settings.skipped_update_version.clone() })
+    out.push("tourSeen", .Bool { value: settings.tour_seen })
+    out.push("editorTourSeen", .Bool { value: settings.editor_tour_seen })
+    let text: str = std.json.encode(out.finish())
+    text.push("\n")
+    text
+}
+
+/// Caminho do arquivo temporário irmão do destino.
+pub fn settings_temp_path(path: str) -> str {
+    let out: str = path.clone()
+    out.push(SETTINGS_TEMP_SUFFIX)
+    out
+}
+
+/// Falha da gravação atômica: em qual etapa parou. O destino nunca fica pela
+/// metade; o temporário é removido nas duas falhas.
+@derive(Copy, Eq, Show)
+pub enum SettingsSaveError {
+    Write,
+    Rename,
+}
+
+/// Costura de leitura/escrita injetada. O núcleo só conhece estas operações;
+/// a camada de sistema (ou `MemorySettingsIo`, nos testes) implementa.
+pub trait SettingsIo {
+    fn io_read_text(mut io: Self, path: str) -> Option<str>
+    fn io_write_text(mut io: Self, path: str, text: str) -> bool
+    fn io_rename_path(mut io: Self, from: str, to: str) -> bool
+    fn io_remove_path(mut io: Self, path: str) -> bool
+}
+
+/// Operação registrada pela costura de memória, para os testes conferirem a
+/// ordem da gravação atômica.
+@derive(Eq, Show)
+pub enum SettingsIoOp {
+    Read { path: str }
+    Write { path: str }
+    Rename { from: str, to: str }
+    Remove { path: str }
+}
+
+@derive(Eq, Show)
+struct MemorySettingsFile {
+    path: str
+    text: str
+}
+
+/// Implementação em memória da costura: arquivos simulados, registro de
+/// operações e falhas injetáveis. Assim a gravação atômica é testada sem disco.
+pub struct MemorySettingsIo {
+    priv files: Vec<MemorySettingsFile>
+    priv ops: Vec<SettingsIoOp>
+    priv fail_write: bool
+    priv partial_write: bool
+    priv fail_rename: bool
+    priv fail_remove: bool
+}
+
+impl std.Eq for MemorySettingsIo {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.files.len() != b.files.len() || a.ops.len() != b.ops.len() {
+            return false
+        }
+        for i in 0..a.files.len() {
+            if a.files[i] != b.files[i] { return false }
+        }
+        for i in 0..a.ops.len() {
+            if a.ops[i] != b.ops[i] { return false }
+        }
+        true
+    }
+}
+
+pub fn MemorySettingsIo.new() -> MemorySettingsIo {
+    MemorySettingsIo {
+        files: [],
+        ops: [],
+        fail_write: false,
+        partial_write: false,
+        fail_rename: false,
+        fail_remove: false,
+    }
+}
+
+pub fn MemorySettingsIo.seed(mut io: MemorySettingsIo, path: str, text: str) {
+    for i in 0..io.files.len() {
+        if io.files[i].path == path {
+            io.files[i] = MemorySettingsFile { path: path.clone(), text: text.clone() }
+            return
+        }
+    }
+    io.files.push(MemorySettingsFile { path: path.clone(), text: text.clone() })
+}
+
+pub fn MemorySettingsIo.file(io: MemorySettingsIo, path: str) -> Option<str> {
+    for i in 0..io.files.len() {
+        if io.files[i].path == path {
+            return .Some(io.files[i].text.clone())
+        }
+    }
+    .None
+}
+
+pub fn MemorySettingsIo.contains(io: MemorySettingsIo, path: str) -> bool {
+    MemorySettingsIo.file(io, path).is_some()
+}
+
+pub fn MemorySettingsIo.ops(io: MemorySettingsIo) -> Vec<SettingsIoOp> {
+    let out: Vec<SettingsIoOp> = []
+    for i in 0..io.ops.len() {
+        out.push(io.ops[i].clone())
+    }
+    out
+}
+
+pub fn MemorySettingsIo.op_count(io: MemorySettingsIo) -> u64 {
+    io.ops.len()
+}
+
+/// Próxima escrita falha sem gravar o temporário.
+pub fn MemorySettingsIo.fail_next_write(mut io: MemorySettingsIo) {
+    io.fail_write = true
+}
+
+/// Próxima escrita grava um temporário parcial e ainda assim falha (para
+/// conferir que a limpeza remove o arquivo pela metade).
+pub fn MemorySettingsIo.partial_then_fail_write(mut io: MemorySettingsIo) {
+    io.partial_write = true
+}
+
+/// Próximo renomeio falha; o temporário já escrito continua no disco simulado
+/// até o `save_settings` limpá-lo.
+pub fn MemorySettingsIo.fail_next_rename(mut io: MemorySettingsIo) {
+    io.fail_rename = true
+}
+
+/// Próxima remoção falha (o teste confere que o erro original não é mascarado).
+pub fn MemorySettingsIo.fail_next_remove(mut io: MemorySettingsIo) {
+    io.fail_remove = true
+}
+
+impl SettingsIo for MemorySettingsIo {
+    fn io_read_text(mut io: Self, path: str) -> Option<str> {
+        io.ops.push(SettingsIoOp.Read { path: path.clone() })
+        MemorySettingsIo.file(io, path)
+    }
+
+    fn io_write_text(mut io: Self, path: str, text: str) -> bool {
+        io.ops.push(SettingsIoOp.Write { path: path.clone() })
+        if io.partial_write {
+            io.partial_write = false
+            io.seed(path, text[0..std.num.min<u64>(1u64, text.len())].clone())
+            return false
+        }
+        if io.fail_write {
+            io.fail_write = false
+            return false
+        }
+        io.seed(path, text)
+        true
+    }
+
+    fn io_rename_path(mut io: Self, from: str, to: str) -> bool {
+        io.ops.push(SettingsIoOp.Rename { from: from.clone(), to: to.clone() })
+        if io.fail_rename {
+            io.fail_rename = false
+            return false
+        }
+        let content: Option<str> = MemorySettingsIo.file(io, from)
+        match content {
+            .Some(text) => {
+                io.seed(to, text)
+                MemorySettingsIo.remove_file(mut io, from)
+                true
+            },
+            .None => false,
+        }
+    }
+
+    fn io_remove_path(mut io: Self, path: str) -> bool {
+        io.ops.push(SettingsIoOp.Remove { path: path.clone() })
+        if io.fail_remove {
+            io.fail_remove = false
+            return false
+        }
+        MemorySettingsIo.remove_file(mut io, path)
+        true
+    }
+}
+
+priv fn MemorySettingsIo.remove_file(mut io: MemorySettingsIo, path: str) {
+    let kept: Vec<MemorySettingsFile> = []
+    for i in 0..io.files.len() {
+        if io.files[i].path != path {
+            kept.push(MemorySettingsFile {
+                path: io.files[i].path.clone(),
+                text: io.files[i].text.clone(),
+            })
+        }
+    }
+    io.files = kept
+}
+
+/// Lê as configurações pelo caminho. Arquivo ausente ou ilegível devolve os
+/// padrões; conteúdo quebrado é reparado campo a campo por `parse_settings`.
+pub fn load_settings<D: SettingsIo>(mut io: D, path: str) -> Settings {
+    match io.io_read_text(path) {
+        .Some(text) => parse_settings(text),
+        .None => Settings.default(),
+    }
+}
+
+/// Grava sempre por temporário irmão + renomeio. Se a escrita falhar, o
+/// temporário é removido e o destino não é tocado (`SettingsSaveError.Write`).
+/// Se o renomeio falhar, o temporário é removido e o destino antigo permanece
+/// (`SettingsSaveError.Rename`).
+pub fn save_settings<D: SettingsIo>(
+    mut io: D,
+    path: str,
+    settings: Settings,
+) -> () fails { SettingsSaveError } {
+    let temp: str = settings_temp_path(path)
+    let text: str = encode_settings(settings)
+    if !io.io_write_text(temp, text) {
+        let _ = io.io_remove_path(temp)
+        fail SettingsSaveError.Write
+    }
+    if !io.io_rename_path(temp, path) {
+        let _ = io.io_remove_path(temp)
+        fail SettingsSaveError.Rename
+    }
+}
