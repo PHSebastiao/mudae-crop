@@ -7,27 +7,27 @@
 /// A comparação usa `image.diff` com tolerância de 1 LSB por canal para
 /// absorver diferenças de arredondamento de ponto flutuante entre Windows e
 /// Linux; qualquer diferença maior é regressão.
-namespace brejelinha.pixels.tests
+namespace mudae_crop.pixels.tests
 
 priv const REFERENCE_TOLERANCE: u8 = 1u8
 
-priv fn ref_load(name: str) -> (brejelinha.pixels.Pyramid, brejelinha.core.SourceInfo) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+priv fn ref_load(name: str) -> (mudae_crop.pixels.Pyramid, mudae_crop.core.SourceInfo) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     let bytes = std.sys.Fs.read("bench/corpus/$name")?
     let decoded = image.decode(bytes, image.Caps.default())?
     let w = decoded.w
     let h = decoded.h
-    let info = brejelinha.core.SourceInfo.still(w, h)
+    let info = mudae_crop.core.SourceInfo.still(w, h)
     let data: Vec<u8> = decoded.pixels
-    let px = brejelinha.pixels.Pixels.new(w, h, move data)
-    (brejelinha.pixels.Pyramid.new(move px), info)
+    let px = mudae_crop.pixels.Pixels.new(w, h, move data)
+    (mudae_crop.pixels.Pyramid.new(move px), info)
 }
 
-priv fn ref_render(mut pyr: brejelinha.pixels.Pyramid, doc: brejelinha.core.Doc, info: brejelinha.core.SourceInfo, ow: u32, oh: u32) -> image.Image {
+priv fn ref_render(mut pyr: mudae_crop.pixels.Pyramid, doc: mudae_crop.core.Doc, info: mudae_crop.core.SourceInfo, ow: u32, oh: u32) -> image.Image {
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, ow, oh)
+    let pl = mudae_crop.pixels.plan(clean, info, ow, oh)
     pyr.ensure(pl.lod)
-    let out = brejelinha.pixels.Pixels.empty(ow, oh)
-    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    let out = mudae_crop.pixels.Pixels.empty(ow, oh)
+    mudae_crop.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
     image.Image { w: out.w, h: out.h, pixels: out.pixels }
 }
 
@@ -52,7 +52,7 @@ priv fn ref_mode_key(m: u32) -> str {
     }
 }
 
-priv fn ref_mode(m: u32) -> brejelinha.core.ScaleMode {
+priv fn ref_mode(m: u32) -> mudae_crop.core.ScaleMode {
     match m {
         0u32 => .Fit,
         1u32 => .Pad,
@@ -66,12 +66,12 @@ test "reference: alpha corpus in all four scale modes and all four quarter turns
         let (pyr, info) = ref_load("png-alpha-square-512x512.png")?
         for m in 0..4u32 {
             for t in 0..4u8 {
-                let doc = brejelinha.core.Doc.default()
-                doc.ratio = brejelinha.core.Ratio.R16x9
+                let doc = mudae_crop.core.Doc.default()
+                doc.ratio = mudae_crop.core.Ratio.R16x9
                 doc.crop.mode = ref_mode(m)
                 doc.crop.quarter_turns = t
-                doc.pad_color = brejelinha.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
-                doc.out = brejelinha.core.OutSize.Custom { w: 320u32, h: 180u32, locked: false }
+                doc.pad_color = mudae_crop.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+                doc.out = mudae_crop.core.OutSize.Custom { w: 320u32, h: 180u32, locked: false }
                 let img = ref_render(mut pyr, doc, info, 320u32, 180u32)
                 ref_check("alpha-${ref_mode_key(m)}-t${t}", img)?
             }
@@ -83,11 +83,11 @@ test "reference: landscape 1920x1080 downscaled to Card 1x at all four turns" {
     provide { std.sys.SystemFs } {
         let (pyr, info) = ref_load("png-16x9-landscape-1920x1080.png")?
         for t in 0..4u8 {
-            let doc = brejelinha.core.Doc.default()
-            doc.ratio = brejelinha.core.Ratio.Mudae
-            doc.crop.mode = brejelinha.core.ScaleMode.Fit
+            let doc = mudae_crop.core.Doc.default()
+            doc.ratio = mudae_crop.core.Ratio.Mudae
+            doc.crop.mode = mudae_crop.core.ScaleMode.Fit
             doc.crop.quarter_turns = t
-            doc.out = brejelinha.core.OutSize.Card { scale: 1u8 }
+            doc.out = mudae_crop.core.OutSize.Card { scale: 1u8 }
             let img = ref_render(mut pyr, doc, info, 225u32, 350u32)
             ref_check("landscape-fit-t${t}", img)?
         }
@@ -98,11 +98,11 @@ test "reference: portrait 450x700 to Card 1x at all four turns" {
     provide { std.sys.SystemFs } {
         let (pyr, info) = ref_load("png-9x14-portrait-450x700.png")?
         for t in 0..4u8 {
-            let doc = brejelinha.core.Doc.default()
-            doc.ratio = brejelinha.core.Ratio.Mudae
-            doc.crop.mode = brejelinha.core.ScaleMode.Fit
+            let doc = mudae_crop.core.Doc.default()
+            doc.ratio = mudae_crop.core.Ratio.Mudae
+            doc.crop.mode = mudae_crop.core.ScaleMode.Fit
             doc.crop.quarter_turns = t
-            doc.out = brejelinha.core.OutSize.Card { scale: 1u8 }
+            doc.out = mudae_crop.core.OutSize.Card { scale: 1u8 }
             let img = ref_render(mut pyr, doc, info, 225u32, 350u32)
             ref_check("portrait-card1-t${t}", img)?
         }
@@ -112,10 +112,10 @@ test "reference: portrait 450x700 to Card 1x at all four turns" {
 test "reference: portrait 450x700 upscaled 1.2x with bicubic" {
     provide { std.sys.SystemFs } {
         let (pyr, info) = ref_load("png-9x14-portrait-450x700.png")?
-        let doc = brejelinha.core.Doc.default()
-        doc.ratio = brejelinha.core.Ratio.Mudae
-        doc.crop.mode = brejelinha.core.ScaleMode.Fit
-        doc.out = brejelinha.core.OutSize.Custom { w: 540u32, h: 840u32, locked: false }
+        let doc = mudae_crop.core.Doc.default()
+        doc.ratio = mudae_crop.core.Ratio.Mudae
+        doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+        doc.out = mudae_crop.core.OutSize.Custom { w: 540u32, h: 840u32, locked: false }
         let img = ref_render(mut pyr, doc, info, 540u32, 840u32)
         ref_check("portrait-upscale", img)?
     }
@@ -127,11 +127,11 @@ test "reference: 12MP JPEG rendered to Card 2x, portrait and quarter-turned" {
         let turns: [u8; 2] = [0u8, 3u8]
         for i in 0..2u64 {
             let t = turns[i]
-            let doc = brejelinha.core.Doc.default()
-            doc.ratio = brejelinha.core.Ratio.Mudae
-            doc.crop.mode = brejelinha.core.ScaleMode.Fit
+            let doc = mudae_crop.core.Doc.default()
+            doc.ratio = mudae_crop.core.Ratio.Mudae
+            doc.crop.mode = mudae_crop.core.ScaleMode.Fit
             doc.crop.quarter_turns = t
-            doc.out = brejelinha.core.OutSize.Card { scale: 2u8 }
+            doc.out = mudae_crop.core.OutSize.Card { scale: 2u8 }
             let img = ref_render(mut pyr, doc, info, 450u32, 700u32)
             ref_check("jpeg-card2-t${t}", img)?
         }

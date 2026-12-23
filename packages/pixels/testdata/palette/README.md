@@ -1,4 +1,4 @@
-# Referências da paleta (`brejelinha.pixels`, issue #39)
+# Referências da paleta (`mudae_crop.pixels`, issue #39)
 
 Valores travados em `packages/pixels/palette_tests.blood` para a extração real
 (`extract_palette`): render sem borda com `plan` + `render_frame_serial` no

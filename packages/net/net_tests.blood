@@ -1,5 +1,5 @@
-/// Testes do esqueleto de `brejelinha.net`.
-namespace brejelinha.net
+/// Testes do esqueleto de `mudae_crop.net`.
+namespace mudae_crop.net
 
 test "net declara os métodos HTTP do esqueleto" {
     assert Method.Get != Method.Post

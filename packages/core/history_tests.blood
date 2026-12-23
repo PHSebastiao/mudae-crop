@@ -1,42 +1,42 @@
-namespace brejelinha.core.tests
+namespace mudae_crop.core.tests
 
 pub const HIST_TILE_A: u64 = 1u64
 pub const HIST_TILE_B: u64 = 2u64
 pub const HIST_SRC_A: u64 = 11u64
 pub const HIST_SRC_B: u64 = 22u64
 
-priv fn hist_doc(sharpness: u8) -> brejelinha.core.Doc {
-    let d = brejelinha.core.Doc.default()
+priv fn hist_doc(sharpness: u8) -> mudae_crop.core.Doc {
+    let d = mudae_crop.core.Doc.default()
     d.sharpness = sharpness
     d
 }
 
-priv fn hist_tile(id: u64, source: u64, sharpness: u8) -> brejelinha.core.Tile {
-    brejelinha.core.Tile.new(
-        brejelinha.core.TileId.new(id),
-        brejelinha.core.SourceId.new(source),
+priv fn hist_tile(id: u64, source: u64, sharpness: u8) -> mudae_crop.core.Tile {
+    mudae_crop.core.Tile.new(
+        mudae_crop.core.TileId.new(id),
+        mudae_crop.core.SourceId.new(source),
         hist_doc(sharpness),
     )
 }
 
-priv fn hist_board_with_base() -> brejelinha.core.Board {
-    let board = brejelinha.core.Board.new()
+priv fn hist_board_with_base() -> mudae_crop.core.Board {
+    let board = mudae_crop.core.Board.new()
     board.tiles.push(hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8))
     board
 }
 
-priv fn hist_depot_with_sources() -> brejelinha.core.MemoryDepot {
-    let depot = brejelinha.core.MemoryDepot.new(10_000u64)
-    depot.add_file(brejelinha.core.SourceId.new(HIST_SRC_A), 100u64)
-    depot.add_file(brejelinha.core.SourceId.new(HIST_SRC_B), 100u64)
-    depot.add_file(brejelinha.core.SourceId.new(33u64), 100u64)
-    depot.preload(brejelinha.core.SourceId.new(HIST_SRC_A), 100u64)
+priv fn hist_depot_with_sources() -> mudae_crop.core.MemoryDepot {
+    let depot = mudae_crop.core.MemoryDepot.new(10_000u64)
+    depot.add_file(mudae_crop.core.SourceId.new(HIST_SRC_A), 100u64)
+    depot.add_file(mudae_crop.core.SourceId.new(HIST_SRC_B), 100u64)
+    depot.add_file(mudae_crop.core.SourceId.new(33u64), 100u64)
+    depot.preload(mudae_crop.core.SourceId.new(HIST_SRC_A), 100u64)
     depot
 }
 
 test "cada operação estrutural é um passo e desfazer/refazer se anulam" {
-    let board = brejelinha.core.Board.new()
-    let history = brejelinha.core.History.new()
+    let board = mudae_crop.core.Board.new()
+    let history = mudae_crop.core.History.new()
     let depot = hist_depot_with_sources()
 
     assert history.undo_len() == 0u64
@@ -50,42 +50,42 @@ test "cada operação estrutural é um passo e desfazer/refazer se anulam" {
 
     // Editar é um passo.
     let edit = history.edit(mut board, mut depot,
-        brejelinha.core.TileId.new(HIST_TILE_A), hist_doc(5u8), .None, 2u64)
+        mudae_crop.core.TileId.new(HIST_TILE_A), hist_doc(5u8), .None, 2u64)
     assert edit == .Changed
     assert history.undo_len() == 3u64
 
     // Reordenar B para o início é um passo.
     let reorder = history.reorder(mut board, mut depot,
-        brejelinha.core.TileId.new(HIST_TILE_B), 0u64, 3u64)
+        mudae_crop.core.TileId.new(HIST_TILE_B), 0u64, 3u64)
     assert reorder == .Changed
     assert history.undo_len() == 4u64
-    assert board.tiles[0].id == brejelinha.core.TileId.new(HIST_TILE_B)
-    assert board.tiles[1].id == brejelinha.core.TileId.new(HIST_TILE_A)
+    assert board.tiles[0].id == mudae_crop.core.TileId.new(HIST_TILE_B)
+    assert board.tiles[1].id == mudae_crop.core.TileId.new(HIST_TILE_A)
 
     // Substituir B (id, origem e Doc novos) é um passo.
-    let replaced = brejelinha.core.Tile.new(
-        brejelinha.core.TileId.new(HIST_TILE_B),
-        brejelinha.core.SourceId.new(33u64),
+    let replaced = mudae_crop.core.Tile.new(
+        mudae_crop.core.TileId.new(HIST_TILE_B),
+        mudae_crop.core.SourceId.new(33u64),
         hist_doc(9u8),
     )
     let replace = history.replace(mut board, mut depot,
-        brejelinha.core.TileId.new(HIST_TILE_B), replaced, 4u64)
+        mudae_crop.core.TileId.new(HIST_TILE_B), replaced, 4u64)
     assert replace == .Changed
     assert history.undo_len() == 5u64
 
     // Aplicar a todos é um passo só.
-    let patches: Vec<brejelinha.core.DocPatch> = []
-    patches.push(brejelinha.core.DocPatch.new(
-        brejelinha.core.TileId.new(HIST_TILE_A), hist_doc(7u8)))
-    patches.push(brejelinha.core.DocPatch.new(
-        brejelinha.core.TileId.new(HIST_TILE_B), hist_doc(8u8)))
+    let patches: Vec<mudae_crop.core.DocPatch> = []
+    patches.push(mudae_crop.core.DocPatch.new(
+        mudae_crop.core.TileId.new(HIST_TILE_A), hist_doc(7u8)))
+    patches.push(mudae_crop.core.DocPatch.new(
+        mudae_crop.core.TileId.new(HIST_TILE_B), hist_doc(8u8)))
     let all = history.apply_all(mut board, mut depot, patches, 5u64)
     assert all == .Changed
     assert history.undo_len() == 6u64
 
     // Remover A é um passo.
     let remove = history.remove(mut board, mut depot,
-        brejelinha.core.TileId.new(HIST_TILE_A), 6u64)
+        mudae_crop.core.TileId.new(HIST_TILE_A), 6u64)
     assert remove == .Changed
     assert history.undo_len() == 7u64
     assert board.tiles.len() == 1u64
@@ -127,9 +127,9 @@ test "cada operação estrutural é um passo e desfazer/refazer se anulam" {
 
 test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
     let board = hist_board_with_base()
-    let history = brejelinha.core.History.new()
+    let history = mudae_crop.core.History.new()
     let depot = hist_depot_with_sources()
-    let tile = brejelinha.core.TileId.new(HIST_TILE_A)
+    let tile = mudae_crop.core.TileId.new(HIST_TILE_A)
 
     // Roda: 400 ms de pausa ainda é o mesmo passo; 401 ms abre outro.
     assert history.edit(mut board, mut depot, tile, hist_doc(1u8), .Some(.Wheel), 0u64)
@@ -157,7 +157,7 @@ test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
 
     // Arrastar: mesma janela de gesto, e `end_gesture` fecha mesmo dentro dela.
     let board2 = hist_board_with_base()
-    let history2 = brejelinha.core.History.new()
+    let history2 = mudae_crop.core.History.new()
     let depot2 = hist_depot_with_sources()
     assert history2.edit(mut board2, mut depot2, tile, hist_doc(1u8), .Some(.Drag), 1000u64)
         == .Changed
@@ -172,7 +172,7 @@ test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
 
     // Deslizar um controle também é gesto contínuo.
     let board3 = hist_board_with_base()
-    let history3 = brejelinha.core.History.new()
+    let history3 = mudae_crop.core.History.new()
     let depot3 = hist_depot_with_sources()
     assert history3.edit(mut board3, mut depot3, tile, hist_doc(4u8), .Some(.Slider), 0u64)
         == .Changed
@@ -183,13 +183,13 @@ test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
     assert history3.undo_len() == 2u64
 
     // Gestos de tipos diferentes ou de blocos diferentes não coalescem.
-    let board4 = brejelinha.core.Board.new()
+    let board4 = mudae_crop.core.Board.new()
     board4.tiles.push(hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8))
     board4.tiles.push(hist_tile(HIST_TILE_B, HIST_SRC_B, 0u8))
-    let history4 = brejelinha.core.History.new()
+    let history4 = mudae_crop.core.History.new()
     let depot4 = hist_depot_with_sources()
-    let tile_a = brejelinha.core.TileId.new(HIST_TILE_A)
-    let tile_b = brejelinha.core.TileId.new(HIST_TILE_B)
+    let tile_a = mudae_crop.core.TileId.new(HIST_TILE_A)
+    let tile_b = mudae_crop.core.TileId.new(HIST_TILE_B)
     assert history4.edit(mut board4, mut depot4, tile_a, hist_doc(1u8), .Some(.Wheel), 0u64)
         == .Changed
     assert history4.edit(mut board4, mut depot4, tile_a, hist_doc(2u8), .Some(.Drag), 100u64)
@@ -202,9 +202,9 @@ test "gesto contínuo coalesce dentro da janela e quebra na pausa de 400 ms" {
 
 test "limite de 200 passos descarta o mais antigo" {
     let board = hist_board_with_base()
-    let history = brejelinha.core.History.new()
+    let history = mudae_crop.core.History.new()
     let depot = hist_depot_with_sources()
-    let tile = brejelinha.core.TileId.new(HIST_TILE_A)
+    let tile = mudae_crop.core.TileId.new(HIST_TILE_A)
     board.tiles[0].doc = hist_doc(250u8)
 
     let steps: u64 = 205u64
@@ -236,17 +236,17 @@ test "limite de 200 passos descarta o mais antigo" {
 }
 
 test "origem removida fica no depósito e é relida quando descartada" {
-    let depot = brejelinha.core.MemoryDepot.new(100u64)
-    let src_a = brejelinha.core.SourceId.new(HIST_SRC_A)
-    let src_b = brejelinha.core.SourceId.new(HIST_SRC_B)
+    let depot = mudae_crop.core.MemoryDepot.new(100u64)
+    let src_a = mudae_crop.core.SourceId.new(HIST_SRC_A)
+    let src_b = mudae_crop.core.SourceId.new(HIST_SRC_B)
     depot.add_file(src_a, 60u64)
     depot.add_file(src_b, 60u64)
     depot.preload(src_a, 60u64)
 
-    let board = brejelinha.core.Board.new()
-    let history = brejelinha.core.History.new()
-    let a = brejelinha.core.TileId.new(HIST_TILE_A)
-    let b = brejelinha.core.TileId.new(HIST_TILE_B)
+    let board = mudae_crop.core.Board.new()
+    let history = mudae_crop.core.History.new()
+    let a = mudae_crop.core.TileId.new(HIST_TILE_A)
+    let b = mudae_crop.core.TileId.new(HIST_TILE_B)
 
     assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_A, HIST_SRC_A, 1u8), 0u64)
         == .Changed
@@ -288,23 +288,23 @@ test "origem removida fica no depósito e é relida quando descartada" {
     assert board.tiles[0].id == b
 
     // Origem sem arquivo nem residente: a operação falha e não muda prancha/histórico.
-    let empty_depot = brejelinha.core.MemoryDepot.new(100u64)
-    let board2 = brejelinha.core.Board.new()
-    let history2 = brejelinha.core.History.new()
+    let empty_depot = mudae_crop.core.MemoryDepot.new(100u64)
+    let board2 = mudae_crop.core.Board.new()
+    let history2 = mudae_crop.core.History.new()
     let missing = history2.add(mut board2, mut empty_depot, 0u64,
         hist_tile(HIST_TILE_A, 99u64, 0u8), 0u64)
-    assert missing == .MissingOrigin { source: brejelinha.core.SourceId.new(99u64) }
+    assert missing == .MissingOrigin { source: mudae_crop.core.SourceId.new(99u64) }
     assert board2.tiles.len() == 0u64
     assert history2.undo_len() == 0u64
 
     // Quando nenhum passo nem bloco precisa mais da origem, o depósito a solta.
-    let depot3 = brejelinha.core.MemoryDepot.new(1000u64)
-    let src_c = brejelinha.core.SourceId.new(33u64)
+    let depot3 = mudae_crop.core.MemoryDepot.new(1000u64)
+    let src_c = mudae_crop.core.SourceId.new(33u64)
     depot3.add_file(src_c, 20u64)
     depot3.add_file(src_a, 20u64)
     depot3.preload(src_a, 20u64)
-    let board3 = brejelinha.core.Board.new()
-    let history3 = brejelinha.core.History.with_limit(1u64)
+    let board3 = mudae_crop.core.Board.new()
+    let history3 = mudae_crop.core.History.with_limit(1u64)
     assert history3.add(mut board3, mut depot3, 0u64, hist_tile(HIST_TILE_A, HIST_SRC_A, 0u8), 0u64)
         == .Changed
     assert history3.remove(mut board3, mut depot3, a, 1u64) == .Changed
@@ -318,9 +318,9 @@ test "origem removida fica no depósito e é relida quando descartada" {
 
 test "exportar e enviar não entram no histórico" {
     let board = hist_board_with_base()
-    let history = brejelinha.core.History.new()
+    let history = mudae_crop.core.History.new()
     let depot = hist_depot_with_sources()
-    let a = brejelinha.core.TileId.new(HIST_TILE_A)
+    let a = mudae_crop.core.TileId.new(HIST_TILE_A)
 
     assert history.add(mut board, mut depot, 0u64, hist_tile(HIST_TILE_B, HIST_SRC_B, 1u8), 0u64)
         == .Changed
@@ -343,37 +343,37 @@ test "exportar e enviar não entram no histórico" {
 }
 
 priv fn hist_prop_roundtrip(mut t: std.Tape) -> bool {
-    let depot = brejelinha.core.MemoryDepot.new(140u64)
+    let depot = mudae_crop.core.MemoryDepot.new(140u64)
     for s in 1..7u64 {
-        depot.add_file(brejelinha.core.SourceId.new(s), 30u64)
+        depot.add_file(mudae_crop.core.SourceId.new(s), 30u64)
     }
-    depot.preload(brejelinha.core.SourceId.new(1u64), 30u64)
-    let board = brejelinha.core.Board.new()
-    let history = brejelinha.core.History.new()
+    depot.preload(mudae_crop.core.SourceId.new(1u64), 30u64)
+    let board = mudae_crop.core.Board.new()
+    let history = mudae_crop.core.History.new()
 
-    let base_a = brejelinha.core.TileId.new(HIST_TILE_A)
-    let base_b = brejelinha.core.TileId.new(HIST_TILE_B)
+    let base_a = mudae_crop.core.TileId.new(HIST_TILE_A)
+    let base_b = mudae_crop.core.TileId.new(HIST_TILE_B)
     if history.add(mut board, mut depot, 0u64,
-        brejelinha.core.Tile.new(base_a, brejelinha.core.SourceId.new(1u64), hist_doc(0u8)), 0u64)
+        mudae_crop.core.Tile.new(base_a, mudae_crop.core.SourceId.new(1u64), hist_doc(0u8)), 0u64)
         is .MissingOrigin { .. } { return false }
     if history.add(mut board, mut depot, 1u64,
-        brejelinha.core.Tile.new(base_b, brejelinha.core.SourceId.new(2u64), hist_doc(1u8)), 1u64)
+        mudae_crop.core.Tile.new(base_b, mudae_crop.core.SourceId.new(2u64), hist_doc(1u8)), 1u64)
         is .MissingOrigin { .. } { return false }
 
     let count = t.uint_span(4u64, 18u64)
     for step_i in 0..count {
         let op = t.pick(8u64)
         let now = t.uint_span(0u64, 1200u64)
-        let out: brejelinha.core.Outcome = if op == 0u64 {
-            let id = brejelinha.core.TileId.new(t.uint_span(3u64, 19u64))
-            let src = brejelinha.core.SourceId.new(t.uint_span(1u64, 6u64))
+        let out: mudae_crop.core.Outcome = if op == 0u64 {
+            let id = mudae_crop.core.TileId.new(t.uint_span(3u64, 19u64))
+            let src = mudae_crop.core.SourceId.new(t.uint_span(1u64, 6u64))
             let sh = t.uint_span(0u64, 5u64).to_u8()
             let idx = t.uint_span(0u64, board.tiles.len())
             if board.index_of(id) is .Some(_) {
                 .Nothing
             } else {
                 history.add(mut board, mut depot, idx,
-                    brejelinha.core.Tile.new(id, src, hist_doc(sh)), now)
+                    mudae_crop.core.Tile.new(id, src, hist_doc(sh)), now)
             }
         } else if op == 1u64 {
             if board.tiles.len() == 0u64 {
@@ -398,16 +398,16 @@ priv fn hist_prop_roundtrip(mut t: std.Tape) -> bool {
             } else {
                 let at = t.pick(board.tiles.len())
                 let id = board.tiles[at].id
-                let src = brejelinha.core.SourceId.new(t.uint_span(1u64, 6u64))
+                let src = mudae_crop.core.SourceId.new(t.uint_span(1u64, 6u64))
                 let sh = t.uint_span(0u64, 5u64).to_u8()
                 history.replace(mut board, mut depot, id,
-                    brejelinha.core.Tile.new(id, src, hist_doc(sh)), now)
+                    mudae_crop.core.Tile.new(id, src, hist_doc(sh)), now)
             }
         } else if op == 4u64 {
-            let patches: Vec<brejelinha.core.DocPatch> = []
+            let patches: Vec<mudae_crop.core.DocPatch> = []
             for j in 0..board.tiles.len() {
                 let sh = t.uint_span(0u64, 5u64).to_u8()
-                patches.push(brejelinha.core.DocPatch.new(
+                patches.push(mudae_crop.core.DocPatch.new(
                     board.tiles[j].id, hist_doc(sh)))
             }
             history.apply_all(mut board, mut depot, patches, now)
@@ -418,7 +418,7 @@ priv fn hist_prop_roundtrip(mut t: std.Tape) -> bool {
                 let at = t.pick(board.tiles.len())
                 let id = board.tiles[at].id
                 let g = t.pick(4u64)
-                let gesture: Option<brejelinha.core.Gesture> =
+                let gesture: Option<mudae_crop.core.Gesture> =
                     if g == 0u64 { .Some(.Drag) }
                     else if g == 1u64 { .Some(.Wheel) }
                     else if g == 2u64 { .Some(.Slider) }
@@ -442,7 +442,7 @@ priv fn hist_prop_roundtrip(mut t: std.Tape) -> bool {
     let final_undo = history.undo_len()
 
     // Cada desfazer seguido do refazer correspondente restaura exatamente o estado.
-    let snapshots: Vec<brejelinha.core.Board> = []
+    let snapshots: Vec<mudae_crop.core.Board> = []
     while history.can_undo() {
         snapshots.push(board.clone())
         if history.undo(mut board, mut depot) != .Changed { return false }
@@ -506,9 +506,9 @@ pub struct HistoryModel {
 
 @derive(Eq)
 pub struct HistState {
-    pub board: brejelinha.core.Board
-    pub history: brejelinha.core.History
-    pub depot: brejelinha.core.MemoryDepot
+    pub board: mudae_crop.core.Board
+    pub history: mudae_crop.core.History
+    pub depot: mudae_crop.core.MemoryDepot
     pub bad: bool
     pub reloaded: bool
 }
@@ -530,20 +530,20 @@ impl std.Hash for HistState {
     }
 }
 
-priv fn hist_model_id_a() -> brejelinha.core.TileId {
-    brejelinha.core.TileId.new(HIST_TILE_A)
+priv fn hist_model_id_a() -> mudae_crop.core.TileId {
+    mudae_crop.core.TileId.new(HIST_TILE_A)
 }
 
-priv fn hist_model_id_b() -> brejelinha.core.TileId {
-    brejelinha.core.TileId.new(HIST_TILE_B)
+priv fn hist_model_id_b() -> mudae_crop.core.TileId {
+    mudae_crop.core.TileId.new(HIST_TILE_B)
 }
 
-priv fn hist_model_src_a() -> brejelinha.core.SourceId {
-    brejelinha.core.SourceId.new(HIST_SRC_A)
+priv fn hist_model_src_a() -> mudae_crop.core.SourceId {
+    mudae_crop.core.SourceId.new(HIST_SRC_A)
 }
 
-priv fn hist_model_src_b() -> brejelinha.core.SourceId {
-    brejelinha.core.SourceId.new(HIST_SRC_B)
+priv fn hist_model_src_b() -> mudae_crop.core.SourceId {
+    mudae_crop.core.SourceId.new(HIST_SRC_B)
 }
 
 priv fn hist_toggle_sharp(current: u8) -> u8 {
@@ -552,13 +552,13 @@ priv fn hist_toggle_sharp(current: u8) -> u8 {
 
 impl verify.Model<HistState, HistAct> for HistoryModel {
     fn init(m: Self, mut out: Vec<HistState>) {
-        let depot = brejelinha.core.MemoryDepot.new(m.cap)
+        let depot = mudae_crop.core.MemoryDepot.new(m.cap)
         depot.add_file(hist_model_src_a(), 60u64)
         depot.add_file(hist_model_src_b(), 60u64)
         depot.preload(hist_model_src_a(), 60u64)
         out.push(HistState {
-            board: brejelinha.core.Board.new(),
-            history: brejelinha.core.History.with_limit(m.limit),
+            board: mudae_crop.core.Board.new(),
+            history: mudae_crop.core.History.with_limit(m.limit),
             depot,
             bad: false,
             reloaded: false,
@@ -604,11 +604,11 @@ impl verify.Model<HistState, HistAct> for HistoryModel {
         let depot = s.depot.clone()
         let rereads_before: u64 = s.depot.rereads()
         let now_ms: u64 = 0u64
-        let outcome: brejelinha.core.Outcome = match a {
+        let outcome: mudae_crop.core.Outcome = match a {
             .AddA => history.add(mut board, mut depot, board.tiles.len(),
-                brejelinha.core.Tile.new(hist_model_id_a(), hist_model_src_a(), hist_doc(0u8)), now_ms),
+                mudae_crop.core.Tile.new(hist_model_id_a(), hist_model_src_a(), hist_doc(0u8)), now_ms),
             .AddB => history.add(mut board, mut depot, board.tiles.len(),
-                brejelinha.core.Tile.new(hist_model_id_b(), hist_model_src_b(), hist_doc(0u8)), now_ms),
+                mudae_crop.core.Tile.new(hist_model_id_b(), hist_model_src_b(), hist_doc(0u8)), now_ms),
             .EditA => match board.index_of(hist_model_id_a()) {
                 .Some(at) => {
                     let sh = hist_toggle_sharp(board.tiles[at].doc.sharpness)
@@ -661,7 +661,7 @@ impl verify.Model<HistState, HistAct> for HistoryModel {
                     } else {
                         hist_model_src_a()
                     }
-                    let after = brejelinha.core.Tile.new(
+                    let after = mudae_crop.core.Tile.new(
                         hist_model_id_a(),
                         new_source,
                         hist_doc(hist_toggle_sharp(before.doc.sharpness)),
@@ -673,9 +673,9 @@ impl verify.Model<HistState, HistAct> for HistoryModel {
             .ApplyAll => {
                 if board.tiles.len() == 0u64 { return .None }
                 let target = hist_toggle_sharp(board.tiles[0].doc.sharpness)
-                let patches: Vec<brejelinha.core.DocPatch> = []
+                let patches: Vec<mudae_crop.core.DocPatch> = []
                 for i in 0..board.tiles.len() {
-                    patches.push(brejelinha.core.DocPatch.new(board.tiles[i].id, hist_doc(target)))
+                    patches.push(mudae_crop.core.DocPatch.new(board.tiles[i].id, hist_doc(target)))
                 }
                 history.apply_all(mut board, mut depot, patches, now_ms)
             },

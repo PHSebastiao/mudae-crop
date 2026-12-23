@@ -1,4 +1,4 @@
-/// Benchmarks do render em `brejelinha.pixels` (issue #37, spec §15).
+/// Benchmarks do render em `mudae_crop.pixels` (issue #37, spec §15).
 ///
 /// O bench mede o caminho sem `Tasks` (`render_frame_serial`), que é o mesmo
 /// miolo por faixas chamado por `render_frame`. A prévia de 0,5 MP (567×882)
@@ -11,7 +11,7 @@
 /// (incidente do run 51463932350). O laço consome amostras via `black_box`
 /// e o retorno é o hash do quadro final: determinístico e sensível ao que o
 /// render realmente produziu.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 priv fn bench_source(w: u32, h: u32) -> Pixels {
     let total = w.to_u64() * h.to_u64() * 4u64
@@ -34,11 +34,11 @@ priv fn bench_source(w: u32, h: u32) -> Pixels {
     Pixels.new(w, h, move data)
 }
 
-priv fn bench_preview_fixture() -> (brejelinha.core.Doc, brejelinha.core.SourceInfo) {
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Mudae
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    (doc, brejelinha.core.SourceInfo.still(4000u32, 3000u32))
+priv fn bench_preview_fixture() -> (mudae_crop.core.Doc, mudae_crop.core.SourceInfo) {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Mudae
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    (doc, mudae_crop.core.SourceInfo.still(4000u32, 3000u32))
 }
 
 /// FNV-1a amostrado (passo de 64 bytes): determinístico, sensível ao conteúdo

@@ -15,7 +15,7 @@
 /// um nome que colida (comparação ASCII sem caixa, segura no Windows) nem o
 /// nome da própria origem. Se todos os 99 estiverem ocupados, falha com
 /// `NameError.NoFreeName`. A listagem real da pasta entra depois, via serviço.
-namespace brejelinha.core
+namespace mudae_crop.core
 
 /// Formato de saída do app; cada um tem a sua extensão em minúsculas.
 @derive(Copy, Eq, Show)

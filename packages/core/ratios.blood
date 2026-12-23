@@ -1,4 +1,4 @@
-namespace brejelinha.core
+namespace mudae_crop.core
 
 /// How close a number must be to a preset to *be* that preset (labels, Carta,
 /// persistence). Dragging uses the wider 3% tolerance below.

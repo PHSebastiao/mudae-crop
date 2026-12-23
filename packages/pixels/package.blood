@@ -1,4 +1,4 @@
-/// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §4 e §6).
+/// `mudae_crop.pixels`: desenho do quadro, nitidez, borda e paleta (spec §4 e §6).
 ///
 /// Núcleo da issue #35 (documento, recorte e CLI) e #37 (amostragem): o
 /// sampler em `render.blood` usa a pirâmide de meios-tons de `pyramid.blood` e
@@ -6,17 +6,17 @@
 /// faixas de linhas em `std.tasks`; nitidez/borda (#38) e paleta (#39) ainda
 /// chegam nas issues seguintes.
 Package {
-    name: "brejelinha.pixels"
+    name: "mudae_crop.pixels"
     version: "0.1.0"
     caps: [.Scheduler]
     test_caps: [.Scheduler, .Fs]
     deps: [
-        Dep { name: "brejelinha.core", caps: [] },
+        Dep { name: "mudae_crop.core", caps: [] },
         Dep { name: "image", source: .Blood, caps: [] },
     ]
     batches: [
         Batch {
-            name: "brejelinha.pixels"
+            name: "mudae_crop.pixels"
             include: ["packages/pixels/*.blood"]
             exclude: ["packages/pixels/*_tests.blood"]
         }

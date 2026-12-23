@@ -3,7 +3,7 @@
 /// Os tokens são os da tabela de cores da seção 12. O app pinta a janela, os
 /// painéis e os textos com estes valores; o `pkg/ui` continua com o tema
 /// nativo escuro só para a barra de título do sistema.
-namespace brejelinha.theme
+namespace mudae_crop.theme
 
 /// Valores sRGB empacotados (`0xRRGGBB`), na ordem da tabela da spec.
 pub const BG_DEEP_RGB: u32 = 0x100f15u32

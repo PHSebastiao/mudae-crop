@@ -130,9 +130,9 @@ e o Explorer de uma pessoa:
 ## Notas para a integração futura (`packages/os`)
 
 1. **Onde o C fica**: em `packages/os/native/` (por exemplo
-   `filedrop_win.c`), ligado como o `native/brejelinha_os.c` atual pelo bloco
+   `filedrop_win.c`), ligado como o `native/mudae_crop_os.c` atual pelo bloco
    `ffi`/`common Link { c_sources: [...] }` do `package.blood`. Continua
-   pequeno e isolado; a spec §14 restringe C a `brejelinha.os`. O harness
+   pequeno e isolado; a spec §14 restringe C a `mudae_crop.os`. O harness
    `tools/g4` é descartável e não vai para o app.
 2. **Registro do alvo**: para o app, prefira **OLE `IDropTarget`** em vez de
    `DragAcceptFiles`: `DragEnter`/`DragOver`/`IDataObject::GetData(CF_HDROP)`
@@ -163,8 +163,8 @@ e o Explorer de uma pessoa:
    protegida (UTF-16 ou UTF-8) e chamar `blood_ui_post_event(host, EV_FILE_DROP,
    0, count, 0)` (o mesmo símbolo do Portão G2; `kind` fora da faixa reservada
    1..18, ex.: o 0x4720 do G2) usando o `host_handle` passado pelo Blood, ou
-   expor uma função FFI de drenagem (`brejelinha_os_filedrop_take`/`poll`) que
-   o serviço `FileDrop` de `brejelinha.os` chama ao receber o evento. O teste
+   expor uma função FFI de drenagem (`mudae_crop_os_filedrop_take`/`poll`) que
+   o serviço `FileDrop` de `mudae_crop.os` chama ao receber o evento. O teste
    `fila manual` da spec §4 entra aí; `WM_APP_WAKE` sozinho não basta para
    entregar os caminhos.
 5. **Extrair os caminhos**: `DragQueryFileW(hDrop, 0xFFFFFFFF, NULL, 0)` para a

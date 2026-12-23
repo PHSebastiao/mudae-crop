@@ -1,5 +1,5 @@
-/// Testes do contêiner de pixels e do esqueleto de `brejelinha.pixels`.
-namespace brejelinha.pixels
+/// Testes do contêiner de pixels e do esqueleto de `mudae_crop.pixels`.
+namespace mudae_crop.pixels
 
 test "pixels declara o limite de saída e a ordem de composição" {
     assert MAX_OUTPUT_SIDE == 4096u32

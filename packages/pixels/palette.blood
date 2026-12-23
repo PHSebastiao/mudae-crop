@@ -17,7 +17,7 @@
 /// `#FFFFFF`, seguido das dominantes, das vibrantes e das sobras de
 /// preenchimento, no máximo 10 cores; a cor de preenchimento do documento
 /// acompanha em `Palette.pad_color`.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 /// Mínimo de cores extraídas antes de relaxar a fusão de tons próximos.
 pub const MIN_PALETTE: u64 = 4u64
@@ -63,7 +63,7 @@ pub const HUE_BINS: u64 = 12u64
 pub const HUE_GUARD_CHROMA: f64 = 0.10
 
 /// Branco fixo que abre toda paleta (o padrão da borda e um reset fácil).
-pub const WHITE: brejelinha.core.Rgb = brejelinha.core.Rgb { r: 255u8, g: 255u8, b: 255u8 }
+pub const WHITE: mudae_crop.core.Rgb = mudae_crop.core.Rgb { r: 255u8, g: 255u8, b: 255u8 }
 
 /// `true` quando já passaram 150 ms desde a última mudança do documento. O app
 /// chama isto com o relógio da interface e agenda `extract_palette` numa tarefa
@@ -84,7 +84,7 @@ pub struct Oklab {
 /// Converte sRGB 0..=255 para Oklab: lineariza os canais (IEC 61966-2-1),
 /// aplica as matrizes LMS de Ottosson, extrai a raiz cúbica e volta para
 /// L/a/b. É a única conversão usada nas distâncias, na fusão e na saturação.
-pub fn Oklab.from_rgb(rgb: brejelinha.core.Rgb) -> Oklab {
+pub fn Oklab.from_rgb(rgb: mudae_crop.core.Rgb) -> Oklab {
     let r = palette_srgb_to_linear(rgb.r)
     let g = palette_srgb_to_linear(rgb.g)
     let b = palette_srgb_to_linear(rgb.b)
@@ -140,7 +140,7 @@ pub enum PaletteRole {
 /// considerado pela fusão (0..1). O branco fixo tem cobertura e participação 0.
 @derive(Copy, Eq, Show)
 pub struct PaletteColor {
-    pub rgb: brejelinha.core.Rgb
+    pub rgb: mudae_crop.core.Rgb
     pub role: PaletteRole
     pub count: u64
     pub share: f64
@@ -151,7 +151,7 @@ pub struct PaletteColor {
 /// de pixels amostrados e considerados pela fusão.
 pub struct Palette {
     pub colors: Vec<PaletteColor>
-    pub pad_color: brejelinha.core.Rgb
+    pub pad_color: mudae_crop.core.Rgb
     pub sampled: u64
     pub considered: u64
 }
@@ -216,7 +216,7 @@ priv fn palette_srgb_to_linear(v: u8) -> f64 {
     if c <= 0.040_45 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
 }
 
-priv fn palette_rgb_hex(rgb: brejelinha.core.Rgb) -> str {
+priv fn palette_rgb_hex(rgb: mudae_crop.core.Rgb) -> str {
     let out: str = "#"
     let channels: [u8; 3] = [rgb.r, rgb.g, rgb.b]
     for channel in channels {
@@ -232,7 +232,7 @@ priv fn palette_hex_digit(value: u8) -> u8 {
     if value < 10u8 { 48u8 + value } else { 55u8 + value }
 }
 
-priv fn palette_is_near_white(rgb: brejelinha.core.Rgb) -> bool {
+priv fn palette_is_near_white(rgb: mudae_crop.core.Rgb) -> bool {
     rgb.r >= 245u8 && rgb.g >= 245u8 && rgb.b >= 245u8
 }
 
@@ -240,7 +240,7 @@ priv fn palette_is_near_white(rgb: brejelinha.core.Rgb) -> bool {
 /// primeira aparição (desempate estável).
 @derive(Copy)
 priv struct ColorCluster {
-    rgb: brejelinha.core.Rgb
+    rgb: mudae_crop.core.Rgb
     lab: Oklab
     count: u64
     order: u64
@@ -377,7 +377,7 @@ priv fn palette_select_swatches(clusters: [ColorCluster]) -> Vec<ColorCluster> {
 
 priv fn palette_build(
     counts: std.Map<u32, u64>,
-    pad: brejelinha.core.Rgb,
+    pad: mudae_crop.core.Rgb,
     sampled: u64,
 ) -> Palette {
     let keys = counts.keys_view()
@@ -386,7 +386,7 @@ priv fn palette_build(
     let clusters: Vec<ColorCluster> = Vec.with_capacity(n)
     for i in 0..n {
         let key = keys[i]
-        let rgb = brejelinha.core.Rgb {
+        let rgb = mudae_crop.core.Rgb {
             r: ((key >> 16u32) & 255u32).to_u8(),
             g: ((key >> 8u32) & 255u32).to_u8(),
             b: (key & 255u32).to_u8(),
@@ -440,12 +440,12 @@ priv fn palette_build(
 /// Acumulador de quadros da paleta: conta cores distintas por cobertura,
 /// compostas sobre a cor de preenchimento, e guarda o total amostrado.
 pub struct PaletteAccumulator {
-    pad: brejelinha.core.Rgb
+    pad: mudae_crop.core.Rgb
     counts: std.Map<u32, u64>
     sampled: u64
 }
 
-pub fn PaletteAccumulator.new(pad: brejelinha.core.Rgb) -> PaletteAccumulator {
+pub fn PaletteAccumulator.new(pad: mudae_crop.core.Rgb) -> PaletteAccumulator {
     PaletteAccumulator { pad, counts: std.Map.new<u32, u64>(), sampled: 0u64 }
 }
 
@@ -482,13 +482,13 @@ pub fn PaletteAccumulator.add_frame(mut acc: PaletteAccumulator, view: PixelsVie
 /// bicúbica na ampliação) e o nível `lod` da pirâmide que cobre a amostra.
 pub fn PaletteAccumulator.add_crop(
     mut acc: PaletteAccumulator,
-    doc: brejelinha.core.Doc,
-    info: brejelinha.core.SourceInfo,
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
     mut pyramid: Pyramid,
 ) {
     let clean = doc.normalize(info)
     clean.border.width = 0u32
-    let (native_w, native_h) = brejelinha.core.native_size(clean.crop.rect)
+    let (native_w, native_h) = mudae_crop.core.native_size(clean.crop.rect)
     let (w, h) = reduced_sample_size(native_w, native_h)
     let pl = plan(clean, info, w, h)
     pyramid.ensure(pl.lod)
@@ -503,7 +503,7 @@ pub fn PaletteAccumulator.finish(move acc: PaletteAccumulator) -> Palette {
 }
 
 /// Paleta de um raster já pronto (uma composição RGBA8 reta).
-pub fn Palette.from_pixels(view: PixelsView, pad: brejelinha.core.Rgb) -> Palette {
+pub fn Palette.from_pixels(view: PixelsView, pad: mudae_crop.core.Rgb) -> Palette {
     let acc = PaletteAccumulator.new(pad)
     acc.add_frame(view)
     acc.finish()
@@ -515,8 +515,8 @@ pub fn Palette.from_pixels(view: PixelsView, pad: brejelinha.core.Rgb) -> Palett
 /// vibrantes → sobras de preenchimento, com a cor de preenchimento em
 /// `Palette.pad_color`.
 pub fn extract_palette(
-    doc: brejelinha.core.Doc,
-    info: brejelinha.core.SourceInfo,
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
     mut pyramid: Pyramid,
 ) -> Palette {
     let acc = PaletteAccumulator.new(doc.pad_color)

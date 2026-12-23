@@ -1,4 +1,4 @@
-# Referências do render (`brejelinha.pixels`, issue #37)
+# Referências do render (`mudae_crop.pixels`, issue #37)
 
 PNGs RGBA8 em `packages/pixels/testdata/ref/`, gerados por `plan` +
 `render_frame_serial` a partir do corpus em `bench/corpus/`. O teste

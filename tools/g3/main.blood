@@ -1,7 +1,7 @@
 // Portao G3 (issue #31): mede o custo real de enviar uma textura nova a cada quadro
 // no Windows (D3D12 via `pkg/ui`), em 450x700 e 1 MP, por 60 s.
 //
-// Descartavel de proposito: fica fora do app (Brejelinha) e so existe para o teste do
+// Descartavel de proposito: fica fora do app (Mudae Crop) e so existe para o teste do
 // portao. O laco segue o harness do G2 (`tools/g2/main.blood`) e o exemplo `ui.smoke`
 // do proprio Blood: `ui.Window.open`, `ui.Scene.open`, `step_with`, `present`,
 // `poll_window`, `replace_image`/`upload_external`, `present_offscreen` e `read_pixels`.

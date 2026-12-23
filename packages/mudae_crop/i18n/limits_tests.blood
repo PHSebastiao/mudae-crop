@@ -1,0 +1,40 @@
+/// Testes do bloco de limites e nomes (issue #41): o mapeamento código → chave
+/// e a resolução das quatro chaves novas nos seis idiomas.
+namespace mudae_crop.i18n.tests
+
+test "limit and name error codes map to keys that resolve in all six languages" {
+    let limits: Vec<mudae_crop.core.LimitError> = [
+        .SourceTooLarge,
+        .ExportSideTooLarge,
+        .SourceTooManyPixels,
+    ]
+    let locales = mudae_crop.i18n.Locale.all()
+    for error in limits {
+        let key: mudae_crop.i18n.Key = mudae_crop.i18n.limit_key(error)
+        for locale in locales {
+            assert mudae_crop.i18n.pattern(locale, key).len() > 0u64
+        }
+    }
+
+    let name_error: mudae_crop.core.NameError = .NoFreeName
+    let name_key: mudae_crop.i18n.Key = mudae_crop.i18n.name_key(name_error)
+    for locale in locales {
+        let text: str = mudae_crop.i18n.pattern(locale, name_key)
+        assert text.len() > 0u64
+        assert text.contains("{name}")
+    }
+
+    assert mudae_crop.i18n.limit_key(.SourceTooLarge) == .LimitsSourceBytes
+    assert mudae_crop.i18n.limit_key(.ExportSideTooLarge) == .LimitsExportSide
+    assert mudae_crop.i18n.limit_key(.SourceTooManyPixels) == .LimitsSourcePixels
+    assert mudae_crop.i18n.name_key(.NoFreeName) == .LimitsNameNoFree
+
+    assert mudae_crop.i18n.pattern(.PtBr, .LimitsSourceBytes).contains("30 MB")
+    assert mudae_crop.i18n.pattern(.PtBr, .LimitsExportSide).contains("4096 px")
+    assert mudae_crop.i18n.pattern(.PtBr, .LimitsSourcePixels).contains("100 megapixels")
+
+    let name_text = mudae_crop.i18n.TextRef.new(.LimitsNameNoFree).text("name", "carta.png")
+    let rendered: str = mudae_crop.i18n.render_text(.PtBr, name_text)
+    assert rendered.contains("carta.png")
+    assert !rendered.contains("{name}")
+}

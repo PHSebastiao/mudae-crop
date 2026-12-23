@@ -7,7 +7,7 @@
 /// é a constante `MAX_EXPORT_SIDE` da geometria (4096 px), exposta aqui como
 /// `EXPORT_SIDE_LIMIT`. O teto de origem é de 100 megapixels (100 000 000 de
 /// pixels), medido por largura × altura em `u64` para não estourar.
-namespace brejelinha.core
+namespace mudae_crop.core
 
 /// Teto por origem, em bytes: 30 MB (30 × 1024 × 1024).
 pub const MAX_SOURCE_BYTES: u64 = 30u64 * 1024u64 * 1024u64

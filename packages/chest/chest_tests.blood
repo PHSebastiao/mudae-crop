@@ -1,5 +1,5 @@
-/// Testes do esqueleto de `brejelinha.chest`.
-namespace brejelinha.chest
+/// Testes do esqueleto de `mudae_crop.chest`.
+namespace mudae_crop.chest
 
 test "chest declara os estados do envio em lote" {
     assert UploadState.Queued != UploadState.Uploaded

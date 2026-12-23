@@ -2,10 +2,10 @@
 ///
 /// O estado é só o que a tela vazia precisa: o idioma ativo, o caminho escolhido
 /// no diálogo nativo e o erro de abertura, quando houver. `on` é puro; o efeito
-/// do botão Abrir (o diálogo de `brejelinha.os.Dialogs`) roda no laço da janela,
+/// do botão Abrir (o diálogo de `mudae_crop.os.Dialogs`) roda no laço da janela,
 /// na função que tem o serviço. Parada, a janela não desenha quadro nenhum: o
 /// laço só chama `step_host_with`/`present` depois de um evento.
-namespace brejelinha.app
+namespace mudae_crop.app
 
 @derive(Copy, Eq)
 pub enum Msg {
@@ -13,22 +13,22 @@ pub enum Msg {
 }
 
 pub struct State {
-    pub i18n: brejelinha.i18n.Active
+    pub i18n: mudae_crop.i18n.Active
     pub picked_path: str
     pub error_reason: str
     pub open_requested: bool
 }
 
-pub fn State.new(locale: brejelinha.i18n.Locale) -> State {
+pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
     State {
-        i18n: brejelinha.i18n.Active.new(locale),
+        i18n: mudae_crop.i18n.Active.new(locale),
         picked_path: "",
         error_reason: "",
         open_requested: false
     }
 }
 
-pub const TITLE: str = "Brejelinha"
+pub const TITLE: str = "Mudae Crop"
 pub const WINDOW_W: f32 = 1200.0
 pub const WINDOW_H: f32 = 800.0
 pub const MIN_W: f32 = 960.0
@@ -71,7 +71,7 @@ pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
     let y1: f32 = h - inset
     let stroke = ui.canvas.StrokeStyle {
         width: FRAME_STROKE_W
-        ink: brejelinha.theme.line_control()
+        ink: mudae_crop.theme.line_control()
         dash_period: FRAME_DASH_PERIOD
         dash_duty: FRAME_DASH_DUTY
         caps: ui.CAP_DASH
@@ -88,16 +88,16 @@ pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root_style = v.style(ui.Style {
-        bg: .Some(brejelinha.theme.bg())
+        bg: .Some(mudae_crop.theme.bg())
     })
     let invite_style = v.style(ui.Style {
         font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
-        color: .Some(brejelinha.theme.text())
+        color: .Some(mudae_crop.theme.text())
     })
-    let accent = brejelinha.theme.accent()
-    let accent_ink = brejelinha.theme.accent_ink()
+    let accent = mudae_crop.theme.accent()
+    let accent_ink = mudae_crop.theme.accent_ink()
     let open_style = v.style(ui.Style {
-        font: ui.Font.aligned(brejelinha.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
         bg: .Some(accent)
         hover_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.08))
         pressed_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.16))
@@ -130,8 +130,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.button_box("open", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: OPEN_BUTTON_H }, open_style, .Open)
             if s.picked_path.len() > 0u64 {
                 let picked_style = v.style(ui.Style {
-                    font: ui.Font.aligned(brejelinha.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
-                    color: .Some(brejelinha.theme.text_faint())
+                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                    color: .Some(mudae_crop.theme.text_faint())
                 })
                 v.col("picked-row", ui.Box {
                     w: .Fixed { pt: EMPTY_COPY_W }
@@ -143,11 +143,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if s.error_reason.len() > 0u64 {
                 let error_style = v.style(ui.Style {
-                    font: ui.Font.aligned(brejelinha.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
-                    color: .Some(brejelinha.theme.danger())
+                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                    color: .Some(mudae_crop.theme.danger())
                 })
                 let notice = s.i18n.render(
-                    brejelinha.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
+                    mudae_crop.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
                 )
                 v.text("open-error", notice, error_style)
             }
@@ -157,7 +157,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// Abre o diálogo nativo e guarda o primeiro caminho escolhido. Cancelar mantém
 /// o caminho anterior; uma falha do host vira uma frase traduzida na tela.
-pub fn request_open(mut s: State) needs { brejelinha.os.Dialogs } {
+pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
     let title = s.i18n.text(.DialogOpenMedia)
     let filter_label = s.i18n.text(.DialogMediaFilter)
     let extensions: Vec<str> = []
@@ -166,7 +166,7 @@ pub fn request_open(mut s: State) needs { brejelinha.os.Dialogs } {
     }
     let failed = false
     let picked: Option<str> = try {
-        brejelinha.os.Dialogs.open_file(title, filter_label, extensions)?
+        mudae_crop.os.Dialogs.open_file(title, filter_label, extensions)?
     } catch {
         e => {
             failed = true
@@ -182,30 +182,30 @@ pub fn request_open(mut s: State) needs { brejelinha.os.Dialogs } {
 }
 
 priv fn diag_enabled() -> bool needs { std.sys.Env } {
-    match std.sys.Env.var("BREJELINHA_DIAG") {
+    match std.sys.Env.var("MUDAE_CROP_DIAG") {
         .Some(value) => !(value == "" || value == "0" || value == "false"),
         .None => false,
     }
 }
 
 priv fn diag_log(enabled: bool, line: str) needs { std.sys.Stdio } {
-    if enabled { std.sys.Stdio.eprintln("brejelinha: $line") }
+    if enabled { std.sys.Stdio.eprintln("mudae_crop: $line") }
 }
 
 priv fn elapsed_ms(from_ns: u64, to_ns: u64) -> u64 {
     if to_ns > from_ns { (to_ns - from_ns) / 1_000_000u64 } else { 0u64 }
 }
 
-priv fn startup_locale() -> brejelinha.i18n.Locale needs { brejelinha.os.Native, std.sys.Env } {
-    match brejelinha.os.system_language_tag() {
-        .Some(tag) => brejelinha.i18n.detect(.Some(tag)),
-        .None => brejelinha.i18n.detect_from_env(),
+priv fn startup_locale() -> mudae_crop.i18n.Locale needs { mudae_crop.os.Native, std.sys.Env } {
+    match mudae_crop.os.system_language_tag() {
+        .Some(tag) => mudae_crop.i18n.detect(.Some(tag)),
+        .None => mudae_crop.i18n.detect_from_env(),
     }
 }
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, brejelinha.os.Dialogs, brejelinha.os.Native, std.sys.Env, std.sys.Stdio } {
+pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()

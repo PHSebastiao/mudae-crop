@@ -1,4 +1,4 @@
-namespace brejelinha.core
+namespace mudae_crop.core
 
 pub const MAX_ZOOM: f64 = 8.0
 pub const MAX_EXPORT_SIDE: u32 = 4096

@@ -4,7 +4,7 @@
 /// arquivo ainda não tem um `language` válido. Nesse caso `needs_save` volta
 /// verdadeiro para o boot gravar a escolha uma única vez. Depois disso, mudar o
 /// idioma do sistema não altera mais o app — só Configurações → Idioma muda.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 /// Resultado da abertura: o idioma a usar e se a escolha detectada precisa ser
 /// gravada agora.

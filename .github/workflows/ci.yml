@@ -1,6 +1,6 @@
 name: CI
 
-# CI do esqueleto Brejelinha (issue #29, spec #27 seção 4/15) e do compilador
+# CI do esqueleto Mudae Crop (issue #29, spec #27 seção 4/15) e do compilador
 # unificado (issue #70).
 # Roda check/test/build em Linux e Windows com o Blood preso em
 # toolchain/blood/versions.env (v0.0.19, commit 0154c82c). Os dois jobs baixam
@@ -150,10 +150,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          blood build brejelinha.main -o "$RUNNER_TEMP/brejelinha"
-          "$RUNNER_TEMP/brejelinha" --version
-          node bench/verify-corpus.mjs "$RUNNER_TEMP/brejelinha"
-          ls -l "$RUNNER_TEMP/brejelinha"
+          blood build mudae_crop.main -o "$RUNNER_TEMP/mudae_crop"
+          "$RUNNER_TEMP/mudae_crop" --version
+          node bench/verify-corpus.mjs "$RUNNER_TEMP/mudae_crop"
+          ls -l "$RUNNER_TEMP/mudae_crop"
 
   windows:
     name: Windows (check, test, build)
@@ -257,8 +257,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:RUNNER_TEMP 'brejelinha.exe'
-          & blood build brejelinha.main -o $exe
+          $exe = Join-Path $env:RUNNER_TEMP 'mudae_crop.exe'
+          & blood build mudae_crop.main -o $exe
           if ($LASTEXITCODE -ne 0) { throw "blood build failed (exit $LASTEXITCODE)" }
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "smoke run failed (exit $LASTEXITCODE)" }
@@ -369,6 +369,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bench-linux-baseline
-          path: ${{ runner.temp }}/brejelinha-bench-*.jsonl
+          path: ${{ runner.temp }}/mudae_crop-bench-*.jsonl
           if-no-files-found: ignore
           retention-days: 14

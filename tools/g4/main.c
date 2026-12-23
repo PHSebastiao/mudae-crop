@@ -10,7 +10,7 @@
  * (`BloodUiWindowClass`), loga o handle e, a cada drop, acorda a janela com
  * `WM_APP + 1` (o wake do shell do Blood) e registra o aviso no log.
  *
- * No app final o C fica ligado ao proprio executavel Blood (`brejelinha.os`,
+ * No app final o C fica ligado ao proprio executavel Blood (`mudae_crop.os`,
  * FFI) e roda na thread da UI: ai pode registrar o alvo na propria janela do
  * Blood (`RegisterDragDrop`/OLE ou subclassing de `WM_DROPFILES`) e avisar o
  * app pela fila + `blood_ui_post_event`. Descartavel de proposito.

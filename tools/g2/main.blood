@@ -1,7 +1,7 @@
 // Portao G2 (issue #30): prova que `pkg/ui` abre janela, aceita teclado e mouse, roda
 // quadros, fecha limpo e acorda por `post_event` chamado de uma tarefa em segundo plano.
 //
-// Descartavel de proposito: fica fora do app (Brejelinha) e so existe para o teste do
+// Descartavel de proposito: fica fora do app (Mudae Crop) e so existe para o teste do
 // portao. O desenho e o laco seguem o exemplo `ui.smoke` do proprio Blood
 // (`pkg/ui/examples/smoke.blood`): `ui.Window.open`, `ui.Scene.open`, `step_with`,
 // `present`, `poll_window`, `route_event_with` e leitura de pixels de volta do alvo.

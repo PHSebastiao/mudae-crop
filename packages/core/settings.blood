@@ -12,7 +12,7 @@
 /// O núcleo não toca em disco: a costura `SettingsIo` é injetada (em produção
 /// pelo serviço de sistema; nos testes por `MemorySettingsIo`), como o
 /// `SourceDepot` do histórico.
-namespace brejelinha.core
+namespace mudae_crop.core
 
 /// Versão atual do esquema de `settings.json`.
 pub const SETTINGS_VERSION: u64 = 1u64

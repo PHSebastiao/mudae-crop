@@ -1,8 +1,8 @@
-namespace brejelinha
+namespace mudae_crop
 
 pub const VERSION: str = "0.1.0"
 
-priv const USAGE_TEXT: str = "brejelinha — Mudae card editor\n\nusage:\n  brejelinha                                  open the app window\n  brejelinha render <input> <output> [options]\n  brejelinha --help\n  brejelinha --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
+priv const USAGE_TEXT: str = "mudae_crop — Mudae card editor\n\nusage:\n  mudae_crop                                  open the app window\n  mudae_crop render <input> <output> [options]\n  mudae_crop --help\n  mudae_crop --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
 
 pub struct CardResult {
     pub bytes: Vec<u8>
@@ -13,7 +13,7 @@ pub struct CardResult {
 pub struct RenderRequest {
     pub input: str
     pub output: str
-    pub doc: brejelinha.core.Doc
+    pub doc: mudae_crop.core.Doc
 }
 
 pub enum CliAction {
@@ -29,18 +29,18 @@ pub struct CliError {
 /// Decode, normalize, render and encode one still image as a PNG. Pure: no
 /// filesystem, no stdio. Exposed so the corpus tests can exercise the exact
 /// path the CLI uses.
-pub fn encode_card(input: Vec<u8>, doc: brejelinha.core.Doc) -> CardResult fails { image.Error } {
+pub fn encode_card(input: Vec<u8>, doc: mudae_crop.core.Doc) -> CardResult fails { image.Error } {
     let source = image.decode(input, image.Caps.default())?
-    let info = brejelinha.core.SourceInfo.still(source.w, source.h)
+    let info = mudae_crop.core.SourceInfo.still(source.w, source.h)
     let clean = doc.normalize(info)
-    let card = brejelinha.pixels.render_card(source, clean)?
+    let card = mudae_crop.pixels.render_card(source, clean)?
     let width = card.w
     let height = card.h
     let bytes = image.png_encode(card)?
     CardResult { bytes, width, height }
 }
 
-priv fn parse_out_size(raw: str) -> Option<brejelinha.core.OutSize> {
+priv fn parse_out_size(raw: str) -> Option<mudae_crop.core.OutSize> {
     let s = raw.trim()
     if s == "native" { return .Some(.Native) }
     if s == "card1" || s == "card-1" { return .Some(.Card { scale: 1u8 }) }
@@ -56,7 +56,7 @@ priv fn parse_out_size(raw: str) -> Option<brejelinha.core.OutSize> {
     .None
 }
 
-priv fn parse_custom_out(w_text: str, h_text: str) -> Option<brejelinha.core.OutSize> {
+priv fn parse_custom_out(w_text: str, h_text: str) -> Option<mudae_crop.core.OutSize> {
     let w: u64 = try { std.text.parse_u64(w_text)? } catch {
         std.Malformed { .. } | std.Overflow { .. } => return .None,
     }
@@ -73,18 +73,18 @@ priv fn parse_custom_out(w_text: str, h_text: str) -> Option<brejelinha.core.Out
 /// Parse the command line after the program name.
 pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
     if args.len() == 0u64 {
-        fail CliError { message: "missing command; try `brejelinha --help`" }
+        fail CliError { message: "missing command; try `mudae_crop --help`" }
     }
     if args[0] == "--help" || args[0] == "-h" || args[0] == "help" { return .Help }
     if args[0] == "--version" || args[0] == "-V" || args[0] == "version" { return .Version }
     if args[0] != "render" {
-        fail CliError { message: "unknown command '${args[0]}'; try `brejelinha --help`" }
+        fail CliError { message: "unknown command '${args[0]}'; try `mudae_crop --help`" }
     }
-    let ratio = brejelinha.core.Ratio.Mudae
+    let ratio = mudae_crop.core.Ratio.Mudae
     let invert = false
-    let mode = brejelinha.core.ScaleMode.Fit
-    let pad = brejelinha.core.Rgb.white()
-    let out = brejelinha.core.OutSize.Native
+    let mode = mudae_crop.core.ScaleMode.Fit
+    let pad = mudae_crop.core.Rgb.white()
+    let out = mudae_crop.core.OutSize.Native
     let input: Option<str> = .None
     let output: Option<str> = .None
     let i: u64 = 1u64
@@ -99,7 +99,7 @@ pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
             if i + 1u64 >= args.len() {
                 fail CliError { message: "--ratio needs a value such as 9:14" }
             }
-            let parsed = brejelinha.core.Ratio.parse(args[i + 1u64]) ?? {
+            let parsed = mudae_crop.core.Ratio.parse(args[i + 1u64]) ?? {
                 fail CliError { message: "invalid ratio '${args[i + 1u64]}' (expected W:H or a preset name)" }
             }
             ratio = parsed
@@ -108,7 +108,7 @@ pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
             if i + 1u64 >= args.len() {
                 fail CliError { message: "--mode needs a value such as fit or pad" }
             }
-            let parsed = brejelinha.core.ScaleMode.parse(args[i + 1u64]) ?? {
+            let parsed = mudae_crop.core.ScaleMode.parse(args[i + 1u64]) ?? {
                 fail CliError { message: "invalid mode '${args[i + 1u64]}' (expected fit, pad, full-width or full-height)" }
             }
             mode = parsed
@@ -126,7 +126,7 @@ pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
             if i + 1u64 >= args.len() {
                 fail CliError { message: "--pad needs a hex colour such as FFFFFF" }
             }
-            let parsed = brejelinha.core.Rgb.from_hex(args[i + 1u64]) ?? {
+            let parsed = mudae_crop.core.Rgb.from_hex(args[i + 1u64]) ?? {
                 fail CliError { message: "invalid pad colour '${args[i + 1u64]}' (expected RRGGBB)" }
             }
             pad = parsed
@@ -150,7 +150,7 @@ pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
         fail CliError { message: "missing output PNG path" }
     }
     let final_ratio = if invert { ratio.invert() } else { ratio }
-    let doc = brejelinha.core.Doc.default()
+    let doc = mudae_crop.core.Doc.default()
     doc.ratio = final_ratio
     doc.crop.mode = mode
     doc.pad_color = pad
@@ -174,19 +174,19 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         parse_args(args.view_of())?
     } catch {
         CliError { message } => {
-            std.sys.Stdio.eprintln("brejelinha: $message")
+            std.sys.Stdio.eprintln("mudae_crop: $message")
             return 2u8
         },
     }
     match action {
         .Help => print_stdout(USAGE_TEXT),
-        .Version => print_stdout("brejelinha $VERSION\n"),
+        .Version => print_stdout("mudae_crop $VERSION\n"),
         .Render { request } => {
             let input_bytes: Vec<u8> = try {
                 std.sys.Fs.read(request.input)?
             } catch {
                 e => {
-                    std.sys.Stdio.eprintln("brejelinha: could not read '${request.input}': $e")
+                    std.sys.Stdio.eprintln("mudae_crop: could not read '${request.input}': $e")
                     return 1u8
                 },
             }
@@ -194,7 +194,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 encode_card(input_bytes, request.doc)?
             } catch {
                 e => {
-                    std.sys.Stdio.eprintln("brejelinha: could not render '${request.input}': $e")
+                    std.sys.Stdio.eprintln("mudae_crop: could not render '${request.input}': $e")
                     return 1u8
                 },
             }
@@ -202,11 +202,11 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 std.sys.Fs.write(request.output, card.bytes)?
             } catch {
                 e => {
-                    std.sys.Stdio.eprintln("brejelinha: could not write '${request.output}': $e")
+                    std.sys.Stdio.eprintln("mudae_crop: could not write '${request.output}': $e")
                     return 1u8
                 },
             }
-            print_stdout("brejelinha: wrote ${request.output} (${card.width}x${card.height})\n")
+            print_stdout("mudae_crop: wrote ${request.output} (${card.width}x${card.height})\n")
         },
     }
 }
@@ -219,10 +219,10 @@ pub fn main() -> u8 {
             std.sys.SystemFs,
             std.sys.SystemStdio,
             ui.WindowHost,
-            brejelinha.os.Native,
-            brejelinha.os.Dialogs.Live,
+            mudae_crop.os.Native,
+            mudae_crop.os.Dialogs.Live,
         } {
-            brejelinha.app.run()
+            mudae_crop.app.run()
         }
     } else {
         provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {

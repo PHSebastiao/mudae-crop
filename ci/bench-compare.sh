@@ -38,9 +38,9 @@ fi
 
 samples=${BENCH_SAMPLES:-5}
 tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-baseline="$tmp/brejelinha-bench-baseline.jsonl"
-current="$tmp/brejelinha-bench-current.jsonl"
-prev_dir="$tmp/brejelinha-bench-prev"
+baseline="$tmp/mudae_crop-bench-baseline.jsonl"
+current="$tmp/mudae_crop-bench-current.jsonl"
+prev_dir="$tmp/mudae_crop-bench-prev"
 rm -f -- "$baseline" "$current"
 
 cleanup() {

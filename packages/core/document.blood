@@ -1,4 +1,4 @@
-namespace brejelinha.core
+namespace mudae_crop.core
 
 pub const MAX_SHARPNESS: u8 = 100
 pub const MIN_FRAME_DELAY_MS: u32 = 20

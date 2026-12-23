@@ -1,11 +1,11 @@
 // --- limites e nomes (issue #41) ---
 /// Mapeamento dos códigos de erro do núcleo para as chaves de tradução do app.
 ///
-/// `brejelinha.core` declara só os códigos pequenos (`LimitError`, `NameError`)
+/// `mudae_crop.core` declara só os códigos pequenos (`LimitError`, `NameError`)
 /// e não conhece `Key`; o pacote app faz a ponte aqui.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
-pub fn limit_key(error: brejelinha.core.LimitError) -> Key {
+pub fn limit_key(error: mudae_crop.core.LimitError) -> Key {
     match error {
         .SourceTooLarge => .LimitsSourceBytes,
         .ExportSideTooLarge => .LimitsExportSide,
@@ -13,7 +13,7 @@ pub fn limit_key(error: brejelinha.core.LimitError) -> Key {
     }
 }
 
-pub fn name_key(error: brejelinha.core.NameError) -> Key {
+pub fn name_key(error: mudae_crop.core.NameError) -> Key {
     match error {
         .NoFreeName => .LimitsNameNoFree,
     }

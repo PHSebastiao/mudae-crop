@@ -1,11 +1,11 @@
-/// `brejelinha.pixels`: desenho do quadro, nitidez, borda e paleta (spec §6).
+/// `mudae_crop.pixels`: desenho do quadro, nitidez, borda e paleta (spec §6).
 ///
 /// Etapa 1, issue #37: a amostragem do quadro mora em `render.blood`
 /// (`plan` + `render_frame`), com pirâmide de meios-tons em `pyramid.blood` e
 /// os pesos dos filtros em `filter.blood`. O pacote declara só `.Scheduler`
 /// (faixas de linhas em `std.tasks`); nitidez e borda chegam na #38 e a paleta
 /// em Oklab na #39.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 /// Lado máximo de saída em pixels (E2, spec §11).
 pub const MAX_OUTPUT_SIDE: u32 = 4096u32

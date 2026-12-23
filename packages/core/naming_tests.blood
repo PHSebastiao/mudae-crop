@@ -1,10 +1,10 @@
 /// Testes de nomes de exportação e do nome livre (issue #41): formato
 /// `origem-proporção-AAAAMMDD-HHMMSS.ext`, sufixos -2..-99, nunca sobrescrever
 /// (nem a origem) e propriedade de não colisão.
-namespace brejelinha.core.tests
+namespace mudae_crop.core.tests
 
-priv fn naming_stamp() -> brejelinha.core.DateParts {
-    brejelinha.core.DateParts {
+priv fn naming_stamp() -> mudae_crop.core.DateParts {
+    mudae_crop.core.DateParts {
         year: 2026u32,
         month: 11u8,
         day: 6u8,
@@ -14,11 +14,11 @@ priv fn naming_stamp() -> brejelinha.core.DateParts {
     }
 }
 
-priv fn naming_card(source: str, ratio: brejelinha.core.Ratio, format: brejelinha.core.ExportFormat) -> brejelinha.core.ExportCard {
-    brejelinha.core.ExportCard.new(source, ratio, naming_stamp(), format)
+priv fn naming_card(source: str, ratio: mudae_crop.core.Ratio, format: mudae_crop.core.ExportFormat) -> mudae_crop.core.ExportCard {
+    mudae_crop.core.ExportCard.new(source, ratio, naming_stamp(), format)
 }
 
-priv fn naming_ratio(tag: u64) -> brejelinha.core.Ratio {
+priv fn naming_ratio(tag: u64) -> mudae_crop.core.Ratio {
     match tag % 15u64 {
         0u64 => .Mudae,
         1u64 => .MudaeLandscape,
@@ -38,8 +38,8 @@ priv fn naming_ratio(tag: u64) -> brejelinha.core.Ratio {
     }
 }
 
-priv fn naming_candidate(card: brejelinha.core.ExportCard, attempt: u64) -> str {
-    let prefix = brejelinha.core.export_name_prefix(card)
+priv fn naming_candidate(card: mudae_crop.core.ExportCard, attempt: u64) -> str {
+    let prefix = mudae_crop.core.export_name_prefix(card)
     let out: str = prefix
     if attempt > 1u64 {
         out.push("-")
@@ -77,8 +77,8 @@ priv fn naming_taken(existing: Vec<str>, source: str, candidate: str) -> bool {
     false
 }
 
-priv fn naming_suffix(card: brejelinha.core.ExportCard, chosen: str) -> u64 {
-    let prefix = brejelinha.core.export_name_prefix(card)
+priv fn naming_suffix(card: mudae_crop.core.ExportCard, chosen: str) -> u64 {
+    let prefix = mudae_crop.core.export_name_prefix(card)
     if chosen == naming_candidate(card, 1u64) {
         return 1u64
     }
@@ -92,48 +92,48 @@ priv fn naming_suffix(card: brejelinha.core.ExportCard, chosen: str) -> u64 {
 
 test "export name follows origem-proporção-AAAAMMDD-HHMMSS.ext" {
     let card = naming_card("My Card.PNG", .Mudae, .Png)
-    assert brejelinha.core.base_export_name(card) == "my-card-mudae-20261106-140509.png"
-    assert brejelinha.core.export_name_prefix(card) == "my-card-mudae-20261106-140509"
+    assert mudae_crop.core.base_export_name(card) == "my-card-mudae-20261106-140509.png"
+    assert mudae_crop.core.export_name_prefix(card) == "my-card-mudae-20261106-140509"
 
     let path_card = naming_card("C:\\art\\Waifu 01.jpg", .Mudae, .Png)
-    assert brejelinha.core.base_export_name(path_card) == "c-art-waifu-01-mudae-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(path_card) == "c-art-waifu-01-mudae-20261106-140509.png"
 
     let emoji = naming_card("✨✨.png", .Mudae, .Png)
-    assert brejelinha.core.base_export_name(emoji) == "source-mudae-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(emoji) == "source-mudae-20261106-140509.png"
 
     let loop_card = naming_card("Loop.GIF", .MudaeLandscape, .Gif)
-    assert brejelinha.core.base_export_name(loop_card) == "loop-mudae-landscape-20261106-140509.gif"
+    assert mudae_crop.core.base_export_name(loop_card) == "loop-mudae-landscape-20261106-140509.gif"
 
     let weird = naming_card("  --Some__Name!!  .png", .Square, .Png)
-    assert brejelinha.core.base_export_name(weird) == "some__name-square-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(weird) == "some__name-square-20261106-140509.png"
 
     let no_ext = naming_card("no-extension", .Custom { w: 12u32, h: 10u32 }, .Png)
-    assert brejelinha.core.base_export_name(no_ext) == "no-extension-6x5-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(no_ext) == "no-extension-6x5-20261106-140509.png"
 
     let bad_ratio = naming_card("x.png", .Custom { w: 0u32, h: 5u32 }, .Png)
-    assert brejelinha.core.base_export_name(bad_ratio) == "x-mudae-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(bad_ratio) == "x-mudae-20261106-140509.png"
 
     let digit_slug = naming_card("shot.PNG", .R16x9, .Png)
-    assert brejelinha.core.base_export_name(digit_slug) == "shot-16x9-20261106-140509.png"
+    assert mudae_crop.core.base_export_name(digit_slug) == "shot-16x9-20261106-140509.png"
 
     // Slug de cada preset e das proporções personalizadas.
-    assert brejelinha.core.Ratio.Mudae.slug() == "mudae"
-    assert brejelinha.core.Ratio.R4x5.slug() == "4x5"
-    assert brejelinha.core.Ratio.Square.slug() == "square"
-    assert brejelinha.core.Ratio.R21x9.slug() == "21x9"
-    assert brejelinha.core.Ratio.Custom { w: 12u32, h: 10u32 }.slug() == "6x5"
+    assert mudae_crop.core.Ratio.Mudae.slug() == "mudae"
+    assert mudae_crop.core.Ratio.R4x5.slug() == "4x5"
+    assert mudae_crop.core.Ratio.Square.slug() == "square"
+    assert mudae_crop.core.Ratio.R21x9.slug() == "21x9"
+    assert mudae_crop.core.Ratio.Custom { w: 12u32, h: 10u32 }.slug() == "6x5"
 }
 
 test "free name tries -2 through -99 and never returns a taken name" {
     let card = naming_card("Card.png", .Mudae, .Png)
-    let base = brejelinha.core.base_export_name(card)
+    let base = mudae_crop.core.base_export_name(card)
     let folder = "/exports"
 
     let empty: Vec<str> = []
     let free = try {
-        brejelinha.core.choose_export_name(folder, empty, card)?
+        mudae_crop.core.choose_export_name(folder, empty, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert free.name == base
     assert free.path == "/exports/$base"
@@ -142,9 +142,9 @@ test "free name tries -2 through -99 and never returns a taken name" {
     taken.push(base.clone())
     taken.push("card-mudae-20261106-140509-2.png")
     let next = try {
-        brejelinha.core.choose_export_name(folder, taken, card)?
+        mudae_crop.core.choose_export_name(folder, taken, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert next.name == "card-mudae-20261106-140509-3.png"
 
@@ -152,9 +152,9 @@ test "free name tries -2 through -99 and never returns a taken name" {
     let upper: Vec<str> = []
     upper.push("CARD-MUDAE-20261106-140509.PNG")
     let after_upper = try {
-        brejelinha.core.choose_export_name(folder, upper, card)?
+        mudae_crop.core.choose_export_name(folder, upper, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert after_upper.name == "card-mudae-20261106-140509-2.png"
 
@@ -163,9 +163,9 @@ test "free name tries -2 through -99 and never returns a taken name" {
     with_source.push("C:/art/Card.png")
     let source_card = naming_card("C:\\art\\Card.png", .Mudae, .Png)
     let from_source = try {
-        brejelinha.core.choose_export_name(folder, with_source, source_card)?
+        mudae_crop.core.choose_export_name(folder, with_source, source_card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert from_source.name != "Card.png"
     assert from_source.name != "card.png"
@@ -176,9 +176,9 @@ test "free name tries -2 through -99 and never returns a taken name" {
         almost.push(naming_candidate(card, attempt))
     }
     let last = try {
-        brejelinha.core.choose_export_name(folder, almost, card)?
+        mudae_crop.core.choose_export_name(folder, almost, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert last.name == "card-mudae-20261106-140509-99.png"
     assert last.path == "/exports/card-mudae-20261106-140509-99.png"
@@ -186,8 +186,8 @@ test "free name tries -2 through -99 and never returns a taken name" {
     // Os 99 ocupados: falha com NoFreeName em vez de sobrescrever.
     let full = almost.clone()
     full.push(naming_candidate(card, 99u64))
-    let failure: Option<brejelinha.core.NameError> = try {
-        let _ = brejelinha.core.choose_export_name(folder, full, card)?
+    let failure: Option<mudae_crop.core.NameError> = try {
+        let _ = mudae_crop.core.choose_export_name(folder, full, card)?
         .None
     } catch {
         e => .Some(e),
@@ -196,15 +196,15 @@ test "free name tries -2 through -99 and never returns a taken name" {
 
     // Pasta com separador final não duplica a barra; pasta do Windows mantém a barra invertida.
     let with_slash = try {
-        brejelinha.core.choose_export_name("/exports/", empty, card)?
+        mudae_crop.core.choose_export_name("/exports/", empty, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert with_slash.path == "/exports/$base"
     let windows_folder = try {
-        brejelinha.core.choose_export_name("C:\\Exports", empty, card)?
+        mudae_crop.core.choose_export_name("C:\\Exports", empty, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => brejelinha.core.ExportTarget { name: "", path: "" },
+        mudae_crop.core.NameError.NoFreeName => mudae_crop.core.ExportTarget { name: "", path: "" },
     }
     assert windows_folder.path == "C:\\Exports\\$base"
 }
@@ -220,7 +220,7 @@ priv fn naming_prop(mut t: std.Tape) -> bool {
     ]
     let source = sources[t.pick(6u64)]
     let ratio = naming_ratio(t.pick(15u64))
-    let stamp = brejelinha.core.DateParts {
+    let stamp = mudae_crop.core.DateParts {
         year: t.uint_span(1999u64, 2101u64).to_u32(),
         month: t.uint_span(1u64, 13u64).to_u8(),
         day: t.uint_span(1u64, 29u64).to_u8(),
@@ -228,10 +228,10 @@ priv fn naming_prop(mut t: std.Tape) -> bool {
         minute: t.uint_span(0u64, 60u64).to_u8(),
         second: t.uint_span(0u64, 60u64).to_u8(),
     }
-    let format = if t.bool() { brejelinha.core.ExportFormat.Png } else { brejelinha.core.ExportFormat.Gif }
-    let card = brejelinha.core.ExportCard.new(source, ratio, stamp, format)
-    let base = brejelinha.core.base_export_name(card)
-    let prefix = brejelinha.core.export_name_prefix(card)
+    let format = if t.bool() { mudae_crop.core.ExportFormat.Png } else { mudae_crop.core.ExportFormat.Gif }
+    let card = mudae_crop.core.ExportCard.new(source, ratio, stamp, format)
+    let base = mudae_crop.core.base_export_name(card)
+    let prefix = mudae_crop.core.export_name_prefix(card)
 
     let existing: Vec<str> = []
     let noise = t.pick(5u64)
@@ -257,9 +257,9 @@ priv fn naming_prop(mut t: std.Tape) -> bool {
     }
 
     let target = try {
-        brejelinha.core.choose_export_name("/out", existing, card)?
+        mudae_crop.core.choose_export_name("/out", existing, card)?
     } catch {
-        brejelinha.core.NameError.NoFreeName => return false,
+        mudae_crop.core.NameError.NoFreeName => return false,
     }
     if target.name.len() == 0u64 || !target.path.ends_with(target.name) {
         return false

@@ -2,7 +2,7 @@
 /// catálogo em PascalCase (`settings.languageLabel` → `SettingsLanguageLabel`).
 /// Adicionar uma chave aqui obriga os seis catálogos a traduzi-la: cada língua é
 /// um `match` exaustivo sobre este enum.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 @derive(Copy, Eq)
 pub enum Key {

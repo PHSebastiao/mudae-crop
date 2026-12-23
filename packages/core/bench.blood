@@ -7,4 +7,4 @@
 /// medianas abaixo de 100 µs (piso de ruído do runner). Benchmarks deste
 /// pacote voltam quando o core tiver trabalho mensurável de verdade
 /// (normalização de Doc em lote, nomes de exportação etc.).
-namespace brejelinha.core
+namespace mudae_crop.core

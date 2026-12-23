@@ -1,7 +1,7 @@
 /// Idioma ativo em execução. O objeto fica no estado do app; mudar o idioma
 /// incrementa `revision` para o próximo quadro saber que deve repintar. Como a
 /// tela guarda `TextRef` e resolve no desenho, vale na hora, sem reiniciar.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 @derive(Copy, Eq)
 pub struct Active {
