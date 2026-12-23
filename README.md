@@ -35,6 +35,15 @@ submódulos usados (`ui.tokens`, `ui.doc`, `ui.authority`, `ui.handoff`, `ui.ren
 achatados, sem testes, docs, macOS, `kit` nem exemplos, sob a licença MIT do Blood
 (`packages/ui/LICENSE`).
 
+No Windows, `packages/ui/win/d3d12_win.c` recebeu o **porte hunk a hunk** do patch local
+[`toolchain/blood/patches/0001-pkg-ui-win-persistent-texture-upload.patch`](toolchain/blood/patches/0001-pkg-ui-win-persistent-texture-upload.patch)
+(issue #71): a cópia local veio do tag v0.0.19 e diverge do `pkg/ui` do commit preso
+`0154c82c` em ~110 linhas de swapchain/waitable, então em vez de substituir o arquivo
+(que quebraria a compatibilidade com o resto da cópia reduzida) o patch foi portado por
+função. O upload de imagem e de textura externa agora mantém textura e anel de staging
+persistentes, submete a cópia num command list dedicado e só espera o fence do slot
+do anel sendo reutilizado; mudança de forma/formato continua no caminho lento seguro.
+
 | Pacote | Pasta | Conteúdo | `caps` |
 |---|---|---|---|
 | `brejelinha` | `packages/brejelinha/` | `main` (janela do app sem argumentos e CLI `render`), tema da mesa de luz, tela vazia (`app`), i18n; demais telas e fila de tarefas depois | `.Env .Fs .Process .Scheduler .Stdio` (as que os serviços e o CLI pedem) |
