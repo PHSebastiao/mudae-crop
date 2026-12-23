@@ -14,7 +14,7 @@
 /// para testes e modelos; `reread` é o gancho de relê usado quando uma origem
 /// foi descartada. Exportar e enviar não têm passo nem método de registro: não
 /// entram no histórico.
-namespace brejelinha.core
+namespace mudae_crop.core
 
 pub const MAX_HISTORY_STEPS: u64 = 200
 pub const GESTURE_PAUSE_MS: u64 = 400

@@ -1,4 +1,4 @@
-/// `brejelinha`: executável do app e única camada que compõe telas (`draw`),
+/// `mudae_crop`: executável do app e única camada que compõe telas (`draw`),
 /// mensagens (`on`), fila de tarefas, tema e textos (spec §4 e §12).
 ///
 /// Issue #43: um único executável. Sem argumentos, abre a janela 1200×800
@@ -7,7 +7,7 @@
 /// `packages/ui` (com `allow_ffi`), porque o pacote oficial de `.Blood` v0.0.19
 /// tem hash diferente entre o seed Linux e o artefato Windows 0154c82c (o bit
 /// de execução dos três scripts entra em um e não no outro). O diálogo nativo
-/// de arquivo fica em `brejelinha.os.Dialogs` (C Win32 no pacote os): o
+/// de arquivo fica em `mudae_crop.os.Dialogs` (C Win32 no pacote os): o
 /// `ui.desktop` de `.Blood` v0.0.19 não linka no alvo MSVC com o compilador
 /// preso (0154c82c) porque `win/desktop_win.c` inclui `<wchar.h>`, que puxa
 /// `__asm__` de `<intrin.h>` e é recusado pelo scanner de pacote externo. As
@@ -16,32 +16,32 @@
 /// para o CLI e os diagnósticos. Os pacotes oficiais restantes (`image`, `abi`)
 /// vêm travados em `package.lock`.
 Package {
-    name: "brejelinha"
+    name: "mudae_crop"
     version: "0.1.0"
-    entry: "brejelinha.main"
+    entry: "mudae_crop.main"
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "brejelinha.core", caps: [] },
-        Dep { name: "brejelinha.pixels", caps: [.Scheduler] },
-        Dep { name: "brejelinha.anim", caps: [.Scheduler] },
-        Dep { name: "brejelinha.gif", caps: [.Scheduler] },
-        Dep { name: "brejelinha.net", caps: [] },
-        Dep { name: "brejelinha.chest", caps: [] },
-        Dep { name: "brejelinha.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
+        Dep { name: "mudae_crop.core", caps: [] },
+        Dep { name: "mudae_crop.pixels", caps: [.Scheduler] },
+        Dep { name: "mudae_crop.anim", caps: [.Scheduler] },
+        Dep { name: "mudae_crop.gif", caps: [.Scheduler] },
+        Dep { name: "mudae_crop.net", caps: [] },
+        Dep { name: "mudae_crop.chest", caps: [] },
+        Dep { name: "mudae_crop.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
         Dep { name: "image", source: .Blood, caps: [] },
         Dep { name: "ui", caps: [], allow_ffi: true },
     ]
     batches: [
         Batch {
-            name: "brejelinha"
-            include: ["packages/brejelinha/*.blood", "packages/brejelinha/i18n/*.blood"]
-            exclude: ["packages/brejelinha/*_tests.blood", "packages/brejelinha/i18n/*_tests.blood"]
+            name: "mudae_crop"
+            include: ["packages/mudae_crop/*.blood", "packages/mudae_crop/i18n/*.blood"]
+            exclude: ["packages/mudae_crop/*_tests.blood", "packages/mudae_crop/i18n/*_tests.blood"]
         }
         Batch {
             name: "tests"
             marks: [.Test, .Leaf]
-            include: ["packages/brejelinha/*_tests.blood", "packages/brejelinha/i18n/*_tests.blood"]
+            include: ["packages/mudae_crop/*_tests.blood", "packages/mudae_crop/i18n/*_tests.blood"]
         }
     ]
 }

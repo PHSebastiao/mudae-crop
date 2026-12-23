@@ -1,18 +1,18 @@
 /// Testes das configurações versionadas e lenientes (issue #41): padrão por
 /// campo, JSON com versão, campo ruim sem derrubar os outros e gravação atômica
 /// por temporário + renomeio.
-namespace brejelinha.core.tests
+namespace mudae_crop.core.tests
 
 priv fn settings_key() -> str {
     "/config/settings.json"
 }
 
-priv fn full_settings() -> brejelinha.core.Settings {
-    brejelinha.core.Settings {
+priv fn full_settings() -> mudae_crop.core.Settings {
+    mudae_crop.core.Settings {
         language: "ru",
         default_privacy: .Public,
         save_folder: .Some("C:\\Cards\\Exports"),
-        border_color: brejelinha.core.Rgb { r: 170u8, g: 187u8, b: 204u8 },
+        border_color: mudae_crop.core.Rgb { r: 170u8, g: 187u8, b: 204u8 },
         border_width: 3u32,
         export_format: .Png,
         frame_ratio: .R16x9,
@@ -27,19 +27,19 @@ priv fn full_settings() -> brejelinha.core.Settings {
     }
 }
 
-priv fn save_ok(mut io: brejelinha.core.MemorySettingsIo, path: str, settings: brejelinha.core.Settings) -> bool {
+priv fn save_ok(mut io: mudae_crop.core.MemorySettingsIo, path: str, settings: mudae_crop.core.Settings) -> bool {
     try {
-        brejelinha.core.save_settings(mut io, path, settings)?
+        mudae_crop.core.save_settings(mut io, path, settings)?
         true
     } catch {
-        brejelinha.core.SettingsSaveError.Write => false,
-        brejelinha.core.SettingsSaveError.Rename => false,
+        mudae_crop.core.SettingsSaveError.Write => false,
+        mudae_crop.core.SettingsSaveError.Rename => false,
     }
 }
 
-priv fn save_error(mut io: brejelinha.core.MemorySettingsIo, path: str, settings: brejelinha.core.Settings) -> Option<brejelinha.core.SettingsSaveError> {
+priv fn save_error(mut io: mudae_crop.core.MemorySettingsIo, path: str, settings: mudae_crop.core.Settings) -> Option<mudae_crop.core.SettingsSaveError> {
     try {
-        brejelinha.core.save_settings(mut io, path, settings)?
+        mudae_crop.core.save_settings(mut io, path, settings)?
         .None
     } catch {
         e => .Some(e),
@@ -47,11 +47,11 @@ priv fn save_error(mut io: brejelinha.core.MemorySettingsIo, path: str, settings
 }
 
 test "settings defaults survive missing, corrupt and non-object JSON" {
-    let defaults = brejelinha.core.Settings.default()
+    let defaults = mudae_crop.core.Settings.default()
     assert defaults.language == "en"
     assert defaults.default_privacy == .Hidden
     assert defaults.save_folder.is_none()
-    assert defaults.border_color == brejelinha.core.Rgb.white()
+    assert defaults.border_color == mudae_crop.core.Rgb.white()
     assert defaults.border_width == 1u32
     assert defaults.export_format == .Gif
     assert defaults.frame_ratio == .Mudae
@@ -64,44 +64,44 @@ test "settings defaults survive missing, corrupt and non-object JSON" {
     assert !defaults.tour_seen
     assert !defaults.editor_tour_seen
 
-    assert brejelinha.core.parse_settings("") == defaults
-    assert brejelinha.core.parse_settings("{not json") == defaults
-    assert brejelinha.core.parse_settings("42") == defaults
-    assert brejelinha.core.parse_settings("[]>") == defaults
-    assert brejelinha.core.parse_settings("\"text\"") == defaults
-    assert brejelinha.core.parse_settings("{}") == defaults
+    assert mudae_crop.core.parse_settings("") == defaults
+    assert mudae_crop.core.parse_settings("{not json") == defaults
+    assert mudae_crop.core.parse_settings("42") == defaults
+    assert mudae_crop.core.parse_settings("[]>") == defaults
+    assert mudae_crop.core.parse_settings("\"text\"") == defaults
+    assert mudae_crop.core.parse_settings("{}") == defaults
 }
 
 test "settings JSON carries a version and round-trips every field" {
     let settings = full_settings()
-    let text: str = brejelinha.core.encode_settings(settings)
+    let text: str = mudae_crop.core.encode_settings(settings)
     assert text.contains("\"version\":1")
     assert text.contains("\"borderColor\":\"#AABBCC\"")
     assert text.contains("\"language\":\"ru\"")
-    let loaded = brejelinha.core.parse_settings(text)
+    let loaded = mudae_crop.core.parse_settings(text)
     assert loaded == settings
 
     // Opções ausentes saem como null e voltam a None.
-    let sparse = brejelinha.core.Settings.default()
+    let sparse = mudae_crop.core.Settings.default()
     sparse.save_folder = .None
     sparse.image_chest_gold = .None
-    let sparse_text: str = brejelinha.core.encode_settings(sparse)
+    let sparse_text: str = mudae_crop.core.encode_settings(sparse)
     assert sparse_text.contains("\"saveFolder\":null")
     assert sparse_text.contains("\"imageChestGold\":null")
-    assert brejelinha.core.parse_settings(sparse_text) == sparse
+    assert mudae_crop.core.parse_settings(sparse_text) == sparse
 
     let gold_false = sparse.clone()
     gold_false.image_chest_gold = .Some(false)
-    assert brejelinha.core.parse_settings(brejelinha.core.encode_settings(gold_false)).image_chest_gold == .Some(false)
+    assert mudae_crop.core.parse_settings(mudae_crop.core.encode_settings(gold_false)).image_chest_gold == .Some(false)
 }
 
 test "settings invalid fields fall back alone without dropping the rest" {
     let raw = "{\"version\":99,\"language\":\"klingon\",\"defaultPrivacy\":\"everyone\",\"saveFolder\":\"  /cards  \",\"borderColor\":\"#aabbcc\",\"borderWidth\":\"wide\",\"exportFormat\":\"bmp\",\"frameRatio\":\"0:0\",\"snapRatios\":\"yes\",\"uploadCredit\":true,\"importMode\":\"merge\",\"imageChestGold\":\"yes\",\"samePost\":\"no\",\"skippedUpdateVersion\":\" v0.2.0 \",\"tourSeen\":\"yes\",\"editorTourSeen\":true,\"staleKey\":{\"deep\":[1,2,3]}}"
-    let loaded = brejelinha.core.parse_settings(raw)
+    let loaded = mudae_crop.core.parse_settings(raw)
     assert loaded.language == "en"
     assert loaded.default_privacy == .Hidden
     assert loaded.save_folder == .Some("/cards")
-    assert loaded.border_color == brejelinha.core.Rgb { r: 170u8, g: 187u8, b: 204u8 }
+    assert loaded.border_color == mudae_crop.core.Rgb { r: 170u8, g: 187u8, b: 204u8 }
     assert loaded.border_width == 1u32
     assert loaded.export_format == .Gif
     assert loaded.frame_ratio == .Mudae
@@ -116,103 +116,103 @@ test "settings invalid fields fall back alone without dropping the rest" {
 
     // Todo campo com tipo errado cai nos padrões.
     let all_bad = "{\"language\":42,\"defaultPrivacy\":7,\"saveFolder\":12,\"borderColor\":false,\"borderWidth\":null,\"exportFormat\":[],\"frameRatio\":{},\"snapRatios\":0,\"uploadCredit\":0,\"importMode\":true,\"imageChestGold\":[],\"samePost\":1,\"skippedUpdateVersion\":9,\"tourSeen\":\"x\",\"editorTourSeen\":null}"
-    assert brejelinha.core.parse_settings(all_bad) == brejelinha.core.Settings.default()
+    assert mudae_crop.core.parse_settings(all_bad) == mudae_crop.core.Settings.default()
 
     // Numéricos de borda: negativo assenta em 0; fracionário arredonda.
-    assert brejelinha.core.parse_settings("{\"borderWidth\":-4}").border_width == 0u32
-    assert brejelinha.core.parse_settings("{\"borderWidth\":2.6}").border_width == 3u32
-    assert brejelinha.core.parse_settings("{\"borderWidth\":99}").border_width == 99u32
-    assert brejelinha.core.parse_settings("{\"borderWidth\":0}").border_width == 0u32
+    assert mudae_crop.core.parse_settings("{\"borderWidth\":-4}").border_width == 0u32
+    assert mudae_crop.core.parse_settings("{\"borderWidth\":2.6}").border_width == 3u32
+    assert mudae_crop.core.parse_settings("{\"borderWidth\":99}").border_width == 99u32
+    assert mudae_crop.core.parse_settings("{\"borderWidth\":0}").border_width == 0u32
 
     // Pasta vazia é None; versão inválida não apaga os campos válidos.
-    assert brejelinha.core.parse_settings("{\"saveFolder\":\"   \"}").save_folder.is_none()
-    let version_bad = brejelinha.core.parse_settings("{\"version\":\"um\",\"language\":\"ja\",\"tourSeen\":true}")
+    assert mudae_crop.core.parse_settings("{\"saveFolder\":\"   \"}").save_folder.is_none()
+    let version_bad = mudae_crop.core.parse_settings("{\"version\":\"um\",\"language\":\"ja\",\"tourSeen\":true}")
     assert version_bad.language == "ja"
     assert version_bad.tour_seen
 
     // Token não mora nas configurações (é do serviço Secrets): não sai daqui.
-    let with_token = brejelinha.core.parse_settings("{\"token\":\"segredo\",\"language\":\"es\"}")
-    let encoded: str = brejelinha.core.encode_settings(with_token)
+    let with_token = mudae_crop.core.parse_settings("{\"token\":\"segredo\",\"language\":\"es\"}")
+    let encoded: str = mudae_crop.core.encode_settings(with_token)
     assert with_token.language == "es"
     assert !encoded.contains("segredo")
     assert !encoded.contains("token")
 }
 
 test "save_settings writes a sibling temp then renames it into place" {
-    let io = brejelinha.core.MemorySettingsIo.new()
+    let io = mudae_crop.core.MemorySettingsIo.new()
     let path = settings_key()
     let temp = "/config/settings.json.tmp"
     let settings = full_settings()
 
     assert save_ok(mut io, path, settings)
-    let encoded: str = brejelinha.core.encode_settings(settings)
-    assert brejelinha.core.MemorySettingsIo.file(io, path) == .Some(encoded)
-    assert !brejelinha.core.MemorySettingsIo.contains(io, temp)
-    let ops = brejelinha.core.MemorySettingsIo.ops(io)
+    let encoded: str = mudae_crop.core.encode_settings(settings)
+    assert mudae_crop.core.MemorySettingsIo.file(io, path) == .Some(encoded)
+    assert !mudae_crop.core.MemorySettingsIo.contains(io, temp)
+    let ops = mudae_crop.core.MemorySettingsIo.ops(io)
     assert ops.len() == 2u64
-    assert ops[0] == brejelinha.core.SettingsIoOp.Write { path: temp.clone() }
-    assert ops[1] == brejelinha.core.SettingsIoOp.Rename { from: temp, to: path.clone() }
+    assert ops[0] == mudae_crop.core.SettingsIoOp.Write { path: temp.clone() }
+    assert ops[1] == mudae_crop.core.SettingsIoOp.Rename { from: temp, to: path.clone() }
 
-    let loaded = brejelinha.core.load_settings(mut io, path)
+    let loaded = mudae_crop.core.load_settings(mut io, path)
     assert loaded == settings
-    assert brejelinha.core.settings_temp_path(path) == "/config/settings.json.tmp"
+    assert mudae_crop.core.settings_temp_path(path) == "/config/settings.json.tmp"
 }
 
 test "save_settings failures preserve the old file and clean the temp" {
     let path = settings_key()
     let temp = "/config/settings.json.tmp"
-    let old = brejelinha.core.encode_settings(brejelinha.core.Settings.default())
+    let old = mudae_crop.core.encode_settings(mudae_crop.core.Settings.default())
     let fresh = full_settings()
 
     // Falha na escrita: nada de renomeio, destino intacto.
-    let io_write = brejelinha.core.MemorySettingsIo.new()
+    let io_write = mudae_crop.core.MemorySettingsIo.new()
     io_write.seed(path, old)
     io_write.fail_next_write()
     assert save_error(mut io_write, path, fresh) == .Some(.Write)
-    assert brejelinha.core.MemorySettingsIo.file(io_write, path) == .Some(old.clone())
-    assert !brejelinha.core.MemorySettingsIo.contains(io_write, temp)
-    let write_ops = brejelinha.core.MemorySettingsIo.ops(io_write)
+    assert mudae_crop.core.MemorySettingsIo.file(io_write, path) == .Some(old.clone())
+    assert !mudae_crop.core.MemorySettingsIo.contains(io_write, temp)
+    let write_ops = mudae_crop.core.MemorySettingsIo.ops(io_write)
     assert write_ops.len() == 2u64
-    assert write_ops[0] == brejelinha.core.SettingsIoOp.Write { path: temp.clone() }
-    assert write_ops[1] == brejelinha.core.SettingsIoOp.Remove { path: temp.clone() }
+    assert write_ops[0] == mudae_crop.core.SettingsIoOp.Write { path: temp.clone() }
+    assert write_ops[1] == mudae_crop.core.SettingsIoOp.Remove { path: temp.clone() }
 
     // Escrita parcial que falha: o temporário pela metade é removido.
-    let io_partial = brejelinha.core.MemorySettingsIo.new()
+    let io_partial = mudae_crop.core.MemorySettingsIo.new()
     io_partial.seed(path, old)
     io_partial.partial_then_fail_write()
     assert save_error(mut io_partial, path, fresh) == .Some(.Write)
-    assert brejelinha.core.MemorySettingsIo.file(io_partial, path) == .Some(old.clone())
-    assert !brejelinha.core.MemorySettingsIo.contains(io_partial, temp)
+    assert mudae_crop.core.MemorySettingsIo.file(io_partial, path) == .Some(old.clone())
+    assert !mudae_crop.core.MemorySettingsIo.contains(io_partial, temp)
 
     // Falha no renomeio: temporário removido e destino antigo permanece.
-    let io_rename = brejelinha.core.MemorySettingsIo.new()
+    let io_rename = mudae_crop.core.MemorySettingsIo.new()
     io_rename.seed(path, old)
     io_rename.fail_next_rename()
     assert save_error(mut io_rename, path, fresh) == .Some(.Rename)
-    assert brejelinha.core.MemorySettingsIo.file(io_rename, path) == .Some(old.clone())
-    assert !brejelinha.core.MemorySettingsIo.contains(io_rename, temp)
-    let rename_ops = brejelinha.core.MemorySettingsIo.ops(io_rename)
+    assert mudae_crop.core.MemorySettingsIo.file(io_rename, path) == .Some(old.clone())
+    assert !mudae_crop.core.MemorySettingsIo.contains(io_rename, temp)
+    let rename_ops = mudae_crop.core.MemorySettingsIo.ops(io_rename)
     assert rename_ops.len() == 3u64
-    assert rename_ops[0] == brejelinha.core.SettingsIoOp.Write { path: temp.clone() }
-    assert rename_ops[1] == brejelinha.core.SettingsIoOp.Rename { from: temp.clone(), to: path.clone() }
-    assert rename_ops[2] == brejelinha.core.SettingsIoOp.Remove { path: temp }
+    assert rename_ops[0] == mudae_crop.core.SettingsIoOp.Write { path: temp.clone() }
+    assert rename_ops[1] == mudae_crop.core.SettingsIoOp.Rename { from: temp.clone(), to: path.clone() }
+    assert rename_ops[2] == mudae_crop.core.SettingsIoOp.Remove { path: temp }
 }
 
 test "load_settings reads through the seam and falls back on missing or corrupt files" {
     let path = settings_key()
-    let io = brejelinha.core.MemorySettingsIo.new()
-    let loaded = brejelinha.core.load_settings(mut io, path)
-    assert loaded == brejelinha.core.Settings.default()
-    let ops = brejelinha.core.MemorySettingsIo.ops(io)
+    let io = mudae_crop.core.MemorySettingsIo.new()
+    let loaded = mudae_crop.core.load_settings(mut io, path)
+    assert loaded == mudae_crop.core.Settings.default()
+    let ops = mudae_crop.core.MemorySettingsIo.ops(io)
     assert ops.len() == 1u64
-    assert ops[0] == brejelinha.core.SettingsIoOp.Read { path: path.clone() }
+    assert ops[0] == mudae_crop.core.SettingsIoOp.Read { path: path.clone() }
 
-    let corrupt = brejelinha.core.MemorySettingsIo.new()
+    let corrupt = mudae_crop.core.MemorySettingsIo.new()
     corrupt.seed(path, "{broken")
-    assert brejelinha.core.load_settings(mut corrupt, path) == brejelinha.core.Settings.default()
+    assert mudae_crop.core.load_settings(mut corrupt, path) == mudae_crop.core.Settings.default()
 
-    let good = brejelinha.core.MemorySettingsIo.new()
+    let good = mudae_crop.core.MemorySettingsIo.new()
     let saved = full_settings()
-    good.seed(path, brejelinha.core.encode_settings(saved))
-    assert brejelinha.core.load_settings(mut good, path) == saved
+    good.seed(path, mudae_crop.core.encode_settings(saved))
+    assert mudae_crop.core.load_settings(mut good, path) == saved
 }

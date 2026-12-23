@@ -1,5 +1,5 @@
-/// Testes do esqueleto de `brejelinha.anim`.
-namespace brejelinha.anim
+/// Testes do esqueleto de `mudae_crop.anim`.
+namespace mudae_crop.anim
 
 test "anim declara os limites da linha do tempo" {
     assert MIN_FRAME_MS == 20u32

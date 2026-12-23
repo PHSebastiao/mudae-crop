@@ -1,4 +1,4 @@
-# Referências do render (`brejelinha.pixels`, issues #37 e #38)
+# Referências do render (`mudae_crop.pixels`, issues #37 e #38)
 
 PNGs RGBA8 em `packages/pixels/testdata/ref/`, gerados pelo `plan` +
 `render_frame_serial` completo (amostragem/preenchimento → nitidez → borda) a

@@ -1,0 +1,525 @@
+/// Paleta do recorte (spec §6, B2, issue #39).
+///
+/// A amostra é o próprio recorte desenhado pelo `plan` + `render_frame_serial`
+/// de `render.blood`, sem borda (`border.width = 0`), reduzido ao lado maior de
+/// até 128 px. O `plan` escolhe o nível `lod` da pirâmide cuja região do
+/// recorte ainda cobre o tamanho reduzido; `Pyramid.ensure(pl.lod)` gera só os
+/// níveis necessários e o desenho parte deles, sem reduzir a origem inteira.
+/// Cada quadro (até 60 espaçados em animações) entra no mesmo acumulador.
+///
+/// Os pixels contam por cobertura depois de compostos sobre a cor de
+/// preenchimento (`Doc.pad_color`) quando têm alfa; pixels transparentes são
+/// ignorados. As cores distintas são reunidas por distância euclidiana em
+/// Oklab, fundindo tons próximos com relaxamento do limiar até restarem pelo
+/// menos 4 cores (um quadro sólido devolve uma só). A seleção reserva 6 vagas
+/// dominantes e 3 vibrantes (pontuação por cromaticidade Oklab × cobertura) e
+/// preenche o resto por cobertura. O resultado começa sempre no branco fixo
+/// `#FFFFFF`, seguido das dominantes, das vibrantes e das sobras de
+/// preenchimento, no máximo 10 cores; a cor de preenchimento do documento
+/// acompanha em `Palette.pad_color`.
+namespace mudae_crop.pixels
+
+/// Mínimo de cores extraídas antes de relaxar a fusão de tons próximos.
+pub const MIN_PALETTE: u64 = 4u64
+/// Máximo de cores na paleta final, incluindo o branco fixo.
+pub const MAX_PALETTE: u64 = 10u64
+/// Lado maior da amostra do recorte, em pixels.
+pub const MAX_SAMPLE_SIDE: u32 = 128u32
+/// Máximo de quadros espaçados amostrados de uma animação.
+pub const MAX_SAMPLE_FRAMES: u32 = 60u32
+/// Atraso depois da última mudança antes de recalcular a paleta em segundo plano.
+/// O módulo é puro (sem relógio nem tarefas): o app agenda este atraso e chama
+/// `extract_palette`/`PaletteAccumulator` numa tarefa, fora do laço do ponteiro.
+pub const PALETTE_DEBOUNCE_MS: u32 = 150u32
+/// Cores distintas que chegam à fusão, das mais cobertas para as demais.
+pub const MAX_MERGE_COLORS: u64 = 16_384u64
+/// Representantes comparados por cor na fusão.
+pub const MAX_MERGE_COMPARISONS: u64 = 64u64
+
+/// Vagas reservadas para as cores dominantes (as mais cobertas).
+pub const DOMINANT_SLOTS: u64 = 6u64
+/// Vagas reservadas para as cores vibrantes.
+pub const VIBRANT_SLOTS: u64 = 3u64
+
+/// Limiar inicial de fusão em Oklab. O limiar cai pela metade até a paleta
+/// alcançar `MIN_PALETTE` cores.
+pub const MERGE_THRESHOLD: f64 = 0.04
+/// Piso do relaxamento: abaixo dele só cores praticamente idênticas fundem.
+pub const MERGE_MIN_THRESHOLD: f64 = 0.000_001
+/// Distância em Oklab abaixo da qual uma cor repetida não vira outra amostra.
+pub const DUPLICATE_DISTANCE: f64 = 0.045
+
+/// Cromaticidade mínima (Oklab) de uma cor vibrante.
+pub const ACCENT_MIN_CHROMA: f64 = 0.08
+/// Faixa de luminosidade Oklab aceita para uma cor vibrante.
+pub const ACCENT_MIN_LIGHTNESS: f64 = 0.10
+pub const ACCENT_MAX_LIGHTNESS: f64 = 0.97
+/// Expoente da cobertura na pontuação vibrante: uma área pequena e saturada
+/// ainda pontua, mas uma área maior da mesma saturação vence.
+pub const ACCENT_SCORE_EXPONENT: f64 = 0.35
+/// Faixas de matiz (30°) usadas para não repetir a mesma família de cor.
+pub const HUE_BINS: u64 = 12u64
+/// Cromaticidade mínima de uma dominante para ocupar uma faixa de matiz.
+pub const HUE_GUARD_CHROMA: f64 = 0.10
+
+/// Branco fixo que abre toda paleta (o padrão da borda e um reset fácil).
+pub const WHITE: mudae_crop.core.Rgb = mudae_crop.core.Rgb { r: 255u8, g: 255u8, b: 255u8 }
+
+/// `true` quando já passaram 150 ms desde a última mudança do documento. O app
+/// chama isto com o relógio da interface e agenda `extract_palette` numa tarefa
+/// em segundo plano, sem recalcular a cada evento do ponteiro.
+pub fn palette_refresh_due(last_change_ms: u64, now_ms: u64) -> bool {
+    if now_ms < last_change_ms { return false }
+    now_ms - last_change_ms >= PALETTE_DEBOUNCE_MS.to_u64()
+}
+
+/// Cor em coordenadas Oklab (Björn Ottosson): L em 0..=1 e a/b simétricos.
+@derive(Copy, Show)
+pub struct Oklab {
+    pub l: f64
+    pub a: f64
+    pub b: f64
+}
+
+/// Converte sRGB 0..=255 para Oklab: lineariza os canais (IEC 61966-2-1),
+/// aplica as matrizes LMS de Ottosson, extrai a raiz cúbica e volta para
+/// L/a/b. É a única conversão usada nas distâncias, na fusão e na saturação.
+pub fn Oklab.from_rgb(rgb: mudae_crop.core.Rgb) -> Oklab {
+    let r = palette_srgb_to_linear(rgb.r)
+    let g = palette_srgb_to_linear(rgb.g)
+    let b = palette_srgb_to_linear(rgb.b)
+    let l = 0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b
+    let m = 0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b
+    let s = 0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b
+    let l_ = std.f64.cbrt(l)
+    let m_ = std.f64.cbrt(m)
+    let s_ = std.f64.cbrt(s)
+    Oklab {
+        l: 0.210_454_255_3 * l_ + 0.793_617_785_0 * m_ - 0.004_072_046_8 * s_,
+        a: 1.977_998_495_1 * l_ - 2.428_592_205_0 * m_ + 0.450_593_709_9 * s_,
+        b: 0.025_904_037_1 * l_ + 0.782_771_766_2 * m_ - 0.808_675_766_0 * s_,
+    }
+}
+
+/// Distância euclidiana entre duas cores em Oklab.
+pub fn Oklab.distance(x: Oklab, y: Oklab) -> f64 {
+    let dl = x.l - y.l
+    let da = x.a - y.a
+    let db = x.b - y.b
+    std.f64.sqrt(dl * dl + da * da + db * db)
+}
+
+/// Cromaticidade (saturação perceptual) em Oklab: comprimento de (a, b).
+pub fn Oklab.chroma(x: Oklab) -> f64 {
+    std.f64.sqrt(x.a * x.a + x.b * x.b)
+}
+
+/// Matiz em graus, 0..360, a partir de (a, b) no plano Oklab.
+pub fn Oklab.hue_degrees(x: Oklab) -> f64 {
+    let deg = std.f64.atan2(x.b, x.a) * (180.0 / std.f64.PI)
+    if deg < 0.0 { deg + 360.0 } else { deg }
+}
+
+/// Faixa de matiz 0..11 (cada uma cobre 30°) ocupada pela cor.
+pub fn Oklab.hue_bin(x: Oklab) -> u64 {
+    let bin = std.f64.floor(x.hue_degrees() / (360.0 / HUE_BINS.to_f64())).to_u64()
+    bin % HUE_BINS
+}
+
+/// Papel da cor no resultado: o branco fixo, uma dominante, uma vibrante ou
+/// uma sobra de preenchimento por cobertura.
+@derive(Copy, Eq, Show)
+pub enum PaletteRole {
+    White
+    Dominant
+    Vibrant
+    Filler
+}
+
+/// Uma cor da paleta com a cobertura medida e a participação no total
+/// considerado pela fusão (0..1). O branco fixo tem cobertura e participação 0.
+@derive(Copy, Eq, Show)
+pub struct PaletteColor {
+    pub rgb: mudae_crop.core.Rgb
+    pub role: PaletteRole
+    pub count: u64
+    pub share: f64
+}
+
+/// Paleta final do recorte: cores em ordem (branco, dominantes, vibrantes,
+/// sobras de preenchimento), a cor de preenchimento do documento e os totais
+/// de pixels amostrados e considerados pela fusão.
+pub struct Palette {
+    pub colors: Vec<PaletteColor>
+    pub pad_color: mudae_crop.core.Rgb
+    pub sampled: u64
+    pub considered: u64
+}
+
+/// Representação hexadecimal `#RRGGBB` maiúscula de uma cor da paleta.
+pub fn PaletteColor.hex(c: PaletteColor) -> str {
+    palette_rgb_hex(c.rgb)
+}
+
+/// Quantidade de cores com o papel pedido.
+pub fn Palette.count_role(p: Palette, role: PaletteRole) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..p.colors.len() {
+        if p.colors[i].role == role { n += 1u64 }
+    }
+    n
+}
+
+/// Tamanho reduzido da amostra: lado maior no máximo 128 px, arredondado e
+/// nunca menor que 1. Uma origem pequena não é ampliada.
+pub fn reduced_sample_size(w: u32, h: u32) -> (u32, u32) {
+    let ww = if w == 0u32 { 1u32 } else { w }
+    let hh = if h == 0u32 { 1u32 } else { h }
+    let largest = std.num.max<u32>(ww, hh)
+    if largest <= MAX_SAMPLE_SIDE { return (ww, hh) }
+    let scale = MAX_SAMPLE_SIDE.to_f64() / largest.to_f64()
+    let nw = std.num.max<u32>(1u32, std.f64.round(ww.to_f64() * scale).to_u32())
+    let nh = std.num.max<u32>(1u32, std.f64.round(hh.to_f64() * scale).to_u32())
+    (nw, nh)
+}
+
+/// Até `limit` índices de quadro espaçados por igual em `frames`, incluindo o
+/// primeiro e o último, sem repetir. Com poucos quadros devolve todos.
+pub fn sample_frame_indices(frames: u32, limit: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if frames == 0u32 || limit == 0u32 { return out }
+    if frames <= limit {
+        for i in 0..frames { out.push(i) }
+        return out
+    }
+    if limit == 1u32 {
+        out.push(0u32)
+        return out
+    }
+    let step = (frames - 1u32).to_f64() / (limit - 1u32).to_f64()
+    let slot: u32 = 0u32
+    while slot < limit {
+        let raw = std.f64.round(slot.to_f64() * step).to_u32()
+        let idx = if raw >= frames { frames - 1u32 } else { raw }
+        if out.len() > 0u64 && out[out.len() - 1u64] == idx {
+            slot += 1u32
+            continue
+        }
+        out.push(idx)
+        slot += 1u32
+    }
+    out
+}
+
+priv fn palette_srgb_to_linear(v: u8) -> f64 {
+    let c = v.to_f64() / 255.0
+    if c <= 0.040_45 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn palette_rgb_hex(rgb: mudae_crop.core.Rgb) -> str {
+    let out: str = "#"
+    let channels: [u8; 3] = [rgb.r, rgb.g, rgb.b]
+    for channel in channels {
+        let hi: u8 = channel >> 4u8
+        let lo: u8 = channel & 15u8
+        out.push(std.text.from_scalar(palette_hex_digit(hi).to_u32()))
+        out.push(std.text.from_scalar(palette_hex_digit(lo).to_u32()))
+    }
+    out
+}
+
+priv fn palette_hex_digit(value: u8) -> u8 {
+    if value < 10u8 { 48u8 + value } else { 55u8 + value }
+}
+
+priv fn palette_is_near_white(rgb: mudae_crop.core.Rgb) -> bool {
+    rgb.r >= 245u8 && rgb.g >= 245u8 && rgb.b >= 245u8
+}
+
+/// Candidata ainda em contagem: cor, coordenada Oklab, peso e ordem de
+/// primeira aparição (desempate estável).
+@derive(Copy)
+priv struct ColorCluster {
+    rgb: mudae_crop.core.Rgb
+    lab: Oklab
+    count: u64
+    order: u64
+    role: PaletteRole
+}
+
+/// Candidata a vibrante com a pontuação já calculada.
+@derive(Copy)
+priv struct AccentPick {
+    index: u64
+    score: f64
+    count: u64
+    order: u64
+}
+
+priv fn palette_coverage_cmp(a: ColorCluster, b: ColorCluster) -> std.Ordering {
+    if a.count > b.count { return .Less }
+    if a.count < b.count { return .Greater }
+    if a.order < b.order { return .Less }
+    if a.order > b.order { return .Greater }
+    .Equal
+}
+
+priv fn palette_vibrant_score(c: ColorCluster) -> f64 {
+    let chroma = c.lab.chroma()
+    if chroma < ACCENT_MIN_CHROMA {
+        return 0.0
+    }
+    if c.lab.l < ACCENT_MIN_LIGHTNESS || c.lab.l > ACCENT_MAX_LIGHTNESS {
+        return 0.0
+    }
+    chroma * std.f64.pow(c.count.to_f64(), ACCENT_SCORE_EXPONENT)
+}
+
+priv fn palette_merge_clusters(clusters: [ColorCluster], threshold: f64) -> Vec<ColorCluster> {
+    let merged: Vec<ColorCluster> = Vec.with_capacity(clusters.len)
+    for ci in 0..clusters.len {
+        let color = clusters[ci]
+        let limit = std.num.min<u64>(merged.len(), MAX_MERGE_COMPARISONS)
+        let found: i64 = for k in 0..limit {
+            if Oklab.distance(merged[k].lab, color.lab) <= threshold {
+                break k.to_i64()
+            }
+        } else { -1i64 }
+        if found < 0i64 {
+            merged.push(color)
+        } else {
+            let idx = found.to_u64()
+            let rep = merged[idx]
+            merged[idx] = ColorCluster {
+                rgb: rep.rgb,
+                lab: rep.lab,
+                count: rep.count + color.count,
+                order: rep.order,
+                role: rep.role,
+            }
+        }
+    }
+    merged.sort_by(|a: ColorCluster, b: ColorCluster| -> std.Ordering { palette_coverage_cmp(a, b) })
+    merged
+}
+
+priv fn palette_select_swatches(clusters: [ColorCluster]) -> Vec<ColorCluster> {
+    let n = clusters.len
+    let selected: Vec<ColorCluster> = Vec.with_capacity(MAX_PALETTE)
+    let dominant_n = std.num.min<u64>(DOMINANT_SLOTS, n)
+    for i in 0..dominant_n {
+        let c = clusters[i]
+        selected.push(ColorCluster {
+            rgb: c.rgb, lab: c.lab, count: c.count, order: c.order, role: .Dominant,
+        })
+    }
+
+    let used_hues: u32 = 0u32
+    for i in 0..selected.len() {
+        if selected[i].lab.chroma() >= HUE_GUARD_CHROMA {
+            let bin = selected[i].lab.hue_bin().to_u32()
+            used_hues = used_hues | (1u32 << bin)
+        }
+    }
+
+    let accents: Vec<AccentPick> = Vec.with_capacity(n)
+    for i in 0..n {
+        let c = clusters[i]
+        let score = palette_vibrant_score(c)
+        if score > 0.0 {
+            accents.push(AccentPick { index: i, score, count: c.count, order: c.order })
+        }
+    }
+    accents.sort_by(|a: AccentPick, b: AccentPick| -> std.Ordering {
+        if a.score > b.score { return .Less }
+        if a.score < b.score { return .Greater }
+        if a.count > b.count { return .Less }
+        if a.count < b.count { return .Greater }
+        if a.order < b.order { return .Less }
+        if a.order > b.order { return .Greater }
+        .Equal
+    })
+
+    let accents_added: u64 = 0u64
+    for pick in accents {
+        if accents_added >= VIBRANT_SLOTS || selected.len() >= MAX_PALETTE { break }
+        let c = clusters[pick.index]
+        let bin = c.lab.hue_bin().to_u32()
+        if (used_hues & (1u32 << bin)) != 0u32 { continue }
+        let duplicate = for j in 0..selected.len() {
+            if Oklab.distance(selected[j].lab, c.lab) <= DUPLICATE_DISTANCE {
+                break true
+            }
+        } else { false }
+        if duplicate { continue }
+        selected.push(ColorCluster {
+            rgb: c.rgb, lab: c.lab, count: c.count, order: c.order, role: .Vibrant,
+        })
+        used_hues = used_hues | (1u32 << bin)
+        accents_added += 1u64
+    }
+
+    for i in 0..n {
+        if selected.len() >= MAX_PALETTE { break }
+        let c = clusters[i]
+        let duplicate = for j in 0..selected.len() {
+            if Oklab.distance(selected[j].lab, c.lab) <= DUPLICATE_DISTANCE {
+                break true
+            }
+        } else { false }
+        if duplicate { continue }
+        selected.push(ColorCluster {
+            rgb: c.rgb, lab: c.lab, count: c.count, order: c.order, role: .Filler,
+        })
+    }
+    selected
+}
+
+priv fn palette_build(
+    counts: std.Map<u32, u64>,
+    pad: mudae_crop.core.Rgb,
+    sampled: u64,
+) -> Palette {
+    let keys = counts.keys_view()
+    let vals = counts.values_view()
+    let n = keys.len()
+    let clusters: Vec<ColorCluster> = Vec.with_capacity(n)
+    for i in 0..n {
+        let key = keys[i]
+        let rgb = mudae_crop.core.Rgb {
+            r: ((key >> 16u32) & 255u32).to_u8(),
+            g: ((key >> 8u32) & 255u32).to_u8(),
+            b: (key & 255u32).to_u8(),
+        }
+        clusters.push(ColorCluster {
+            rgb,
+            lab: Oklab.from_rgb(rgb),
+            count: vals[i],
+            order: i,
+            role: .Filler,
+        })
+    }
+    clusters.sort_by(|a: ColorCluster, b: ColorCluster| -> std.Ordering { palette_coverage_cmp(a, b) })
+    if clusters.len() > MAX_MERGE_COLORS {
+        clusters.truncate(MAX_MERGE_COLORS)
+    }
+    let considered: u64 = 0u64
+    for i in 0..clusters.len() {
+        considered += clusters[i].count
+    }
+
+    let white = PaletteColor { rgb: WHITE, role: .White, count: 0u64, share: 0.0 }
+    if considered == 0u64 || clusters.len() == 0u64 {
+        let colors: Vec<PaletteColor> = [white]
+        return Palette { colors, pad_color: pad, sampled, considered }
+    }
+
+    let threshold = MERGE_THRESHOLD
+    let merged = palette_merge_clusters(clusters.view_of(), threshold)
+    while merged.len() < MIN_PALETTE && threshold > 0.0 {
+        threshold = threshold * 0.5
+        if threshold < MERGE_MIN_THRESHOLD { threshold = 0.0 }
+        merged = palette_merge_clusters(clusters.view_of(), threshold)
+        if threshold == 0.0 { break }
+    }
+    let selected = palette_select_swatches(merged.view_of())
+    let colors: Vec<PaletteColor> = Vec.with_capacity(MAX_PALETTE)
+    colors.push(white)
+    let kept: u64 = 0u64
+    for i in 0..selected.len() {
+        if kept >= MAX_PALETTE - 1u64 { break }
+        let c = selected[i]
+        if palette_is_near_white(c.rgb) { continue }
+        let share = c.count.to_f64() / considered.to_f64()
+        colors.push(PaletteColor { rgb: c.rgb, role: c.role, count: c.count, share })
+        kept += 1u64
+    }
+    Palette { colors, pad_color: pad, sampled, considered }
+}
+
+/// Acumulador de quadros da paleta: conta cores distintas por cobertura,
+/// compostas sobre a cor de preenchimento, e guarda o total amostrado.
+pub struct PaletteAccumulator {
+    pad: mudae_crop.core.Rgb
+    counts: std.Map<u32, u64>
+    sampled: u64
+}
+
+pub fn PaletteAccumulator.new(pad: mudae_crop.core.Rgb) -> PaletteAccumulator {
+    PaletteAccumulator { pad, counts: std.Map.new<u32, u64>(), sampled: 0u64 }
+}
+
+/// Conta um raster já renderizado (RGBA8 reto) no acumulador. Pixels com alfa
+/// zero são ignorados; os semitransparentes são compostos sobre `pad`.
+pub fn PaletteAccumulator.add_frame(mut acc: PaletteAccumulator, view: PixelsView) {
+    let total = view.w.to_u64() * view.h.to_u64()
+    let available = view.pixels.len() / 4u64
+    let pixels = std.num.min<u64>(total, available)
+    let src = view.pixels
+    let pad = acc.pad
+    let i: u64 = 0u64
+    while i < pixels {
+        let at = i * 4u64
+        let a = src[at + 3u64].to_u32()
+        if a != 0u32 {
+            let inv = 255u32 - a
+            let r = ((src[at].to_u32() * a + pad.r.to_u32() * inv + 127u32) / 255u32).to_u8()
+            let g = ((src[at + 1u64].to_u32() * a + pad.g.to_u32() * inv + 127u32) / 255u32).to_u8()
+            let b = ((src[at + 2u64].to_u32() * a + pad.b.to_u32() * inv + 127u32) / 255u32).to_u8()
+            let key = (r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()
+            match acc.counts.lookup(key) {
+                .Some(old) => { acc.counts.insert(key, old + 1u64) },
+                .None => { acc.counts.insert(key, 1u64) },
+            }
+            acc.sampled += 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Renderiza o recorte sem borda, no tamanho reduzido da paleta, e conta o
+/// quadro no acumulador. Usa o plano final do render (Lanczos na redução,
+/// bicúbica na ampliação) e o nível `lod` da pirâmide que cobre a amostra.
+pub fn PaletteAccumulator.add_crop(
+    mut acc: PaletteAccumulator,
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
+    mut pyramid: Pyramid,
+) {
+    let clean = doc.normalize(info)
+    clean.border.width = 0u32
+    let (native_w, native_h) = mudae_crop.core.native_size(clean.crop.rect)
+    let (w, h) = reduced_sample_size(native_w, native_h)
+    let pl = plan(clean, info, w, h)
+    pyramid.ensure(pl.lod)
+    let out = Pixels.empty(w, h)
+    render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+    acc.add_frame(out.view())
+}
+
+/// Fecha a paleta a partir do acumulado.
+pub fn PaletteAccumulator.finish(move acc: PaletteAccumulator) -> Palette {
+    palette_build(acc.counts, acc.pad, acc.sampled)
+}
+
+/// Paleta de um raster já pronto (uma composição RGBA8 reta).
+pub fn Palette.from_pixels(view: PixelsView, pad: mudae_crop.core.Rgb) -> Palette {
+    let acc = PaletteAccumulator.new(pad)
+    acc.add_frame(view)
+    acc.finish()
+}
+
+/// Paleta de um quadro estático: renderiza o recorte sem borda no tamanho
+/// reduzido usando o `plan`/`render_frame_serial` existentes e o LOD da
+/// pirâmide, e devolve a paleta final na ordem branco → dominantes →
+/// vibrantes → sobras de preenchimento, com a cor de preenchimento em
+/// `Palette.pad_color`.
+pub fn extract_palette(
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
+    mut pyramid: Pyramid,
+) -> Palette {
+    let acc = PaletteAccumulator.new(doc.pad_color)
+    acc.add_crop(doc, info, mut pyramid)
+    acc.finish()
+}

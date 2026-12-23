@@ -1,4 +1,4 @@
-/// `brejelinha.anim`: leitores de animação, linha do tempo e cache (spec §7).
+/// `mudae_crop.anim`: leitores de animação, linha do tempo e cache (spec §7).
 ///
 /// Esqueleto da issue #29. Stubs do que vem depois:
 /// - Etapa 3: leitores de WebP e APNG, linha do tempo em grade de 10 ms,
@@ -6,7 +6,7 @@
 ///   teto de 128 MB (A1–A4, §6);
 /// - Etapa 3: vídeo opcional via `ffprobe`/`ffmpeg` com taxa até 50 fps (A5);
 /// - Etapa 6: feedback de programa auxiliar ausente (§13).
-namespace brejelinha.anim
+namespace mudae_crop.anim
 
 /// Duração mínima de um quadro na linha do tempo (spec §7).
 pub const MIN_FRAME_MS: u32 = 20u32

@@ -1,24 +1,10 @@
-/// Placeholder do gancho de desempenho (issue #29, spec §15).
+/// Ganchos de desempenho do core (issue #29, spec §15).
 ///
-/// O CI chama `blood bench --compare` contra a revisão anterior. Até a
-/// Etapa 1 trazer os benchmarks reais (renderFrame, paleta, PNG, GIF), esta
-/// função pública `bench_*` só exercita o driver de medição com um laço de
-/// trabalho fixo por iteração. O retorno é constante (o checksum não muda
-/// quando a calibração varia o total de iterações) e `@budget` garante que o
-/// laço aquecido não aloca.
-namespace brejelinha.core
-
-@budget(max_heap_allocs: 0)
-pub fn bench_skeleton_loop(mut b: std.perf.Bencher) -> u64 {
-    let state: u64 = 0x9E37_79B9_7F4A_7C15u64
-    while b.step() {
-        let i: u64 = 0u64
-        while i < 16u64 {
-            state = (state ^ (state >> 30u64)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64)
-            state = (state ^ (state >> 27u64)).wrapping_mul(0x94D0_49BB_1331_11EBu64)
-            i = i + 1u64
-        }
-        let _ = state.black_box()
-    }
-    0x1234_5678_9ABC_DEF0u64
-}
+/// O placeholder `bench_skeleton_loop` foi aposentado quando a Etapa 1
+/// trouxe os benchmarks reais (`packages/pixels/bench.blood`: prévia 0,5 MP
+/// e filtro final do card). Medir laços sintéticos de dezenas de nanossegundos
+/// no CI só produzia falso alarme: o `ci/bench-compare.sh` agora ignora
+/// medianas abaixo de 100 µs (piso de ruído do runner). Benchmarks deste
+/// pacote voltam quando o core tiver trabalho mensurável de verdade
+/// (normalização de Doc em lote, nomes de exportação etc.).
+namespace mudae_crop.core

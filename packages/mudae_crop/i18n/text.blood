@@ -1,7 +1,7 @@
 /// Frases ainda não resolvidas: uma `TextRef` guarda a chave e os parâmetros,
 /// nunca uma língua. Assim uma frase já na tela (aviso, erro, rótulo) é
 /// resolvida de novo no `draw` seguinte e a troca de idioma a repinta na hora.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 /// Valor de um parâmetro nomeado. Texto já formatado ou outra `TextRef`, que é
 /// resolvida no mesmo idioma da frase que a contém.

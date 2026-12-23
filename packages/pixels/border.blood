@@ -6,7 +6,7 @@
 /// A borda é desenhada para dentro e sempre por último, depois de o transform
 /// da amostragem ter sido restaurado — por isso não inclina com a rotação.
 /// Quando os lados opostos se encontram, o quadro inteiro vira a cor da borda.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 @inline(always)
 @overflow(wrap)

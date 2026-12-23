@@ -1,7 +1,7 @@
 /// Testes dos estágios de nitidez e borda (issue #38, spec §6).
-namespace brejelinha.pixels.tests
+namespace mudae_crop.pixels.tests
 
-priv fn stage_solid(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> brejelinha.pixels.Pixels {
+priv fn stage_solid(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> mudae_crop.pixels.Pixels {
     let total = w.to_u64() * h.to_u64()
     let data: Vec<u8> = Vec.filled(total * 4u64, 0u8)
     let i: u64 = 0u64
@@ -12,10 +12,10 @@ priv fn stage_solid(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> brejelinha.pi
         data[i * 4u64 + 3u64] = a
         i += 1u64
     }
-    brejelinha.pixels.Pixels.new(w, h, move data)
+    mudae_crop.pixels.Pixels.new(w, h, move data)
 }
 
-priv fn stage_pattern(w: u32, h: u32) -> brejelinha.pixels.Pixels {
+priv fn stage_pattern(w: u32, h: u32) -> mudae_crop.pixels.Pixels {
     let total = w.to_u64() * h.to_u64()
     let data: Vec<u8> = Vec.filled(total * 4u64, 0u8)
     let y: u64 = 0u64
@@ -33,44 +33,44 @@ priv fn stage_pattern(w: u32, h: u32) -> brejelinha.pixels.Pixels {
         }
         y += 1u64
     }
-    brejelinha.pixels.Pixels.new(w, h, move data)
+    mudae_crop.pixels.Pixels.new(w, h, move data)
 }
 
 priv fn stage_render(
-    mut pyr: brejelinha.pixels.Pyramid,
-    doc: brejelinha.core.Doc,
-    info: brejelinha.core.SourceInfo,
+    mut pyr: mudae_crop.pixels.Pyramid,
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
     ow: u32,
     oh: u32,
-) -> brejelinha.pixels.Pixels {
+) -> mudae_crop.pixels.Pixels {
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, ow, oh)
+    let pl = mudae_crop.pixels.plan(clean, info, ow, oh)
     pyr.ensure(pl.lod)
-    let out = brejelinha.pixels.Pixels.empty(ow, oh)
-    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    let out = mudae_crop.pixels.Pixels.empty(ow, oh)
+    mudae_crop.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
     out
 }
 
 priv fn stage_render_plan(
-    mut pyr: brejelinha.pixels.Pyramid,
-    info: brejelinha.core.SourceInfo,
-    pl: brejelinha.pixels.RenderPlan,
+    mut pyr: mudae_crop.pixels.Pyramid,
+    info: mudae_crop.core.SourceInfo,
+    pl: mudae_crop.pixels.RenderPlan,
     ow: u32,
     oh: u32,
-) -> brejelinha.pixels.Pixels {
+) -> mudae_crop.pixels.Pixels {
     pyr.ensure(pl.lod)
-    let out = brejelinha.pixels.Pixels.empty(ow, oh)
-    brejelinha.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+    let out = mudae_crop.pixels.Pixels.empty(ow, oh)
+    mudae_crop.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
     out
 }
 
-priv fn stage_byte(p: brejelinha.pixels.Pixels, x: u32, y: u32, c: u32) -> u8 {
+priv fn stage_byte(p: mudae_crop.pixels.Pixels, x: u32, y: u32, c: u32) -> u8 {
     let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4u64 + c.to_u64()
     p.pixels[i]
 }
 
 priv fn stage_is_rgba(
-    p: brejelinha.pixels.Pixels,
+    p: mudae_crop.pixels.Pixels,
     x: u32,
     y: u32,
     r: u8,
@@ -105,10 +105,10 @@ priv fn stage_channel(c: u8, sum_c: u64, sum_a: u64, amount: u8) -> u8 {
 /// Referência escalar do desfoque em caixa com clamp nas bordas e peso de
 /// alfa (O(raio²) por pixel, só para testar o deslizante O(1)).
 priv fn stage_unsharp_naive(
-    base: brejelinha.pixels.Pixels,
+    base: mudae_crop.pixels.Pixels,
     radius: u32,
     amount: u8,
-) -> brejelinha.pixels.Pixels {
+) -> mudae_crop.pixels.Pixels {
     let w = base.w
     let h = base.h
     let data: Vec<u8> = base.pixels.clone()
@@ -148,35 +148,35 @@ priv fn stage_unsharp_naive(
         }
         y += 1u32
     }
-    brejelinha.pixels.Pixels.new(w, h, move data)
+    mudae_crop.pixels.Pixels.new(w, h, move data)
 }
 
 test "sharpen: radius follows output/crop scale (round, min 1)" {
-    let info = brejelinha.core.SourceInfo.still(450u32, 700u32)
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Mudae
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    let info = mudae_crop.core.SourceInfo.still(450u32, 700u32)
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Mudae
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
     let base = doc.normalize(info)
-    let p1 = brejelinha.pixels.plan(base, info, 450u32, 700u32)
+    let p1 = mudae_crop.pixels.plan(base, info, 450u32, 700u32)
     assert p1.sharpen_radius == 1u32
     let z2 = doc.clone()
-    z2.crop.rect = brejelinha.core.RectF { x: 112.5, y: 175.0, w: 225.0, h: 350.0 }
+    z2.crop.rect = mudae_crop.core.RectF { x: 112.5, y: 175.0, w: 225.0, h: 350.0 }
     let c2 = z2.normalize(info)
-    let p2 = brejelinha.pixels.plan(c2, info, 450u32, 700u32)
+    let p2 = mudae_crop.pixels.plan(c2, info, 450u32, 700u32)
     assert p2.sharpen_radius == 2u32
     let z4 = doc.clone()
-    z4.crop.rect = brejelinha.core.RectF { x: 168.75, y: 262.5, w: 112.5, h: 175.0 }
+    z4.crop.rect = mudae_crop.core.RectF { x: 168.75, y: 262.5, w: 112.5, h: 175.0 }
     let c4 = z4.normalize(info)
-    let p4 = brejelinha.pixels.plan(c4, info, 450u32, 700u32)
+    let p4 = mudae_crop.pixels.plan(c4, info, 450u32, 700u32)
     assert p4.sharpen_radius == 4u32
     // Stretch uses the larger axis for the radius (original max(scaleX, scaleY)).
-    let info2 = brejelinha.core.SourceInfo.still(64u32, 64u32)
-    let st = brejelinha.core.Doc.default()
-    st.ratio = brejelinha.core.Ratio.Square
-    st.crop.mode = brejelinha.core.ScaleMode.Fit
-    st.crop.rect = brejelinha.core.RectF { x: 24.0, y: 24.0, w: 16.0, h: 16.0 }
+    let info2 = mudae_crop.core.SourceInfo.still(64u32, 64u32)
+    let st = mudae_crop.core.Doc.default()
+    st.ratio = mudae_crop.core.Ratio.Square
+    st.crop.mode = mudae_crop.core.ScaleMode.Fit
+    st.crop.rect = mudae_crop.core.RectF { x: 24.0, y: 24.0, w: 16.0, h: 16.0 }
     let cst = st.normalize(info2)
-    let pst = brejelinha.pixels.plan_quality(cst, info2, 48u32, 24u32, .Final)
+    let pst = mudae_crop.pixels.plan_quality(cst, info2, 48u32, 24u32, .Final)
     assert pst.sharpen_radius == 3u32
 }
 
@@ -196,21 +196,21 @@ test "sharpen: 0 leaves the raster byte-identical and 100 darkens/lightens edges
         }
         y += 1u32
     }
-    let py = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(9u32, 5u32, move data))
-    let info = brejelinha.core.SourceInfo.still(9u32, 5u32)
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Custom { w: 9u32, h: 5u32 }
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 9u32, h: 5u32, locked: false }
+    let py = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.new(9u32, 5u32, move data))
+    let info = mudae_crop.core.SourceInfo.still(9u32, 5u32)
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Custom { w: 9u32, h: 5u32 }
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 9u32, h: 5u32, locked: false }
     doc.border.width = 0u32
     let clean0 = doc.normalize(info)
-    let pl0 = brejelinha.pixels.plan(clean0, info, 9u32, 5u32)
+    let pl0 = mudae_crop.pixels.plan(clean0, info, 9u32, 5u32)
     assert pl0.sharpness == 0u8 && !pl0.sharpen_enabled
     let zero = stage_render_plan(mut py, info, pl0, 9u32, 5u32)
     let doc100 = doc.clone()
     doc100.sharpness = 100u8
     let c100 = doc100.normalize(info)
-    let pl100 = brejelinha.pixels.plan(c100, info, 9u32, 5u32)
+    let pl100 = mudae_crop.pixels.plan(c100, info, 9u32, 5u32)
     assert pl100.sharpen_enabled && pl100.sharpen_radius == 1u32
     let sharp = stage_render_plan(mut py, info, pl100, 9u32, 5u32)
     assert stage_byte(zero, 3u32, 2u32, 0u32) == 40u8
@@ -231,24 +231,24 @@ test "sharpen: 0 leaves the raster byte-identical and 100 darkens/lightens edges
 }
 
 test "sharpen: sliding alpha-weighted box matches naive O(r^2) at radii 1, 2, 4" {
-    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
+    let info = mudae_crop.core.SourceInfo.still(32u32, 32u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
     let radii: [u32; 3] = [1u32, 2u32, 4u32]
     for idx in 0..3u64 {
         let radius = radii[idx]
-        let doc0 = brejelinha.core.Doc.default()
-        doc0.ratio = brejelinha.core.Ratio.Square
-        doc0.crop.mode = brejelinha.core.ScaleMode.Fit
-        doc0.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+        let doc0 = mudae_crop.core.Doc.default()
+        doc0.ratio = mudae_crop.core.Ratio.Square
+        doc0.crop.mode = mudae_crop.core.ScaleMode.Fit
+        doc0.out = mudae_crop.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
         doc0.border.width = 0u32
         let size = 32.0 / radius.to_f64()
         let off = (32.0 - size) / 2.0
-        doc0.crop.rect = brejelinha.core.RectF { x: off, y: off, w: size, h: size }
+        doc0.crop.rect = mudae_crop.core.RectF { x: off, y: off, w: size, h: size }
         let base = stage_render(mut py, doc0, info, 32u32, 32u32)
         let doc1 = doc0.clone()
         doc1.sharpness = 100u8
         let clean = doc1.normalize(info)
-        let pl = brejelinha.pixels.plan(clean, info, 32u32, 32u32)
+        let pl = mudae_crop.pixels.plan(clean, info, 32u32, 32u32)
         assert pl.sharpen_radius == radius
         let actual = stage_render_plan(mut py, info, pl, 32u32, 32u32)
         let expected = stage_unsharp_naive(base, radius, 100u8)
@@ -265,16 +265,16 @@ test "sharpen: transparent neighbours do not darken opaque edges and alpha is un
         0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 128u8,
         0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 128u8,
     ]
-    let py = brejelinha.pixels.Pyramid.new(brejelinha.pixels.Pixels.new(4u32, 2u32, move data))
-    let info = brejelinha.core.SourceInfo.still(4u32, 2u32)
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Custom { w: 4u32, h: 2u32 }
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 4u32, h: 2u32, locked: false }
+    let py = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.new(4u32, 2u32, move data))
+    let info = mudae_crop.core.SourceInfo.still(4u32, 2u32)
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Custom { w: 4u32, h: 2u32 }
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 4u32, h: 2u32, locked: false }
     doc.border.width = 0u32
     doc.sharpness = 100u8
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, 4u32, 2u32)
+    let pl = mudae_crop.pixels.plan(clean, info, 4u32, 2u32)
     let out = stage_render_plan(mut py, info, pl, 4u32, 2u32)
     assert stage_byte(out, 0u32, 0u32, 3u32) == 0u8
     assert stage_byte(out, 1u32, 0u32, 3u32) == 0u8
@@ -288,15 +288,15 @@ test "sharpen: transparent neighbours do not darken opaque edges and alpha is un
 }
 
 test "border: default 1x card and 2x card strokes 1 and 2 px from the card reference" {
-    let info = brejelinha.core.SourceInfo.still(450u32, 700u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_solid(450u32, 700u32, 40u8, 80u8, 120u8, 255u8))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Mudae
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 128u8 }
+    let info = mudae_crop.core.SourceInfo.still(450u32, 700u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_solid(450u32, 700u32, 40u8, 80u8, 120u8, 255u8))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Mudae
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.border.color = mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 128u8 }
     // Card 1x: 225x350, stroke 1.
     let c1 = doc.normalize(info)
-    let p1 = brejelinha.pixels.plan(c1, info, 225u32, 350u32)
+    let p1 = mudae_crop.pixels.plan(c1, info, 225u32, 350u32)
     assert p1.border_stroke == 1u32 && p1.draw_border
     let one = stage_render_plan(mut py, info, p1, 225u32, 350u32)
     assert stage_is_rgba(one, 0u32, 0u32, 255u8, 0u8, 128u8, 255u8)
@@ -306,7 +306,7 @@ test "border: default 1x card and 2x card strokes 1 and 2 px from the card refer
     assert stage_is_rgba(one, 1u32, 1u32, 40u8, 80u8, 120u8, 255u8)
     assert stage_is_rgba(one, 112u32, 175u32, 40u8, 80u8, 120u8, 255u8)
     // Card 2x: 450x700, stroke 2.
-    let p2 = brejelinha.pixels.plan(c1, info, 450u32, 700u32)
+    let p2 = mudae_crop.pixels.plan(c1, info, 450u32, 700u32)
     assert p2.border_stroke == 2u32
     let two = stage_render_plan(mut py, info, p2, 450u32, 700u32)
     assert stage_is_rgba(two, 0u32, 0u32, 255u8, 0u8, 128u8, 255u8)
@@ -319,15 +319,15 @@ test "border: default 1x card and 2x card strokes 1 and 2 px from the card refer
 }
 
 test "border: non-Mudae reference is the native crop width" {
-    let info = brejelinha.core.SourceInfo.still(8u32, 8u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_solid(8u32, 8u32, 10u8, 20u8, 30u8, 255u8))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Square
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
-    doc.border.color = brejelinha.core.Rgb { r: 0u8, g: 255u8, b: 0u8 }
+    let info = mudae_crop.core.SourceInfo.still(8u32, 8u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_solid(8u32, 8u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
+    doc.border.color = mudae_crop.core.Rgb { r: 0u8, g: 255u8, b: 0u8 }
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, 16u32, 16u32)
+    let pl = mudae_crop.pixels.plan(clean, info, 16u32, 16u32)
     // Crop width 8 at 16 px -> width 1 scales to stroke 2.
     assert pl.border_stroke == 2u32
     let out = stage_render_plan(mut py, info, pl, 16u32, 16u32)
@@ -335,26 +335,26 @@ test "border: non-Mudae reference is the native crop width" {
     assert stage_is_rgba(out, 1u32, 1u32, 0u8, 255u8, 0u8, 255u8)
     assert stage_is_rgba(out, 2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
     // Mudae landscape uses its own 1x card width (350).
-    let info_land = brejelinha.core.SourceInfo.still(700u32, 450u32)
-    let d2 = brejelinha.core.Doc.default()
-    d2.ratio = brejelinha.core.Ratio.MudaeLandscape
+    let info_land = mudae_crop.core.SourceInfo.still(700u32, 450u32)
+    let d2 = mudae_crop.core.Doc.default()
+    d2.ratio = mudae_crop.core.Ratio.MudaeLandscape
     let c2 = d2.normalize(info_land)
-    let pl2 = brejelinha.pixels.plan(c2, info_land, 700u32, 450u32)
+    let pl2 = mudae_crop.pixels.plan(c2, info_land, 700u32, 450u32)
     assert pl2.border_stroke == 2u32
 }
 
 test "border: opposite sides meeting fills the whole frame, just before does not" {
-    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_solid(32u32, 32u32, 10u8, 20u8, 30u8, 255u8))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Square
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
-    doc.border.color = brejelinha.core.Rgb { r: 200u8, g: 30u8, b: 90u8 }
+    let info = mudae_crop.core.SourceInfo.still(32u32, 32u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_solid(32u32, 32u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 16u32, h: 16u32, locked: false }
+    doc.border.color = mudae_crop.core.Rgb { r: 200u8, g: 30u8, b: 90u8 }
     // Native crop width 32, output 16: width 16 gives stroke 8 (2*8 >= 16).
     doc.border.width = 16u32
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, 16u32, 16u32)
+    let pl = mudae_crop.pixels.plan(clean, info, 16u32, 16u32)
     assert pl.border_stroke == 8u32
     let out = stage_render_plan(mut py, info, pl, 16u32, 16u32)
     let i: u64 = 0u64
@@ -370,7 +370,7 @@ test "border: opposite sides meeting fills the whole frame, just before does not
     let doc2 = doc.clone()
     doc2.border.width = 14u32
     let c2 = doc2.normalize(info)
-    let pl2 = brejelinha.pixels.plan(c2, info, 16u32, 16u32)
+    let pl2 = mudae_crop.pixels.plan(c2, info, 16u32, 16u32)
     assert pl2.border_stroke == 7u32
     let out2 = stage_render_plan(mut py, info, pl2, 16u32, 16u32)
     assert stage_is_rgba(out2, 0u32, 0u32, 200u8, 30u8, 90u8, 255u8)
@@ -380,23 +380,23 @@ test "border: opposite sides meeting fills the whole frame, just before does not
 }
 
 test "border: drawn last and straight with a 90 degree source rotation" {
-    let info = brejelinha.core.SourceInfo.still(64u32, 64u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_pattern(64u32, 64u32))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Square
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
-    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+    let info = mudae_crop.core.SourceInfo.still(64u32, 64u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_pattern(64u32, 64u32))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+    doc.border.color = mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
     doc.sharpness = 100u8
     let t: u8 = 0u8
     while t < 2u8 {
         let d = doc.clone()
         d.crop.quarter_turns = if t == 0u8 { 0u8 } else { 1u8 }
         let clean = d.normalize(info)
-        let pl = brejelinha.pixels.plan(clean, info, 32u32, 32u32)
+        let pl = mudae_crop.pixels.plan(clean, info, 32u32, 32u32)
         assert pl.border_stroke == 1u32
         let out = stage_render_plan(mut py, info, pl, 32u32, 32u32)
-        let bcol = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+        let bcol = mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
         let x: u32 = 0u32
         while x < 32u32 {
             assert stage_is_rgba(out, x, 0u32, bcol.r, bcol.g, bcol.b, 255u8)
@@ -416,28 +416,28 @@ test "border: drawn last and straight with a 90 degree source rotation" {
 }
 
 test "border: draw_border=false and plan_with_border(false) match width 0" {
-    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Square
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
-    doc.out = brejelinha.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
-    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
+    let info = mudae_crop.core.SourceInfo.still(32u32, 32u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_pattern(32u32, 32u32))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    doc.out = mudae_crop.core.OutSize.Custom { w: 32u32, h: 32u32, locked: false }
+    doc.border.color = mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 64u8 }
     doc.sharpness = 80u8
     let clean = doc.normalize(info)
     let no_border = doc.clone()
     no_border.border.width = 0u32
     let c0 = no_border.normalize(info)
-    let final_expected: brejelinha.pixels.Pixels = brejelinha.pixels.Pixels.empty(0u32, 0u32)
+    let final_expected: mudae_crop.pixels.Pixels = mudae_crop.pixels.Pixels.empty(0u32, 0u32)
     for quality in 0..2u32 {
         let q = if quality == 0u32 {
-            brejelinha.pixels.RenderQuality.Preview
+            mudae_crop.pixels.RenderQuality.Preview
         } else {
-            brejelinha.pixels.RenderQuality.Final
+            mudae_crop.pixels.RenderQuality.Final
         }
-        let pl0 = brejelinha.pixels.plan_quality(c0, info, 32u32, 32u32, q)
+        let pl0 = mudae_crop.pixels.plan_quality(c0, info, 32u32, 32u32, q)
         let expected = stage_render_plan(mut py, info, pl0, 32u32, 32u32)
-        let pl = brejelinha.pixels.plan_quality_with_border(clean, info, 32u32, 32u32, q, false)
+        let pl = mudae_crop.pixels.plan_quality_with_border(clean, info, 32u32, 32u32, q, false)
         assert !pl.draw_border && pl.border_stroke == 0u32
         let out = stage_render_plan(mut py, info, pl, 32u32, 32u32)
         let i: u64 = 0u64
@@ -447,7 +447,7 @@ test "border: draw_border=false and plan_with_border(false) match width 0" {
         }
         if quality == 1u32 { final_expected = expected }
     }
-    let plf = brejelinha.pixels.plan_with_border(clean, info, 32u32, 32u32, false)
+    let plf = mudae_crop.pixels.plan_with_border(clean, info, 32u32, 32u32, false)
     assert !plf.draw_border && plf.border_stroke == 0u32
     let out2 = stage_render_plan(mut py, info, plf, 32u32, 32u32)
     let i2: u64 = 0u64
@@ -458,52 +458,52 @@ test "border: draw_border=false and plan_with_border(false) match width 0" {
 }
 
 test "border: default is white 1 px and stroke rounding is half-up" {
-    let info = brejelinha.core.SourceInfo.still(64u32, 64u32)
-    let py = brejelinha.pixels.Pyramid.new(stage_solid(64u32, 64u32, 10u8, 20u8, 30u8, 255u8))
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Mudae
-    doc.crop.mode = brejelinha.core.ScaleMode.Fit
+    let info = mudae_crop.core.SourceInfo.still(64u32, 64u32)
+    let py = mudae_crop.pixels.Pyramid.new(stage_solid(64u32, 64u32, 10u8, 20u8, 30u8, 255u8))
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Mudae
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
     let clean = doc.normalize(info)
-    let pl = brejelinha.pixels.plan(clean, info, 225u32, 350u32)
-    assert pl.border_stroke == 1u32 && pl.border_color == brejelinha.core.Rgb.white()
+    let pl = mudae_crop.pixels.plan(clean, info, 225u32, 350u32)
+    assert pl.border_stroke == 1u32 && pl.border_color == mudae_crop.core.Rgb.white()
     let out = stage_render_plan(mut py, info, pl, 225u32, 350u32)
     assert stage_is_rgba(out, 0u32, 0u32, 255u8, 255u8, 255u8, 255u8)
     assert stage_is_rgba(out, 224u32, 349u32, 255u8, 255u8, 255u8, 255u8)
     assert stage_is_rgba(out, 1u32, 1u32, 10u8, 20u8, 30u8, 255u8)
-    assert brejelinha.pixels.border_stroke_for(1u32, 800u32, 225u32) == 4u32
-    assert brejelinha.pixels.border_stroke_for(2u32, 225u32, 225u32) == 2u32
-    assert brejelinha.pixels.border_stroke_for(0u32, 800u32, 225u32) == 0u32
+    assert mudae_crop.pixels.border_stroke_for(1u32, 800u32, 225u32) == 4u32
+    assert mudae_crop.pixels.border_stroke_for(2u32, 225u32, 225u32) == 2u32
+    assert mudae_crop.pixels.border_stroke_for(0u32, 800u32, 225u32) == 0u32
 }
 
 @budget(max_heap_allocs: 0)
 priv fn stage_budget_preview(
-    doc: brejelinha.core.Doc,
-    info: brejelinha.core.SourceInfo,
-    pyramid: brejelinha.pixels.Pyramid,
-    mut out: brejelinha.pixels.Pixels,
+    doc: mudae_crop.core.Doc,
+    info: mudae_crop.core.SourceInfo,
+    pyramid: mudae_crop.pixels.Pyramid,
+    mut out: mudae_crop.pixels.Pixels,
 ) -> u64 {
-    let pl = brejelinha.pixels.plan_quality(doc, info, 160u32, 90u32, .Preview)
-    brejelinha.pixels.render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
+    let pl = mudae_crop.pixels.plan_quality(doc, info, 160u32, 90u32, .Preview)
+    mudae_crop.pixels.render_frame_serial(pl, pyramid.view_at(pl.lod), mut out)
     out.pixels[0].to_u64()
 }
 
 @budget(max_heap_allocs: 0)
 priv fn stage_budget_serial(
-    pl: brejelinha.pixels.RenderPlan,
-    src: brejelinha.pixels.PixelsView,
-    mut out: brejelinha.pixels.Pixels,
+    pl: mudae_crop.pixels.RenderPlan,
+    src: mudae_crop.pixels.PixelsView,
+    mut out: mudae_crop.pixels.Pixels,
 ) -> u64 {
-    brejelinha.pixels.render_frame_serial(pl, src, mut out)
+    mudae_crop.pixels.render_frame_serial(pl, src, mut out)
     out.pixels[0].to_u64()
 }
 
 @budget(max_heap_allocs: 0)
 priv fn stage_budget_parallel(
-    pl: brejelinha.pixels.RenderPlan,
-    src: brejelinha.pixels.PixelsView,
-    mut out: brejelinha.pixels.Pixels,
+    pl: mudae_crop.pixels.RenderPlan,
+    src: mudae_crop.pixels.PixelsView,
+    mut out: mudae_crop.pixels.Pixels,
 ) -> u64 needs { std.tasks.Tasks } {
-    brejelinha.pixels.render_frame(pl, src, mut out)
+    mudae_crop.pixels.render_frame(pl, src, mut out)
     out.pixels[0].to_u64()
 }
 
@@ -521,35 +521,35 @@ test "stages: warmed sharpen and border render allocate nothing and parallel mat
         }
         y += 1u32
     }
-    let px = brejelinha.pixels.Pixels.new(32u32, 32u32, move data)
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.R16x9
-    doc.crop.mode = brejelinha.core.ScaleMode.Pad
-    doc.out = brejelinha.core.OutSize.Custom { w: 160u32, h: 90u32, locked: false }
+    let px = mudae_crop.pixels.Pixels.new(32u32, 32u32, move data)
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.R16x9
+    doc.crop.mode = mudae_crop.core.ScaleMode.Pad
+    doc.out = mudae_crop.core.OutSize.Custom { w: 160u32, h: 90u32, locked: false }
     doc.sharpness = 100u8
     doc.border.width = 2u32
-    doc.border.color = brejelinha.core.Rgb { r: 255u8, g: 0u8, b: 0u8 }
-    let info = brejelinha.core.SourceInfo.still(32u32, 32u32)
+    doc.border.color = mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 0u8 }
+    let info = mudae_crop.core.SourceInfo.still(32u32, 32u32)
     let clean = doc.normalize(info)
-    let pyr = brejelinha.pixels.Pyramid.new(px)
-    let plp = brejelinha.pixels.plan_quality(clean, info, 160u32, 90u32, .Preview)
+    let pyr = mudae_crop.pixels.Pyramid.new(px)
+    let plp = mudae_crop.pixels.plan_quality(clean, info, 160u32, 90u32, .Preview)
     assert plp.sharpen_enabled && plp.border_stroke > 0u32
     pyr.ensure(plp.lod)
-    let out = brejelinha.pixels.Pixels.empty(160u32, 90u32)
+    let out = mudae_crop.pixels.Pixels.empty(160u32, 90u32)
     // Warm all scratch buffers outside the budgets.
-    brejelinha.pixels.render_frame_serial(plp, pyr.view_at(plp.lod), mut out)
+    mudae_crop.pixels.render_frame_serial(plp, pyr.view_at(plp.lod), mut out)
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        brejelinha.pixels.render_frame(plp, pyr.view_at(plp.lod), mut out)
+        mudae_crop.pixels.render_frame(plp, pyr.view_at(plp.lod), mut out)
     }
     let _ = stage_budget_preview(clean, info, pyr, mut out)
-    let plf = brejelinha.pixels.plan(clean, info, 160u32, 90u32)
+    let plf = mudae_crop.pixels.plan(clean, info, 160u32, 90u32)
     pyr.ensure(plf.lod)
-    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out)
-    let out_serial = brejelinha.pixels.Pixels.empty(160u32, 90u32)
-    let out_par = brejelinha.pixels.Pixels.empty(160u32, 90u32)
-    brejelinha.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out_serial)
+    mudae_crop.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out)
+    let out_serial = mudae_crop.pixels.Pixels.empty(160u32, 90u32)
+    let out_par = mudae_crop.pixels.Pixels.empty(160u32, 90u32)
+    mudae_crop.pixels.render_frame_serial(plf, pyr.view_at(plf.lod), mut out_serial)
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        brejelinha.pixels.render_frame(plf, pyr.view_at(plf.lod), mut out_par)
+        mudae_crop.pixels.render_frame(plf, pyr.view_at(plf.lod), mut out_par)
     }
     let i: u64 = 0u64
     while i < out_serial.pixels.len() {

@@ -1,4 +1,4 @@
-namespace brejelinha.pixels.tests
+namespace mudae_crop.pixels.tests
 
 priv fn column_image() -> image.Image {
     let pixels: Vec<u8> = []
@@ -36,9 +36,9 @@ priv fn pixel_is(img: image.Image, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) -
         && img.pixels[i + 2u64] == b && img.pixels[i + 3u64] == a
 }
 
-priv fn square_doc(mode: brejelinha.core.ScaleMode) -> brejelinha.core.Doc {
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Square
+priv fn square_doc(mode: mudae_crop.core.ScaleMode) -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
     doc.crop.mode = mode
     doc.border.width = 0u32
     doc
@@ -46,9 +46,9 @@ priv fn square_doc(mode: brejelinha.core.ScaleMode) -> brejelinha.core.Doc {
 
 test "fit covers the frame and crops the excess" {
     let src = column_image()
-    let doc = square_doc(brejelinha.core.ScaleMode.Fit)
-    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
-    let out = brejelinha.pixels.render_card(src, clean)?
+    let doc = square_doc(mudae_crop.core.ScaleMode.Fit)
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(4, 2))
+    let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 2u32 && out.h == 2u32
     // Fit rect is x=1..3, so green and blue columns remain.
     assert pixel_is(out, 0, 0, 0, 255, 0, 255)
@@ -59,10 +59,10 @@ test "fit covers the frame and crops the excess" {
 
 test "pad contains the source and fills the leftovers with pad colour" {
     let src = column_image()
-    let doc = square_doc(brejelinha.core.ScaleMode.Pad)
-    doc.pad_color = brejelinha.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
-    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
-    let out = brejelinha.pixels.render_card(src, clean)?
+    let doc = square_doc(mudae_crop.core.ScaleMode.Pad)
+    doc.pad_color = mudae_crop.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(4, 2))
+    let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 4u32 && out.h == 4u32
     assert pixel_is(out, 0, 0, 10, 20, 30, 255)
     assert pixel_is(out, 3, 3, 10, 20, 30, 255)
@@ -74,33 +74,33 @@ test "pad contains the source and fills the leftovers with pad colour" {
 
 test "full-width and full-height follow the source axis" {
     let wide = column_image()
-    let info_w = brejelinha.core.SourceInfo.still(4, 2)
+    let info_w = mudae_crop.core.SourceInfo.still(4, 2)
 
-    let wide_full = square_doc(brejelinha.core.ScaleMode.FullWidth)
-    wide_full.pad_color = brejelinha.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
-    let wf = brejelinha.pixels.render_card(wide, wide_full.normalize(info_w))?
+    let wide_full = square_doc(mudae_crop.core.ScaleMode.FullWidth)
+    wide_full.pad_color = mudae_crop.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+    let wf = mudae_crop.pixels.render_card(wide, wide_full.normalize(info_w))?
     assert wf.w == 4u32 && wf.h == 4u32
     assert pixel_is(wf, 0, 0, 10, 20, 30, 255)
     assert pixel_is(wf, 0, 1, 255, 0, 0, 255)
 
-    let wide_full_h = square_doc(brejelinha.core.ScaleMode.FullHeight)
-    let wfh = brejelinha.pixels.render_card(wide, wide_full_h.normalize(info_w))?
+    let wide_full_h = square_doc(mudae_crop.core.ScaleMode.FullHeight)
+    let wfh = mudae_crop.pixels.render_card(wide, wide_full_h.normalize(info_w))?
     assert wfh.w == 2u32 && wfh.h == 2u32
     assert pixel_is(wfh, 0, 0, 0, 255, 0, 255)
     assert pixel_is(wfh, 1, 0, 0, 0, 255, 255)
 
     let tall = row_image()
-    let info_t = brejelinha.core.SourceInfo.still(2, 4)
+    let info_t = mudae_crop.core.SourceInfo.still(2, 4)
 
-    let tall_full = square_doc(brejelinha.core.ScaleMode.FullWidth)
-    let tf = brejelinha.pixels.render_card(tall, tall_full.normalize(info_t))?
+    let tall_full = square_doc(mudae_crop.core.ScaleMode.FullWidth)
+    let tf = mudae_crop.pixels.render_card(tall, tall_full.normalize(info_t))?
     assert tf.w == 2u32 && tf.h == 2u32
     assert pixel_is(tf, 0, 0, 0, 255, 0, 255)
     assert pixel_is(tf, 0, 1, 0, 0, 255, 255)
 
-    let tall_full_h = square_doc(brejelinha.core.ScaleMode.FullHeight)
-    tall_full_h.pad_color = brejelinha.core.Rgb { r: 1u8, g: 2u8, b: 3u8 }
-    let tfh = brejelinha.pixels.render_card(tall, tall_full_h.normalize(info_t))?
+    let tall_full_h = square_doc(mudae_crop.core.ScaleMode.FullHeight)
+    tall_full_h.pad_color = mudae_crop.core.Rgb { r: 1u8, g: 2u8, b: 3u8 }
+    let tfh = mudae_crop.pixels.render_card(tall, tall_full_h.normalize(info_t))?
     assert tfh.w == 4u32 && tfh.h == 4u32
     assert pixel_is(tfh, 0, 0, 1, 2, 3, 255)
     assert pixel_is(tfh, 3, 3, 1, 2, 3, 255)
@@ -110,12 +110,12 @@ test "full-width and full-height follow the source axis" {
 
 test "quarter turns rotate the source and swap its bounds" {
     let src = column_image()
-    let doc = brejelinha.core.Doc.default()
-    doc.ratio = brejelinha.core.Ratio.Custom { w: 1u32, h: 2u32 }
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Custom { w: 1u32, h: 2u32 }
     doc.crop.quarter_turns = 1u8
     doc.border.width = 0u32
-    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
-    let out = brejelinha.pixels.render_card(src, clean)?
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(4, 2))
+    let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 2u32 && out.h == 4u32
     // 90° clockwise: old column x becomes new row x.
     assert pixel_is(out, 0, 0, 255, 0, 0, 255)
@@ -131,10 +131,10 @@ test "alpha pixels blend over an opaque pad colour" {
         h: 1u32,
         pixels: [255u8, 0u8, 0u8, 128u8, 0u8, 0u8, 255u8, 255u8],
     }
-    let doc = square_doc(brejelinha.core.ScaleMode.Pad)
-    doc.pad_color = brejelinha.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }
-    let clean = doc.normalize(brejelinha.core.SourceInfo.still(2, 1))
-    let out = brejelinha.pixels.render_card(src, clean)?
+    let doc = square_doc(mudae_crop.core.ScaleMode.Pad)
+    doc.pad_color = mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(2, 1))
+    let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 2u32 && out.h == 2u32
     assert pixel_is(out, 0, 0, 0, 0, 0, 255)
     // source row lands on y=1 (round(0.5)); red 128 over black rounds to 128.
@@ -150,11 +150,11 @@ test "card output resamples and keeps the requested size" {
         }
     }
     let src = image.Image { w: 8u32, h: 4u32, pixels }
-    let doc = brejelinha.core.Doc.default()
-    doc.out = brejelinha.core.OutSize.Card { scale: 2u8 }
+    let doc = mudae_crop.core.Doc.default()
+    doc.out = mudae_crop.core.OutSize.Card { scale: 2u8 }
     doc.border.width = 0u32
-    let clean = doc.normalize(brejelinha.core.SourceInfo.still(8, 4))
-    let out = brejelinha.pixels.render_card(src, clean)?
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(8, 4))
+    let out = mudae_crop.pixels.render_card(src, clean)?
     assert out.w == 450u32 && out.h == 700u32
     assert pixel_is(out, 0, 0, 200, 30, 40, 255)
     assert pixel_is(out, 449, 699, 200, 30, 40, 255)

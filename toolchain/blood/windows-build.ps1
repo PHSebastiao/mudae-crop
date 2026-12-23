@@ -176,6 +176,36 @@ if ($sourceVersion -ne $bloodVersion) {
 Write-Host "Blood source: commit $bloodCommit, version $sourceVersion"
 
 # ---------------------------------------------------------------------------
+# 1b. Apply local Blood patches (issue #71; isolated from upstream/Linux).
+#     Every *.patch in toolchain/blood/patches must apply cleanly to the pinned
+#     commit; failure stops the build before anything is compiled.
+# ---------------------------------------------------------------------------
+Write-Step "Apply local Blood patches (issue #71)"
+$patchesDir = Join-Path $PSScriptRoot 'patches'
+$patchFiles = @(Get-ChildItem -LiteralPath $patchesDir -Filter '*.patch' -File | Sort-Object Name)
+if ($patchFiles.Count -eq 0) {
+    throw "No local Blood patches found in $patchesDir"
+}
+$appliedPatches = @()
+foreach ($patchFile in $patchFiles) {
+    $checkOut = (& git -C $BloodSource apply --check --whitespace=nowarn -- $patchFile.FullName 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Patch $($patchFile.Name) does not apply cleanly to Blood source at $bloodCommit`: $checkOut"
+    }
+    $applyOut = (& git -C $BloodSource apply --whitespace=nowarn -- $patchFile.FullName 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Patch $($patchFile.Name) failed to apply: $applyOut"
+    }
+    $patchSha = (Get-FileHash -LiteralPath $patchFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $appliedPatches += [ordered]@{
+        file   = $patchFile.Name
+        path   = "toolchain/blood/patches/$($patchFile.Name)"
+        sha256 = $patchSha
+    }
+    Write-Host "Applied $($patchFile.Name) (sha256=$patchSha)"
+}
+
+# ---------------------------------------------------------------------------
 # 2. Provision LLVM and activate the Visual Studio C++ toolchain.
 # ---------------------------------------------------------------------------
 Write-Step "Provision LLVM $llvmVersion"
@@ -498,6 +528,7 @@ $receipt = [ordered]@{
     blood_version      = $bloodVersion
     blood_commit       = $bloodCommit
     seed_tag           = $pin['BLOOD_SEED_TAG']
+    patches_applied    = @($appliedPatches)
     target             = 'x86_64-pc-windows-msvc'
     llvm_version       = $llvmVersion
     ir_shards          = $shards.Count
@@ -534,6 +565,7 @@ $summary = @(
     '',
     "- Versão: ``$bloodVersion``",
     "- Commit Blood: ``$bloodCommit``",
+    "- Patches locais aplicados: $($appliedPatches.Count) (``toolchain/blood/patches/``)",
     "- ``blood.exe``: $($exeInfo.Length) bytes, SHA-256 ``$exeHash``",
     "- Fixed point: $fixedPoint",
     "- ``std-store``: $($stdStoreFiles.Count) arquivos, $stdStoreBytes bytes",

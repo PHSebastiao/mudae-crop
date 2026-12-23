@@ -1,4 +1,4 @@
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 /// Catálogo em espanhol. Um braço por chave: falta de braço é erro de compilação.
 priv fn es(key: Key) -> str {

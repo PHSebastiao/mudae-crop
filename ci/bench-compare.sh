@@ -38,9 +38,9 @@ fi
 
 samples=${BENCH_SAMPLES:-5}
 tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-baseline="$tmp/brejelinha-bench-baseline.jsonl"
-current="$tmp/brejelinha-bench-current.jsonl"
-prev_dir="$tmp/brejelinha-bench-prev"
+baseline="$tmp/mudae_crop-bench-baseline.jsonl"
+current="$tmp/mudae_crop-bench-current.jsonl"
+prev_dir="$tmp/mudae_crop-bench-prev"
 rm -f -- "$baseline" "$current"
 
 cleanup() {
@@ -111,6 +111,11 @@ cur = last_jsonl(sys.argv[2])
 base_rows = {row["name"]: row for row in base.get("rows", [])}
 cur_rows = {row["name"]: row for row in cur.get("rows", [])}
 
+# Piso de ruído: medianas de nanobenchmarks (dezenas de ns) variam ±50% com o
+# runner compartilhado; abaixo de 100 µs o sinal não é confiável para julgar
+# regressão de 10%.
+NOISE_FLOOR_NS = 100_000
+
 checked = 0
 failed = []
 for name, old in base_rows.items():
@@ -129,6 +134,9 @@ for name, old in base_rows.items():
             continue
         metric = "median_ns"
         ratio = new_ns / old_ns
+        if old_ns < NOISE_FLOOR_NS:
+            print(f"bench-compare: {name}: mediana {old_ns} ns abaixo do piso de ruído ({NOISE_FLOOR_NS} ns) — comparação ignorada")
+            continue
     checked += 1
     pct = (ratio - 1.0) * 100.0
     print(f"bench-compare: {name}: {metric} {pct:+.2f}% (limite de piora: 10%)")

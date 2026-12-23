@@ -1,0 +1,574 @@
+/// Testes da paleta em Oklab (issue #39, spec §6 B2).
+namespace mudae_crop.pixels.tests
+
+priv fn pal_close(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn pal_rgb(r: u8, g: u8, b: u8) -> mudae_crop.core.Rgb {
+    mudae_crop.core.Rgb { r, g, b }
+}
+
+priv fn pal_from_fixed(colors: [mudae_crop.core.Rgb], counts: [u64]) -> mudae_crop.pixels.Palette {
+    let data: Vec<u8> = []
+    for i in 0..colors.len() {
+        let c = colors[i]
+        let n = counts[i]
+        for _ in 0..n {
+            data.push(c.r)
+            data.push(c.g)
+            data.push(c.b)
+            data.push(255u8)
+        }
+    }
+    let px = mudae_crop.pixels.Pixels.new(data.len().to_u32() / 4u32, 1u32, move data)
+    mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+}
+
+priv fn pal_has_rgb(p: mudae_crop.pixels.Palette, rgb: mudae_crop.core.Rgb) -> bool {
+    for i in 0..p.colors.len() {
+        if p.colors[i].rgb == rgb { return true }
+    }
+    false
+}
+
+priv fn pal_role_has_rgb(
+    p: mudae_crop.pixels.Palette,
+    role: mudae_crop.pixels.PaletteRole,
+    rgb: mudae_crop.core.Rgb,
+) -> bool {
+    for i in 0..p.colors.len() {
+        if p.colors[i].role == role && p.colors[i].rgb == rgb { return true }
+    }
+    false
+}
+
+priv fn pal_rgb_close(a: mudae_crop.core.Rgb, b: mudae_crop.core.Rgb, tol: i32) -> bool {
+    let dr = a.r.to_i32() - b.r.to_i32()
+    let dg = a.g.to_i32() - b.g.to_i32()
+    let db = a.b.to_i32() - b.b.to_i32()
+    std.f64.abs(dr.to_f64()) <= tol.to_f64()
+        && std.f64.abs(dg.to_f64()) <= tol.to_f64()
+        && std.f64.abs(db.to_f64()) <= tol.to_f64()
+}
+
+priv fn pal_load(name: str) -> (mudae_crop.pixels.Pyramid, mudae_crop.core.SourceInfo) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read("bench/corpus/$name")?
+    let decoded = image.decode(bytes, image.Caps.default())?
+    let w = decoded.w
+    let h = decoded.h
+    let info = mudae_crop.core.SourceInfo.still(w, h)
+    let data: Vec<u8> = decoded.pixels
+    let px = mudae_crop.pixels.Pixels.new(w, h, move data)
+    (mudae_crop.pixels.Pyramid.new(move px), info)
+}
+
+priv fn pal_role_name(role: mudae_crop.pixels.PaletteRole) -> str {
+    match role {
+        .White => "W",
+        .Dominant => "D",
+        .Vibrant => "V",
+        .Filler => "F",
+    }
+}
+
+priv fn pal_summary(label: str, p: mudae_crop.pixels.Palette) -> str {
+    let out: str = label.clone()
+    out.push(" [")
+    std.text.push_u64(mut out, p.colors.len())
+    out.push("] sampled=")
+    std.text.push_u64(mut out, p.sampled)
+    out.push(" considered=")
+    std.text.push_u64(mut out, p.considered)
+    for i in 0..p.colors.len() {
+        let c = p.colors[i]
+        out.push(" ")
+        out.push(c.hex())
+        out.push("/")
+        out.push(pal_role_name(c.role))
+        out.push(":")
+        std.text.push_u64(mut out, c.count)
+    }
+    out.push("\n")
+    out
+}
+
+test "palete: Oklab converte sRGB, calcula distancia, cromaticidade e matiz" {
+    let black = mudae_crop.pixels.Oklab.from_rgb(pal_rgb(0u8, 0u8, 0u8))
+    assert pal_close(black.l, 0.0, 0.000_001)
+    assert pal_close(black.a, 0.0, 0.000_001)
+    assert pal_close(black.b, 0.0, 0.000_001)
+
+    let white = mudae_crop.pixels.Oklab.from_rgb(pal_rgb(255u8, 255u8, 255u8))
+    assert pal_close(white.l, 1.0, 0.000_01)
+    assert pal_close(white.a, 0.0, 0.000_01)
+    assert pal_close(white.b, 0.0, 0.000_01)
+
+    let red = mudae_crop.pixels.Oklab.from_rgb(pal_rgb(255u8, 0u8, 0u8))
+    assert pal_close(red.l, 0.627_955, 0.000_1)
+    assert pal_close(red.a, 0.224_863, 0.000_1)
+    assert pal_close(red.b, 0.125_846, 0.000_1)
+    assert pal_close(red.chroma(), 0.257_7, 0.001)
+
+    let green = mudae_crop.pixels.Oklab.from_rgb(pal_rgb(0u8, 255u8, 0u8))
+    assert pal_close(green.l, 0.866_440, 0.000_1)
+    assert pal_close(green.a, -0.233_888, 0.000_1)
+    assert pal_close(green.b, 0.179_498, 0.000_1)
+
+    let blue = mudae_crop.pixels.Oklab.from_rgb(pal_rgb(0u8, 0u8, 255u8))
+    assert pal_close(blue.l, 0.452_014, 0.000_1)
+    assert pal_close(blue.a, -0.032_457, 0.000_1)
+    assert pal_close(blue.b, -0.311_528, 0.000_1)
+
+    let d = mudae_crop.pixels.Oklab.distance(black, white)
+    assert pal_close(d, 1.0, 0.000_01)
+    assert pal_close(
+        mudae_crop.pixels.Oklab.distance(red, blue),
+        mudae_crop.pixels.Oklab.distance(blue, red),
+        0.000_001,
+    )
+    let red_hue = red.hue_degrees()
+    assert red_hue > 0.0 && red_hue < 90.0
+    let red_bin = red.hue_bin()
+    assert red_bin < mudae_crop.pixels.HUE_BINS
+}
+
+test "palete: branco fixo abre a paleta, inclusive vazia, e tira duplicata quase branca" {
+    let empty = mudae_crop.pixels.Palette.from_pixels(
+        mudae_crop.pixels.Pixels.new(2u32, 2u32, Vec.filled(16u64, 0u8)).view(),
+        mudae_crop.core.Rgb.white(),
+    )
+    assert empty.colors.len() == 1u64
+    assert empty.colors[0].rgb == mudae_crop.core.Rgb.white()
+    assert empty.colors[0].role == .White
+    assert empty.colors[0].count == 0u64
+    assert empty.colors[0].share == 0.0
+    assert empty.sampled == 0u64
+
+    let p = pal_from_fixed(
+        [
+            pal_rgb(254u8, 254u8, 254u8),
+            pal_rgb(217u8, 79u8, 109u8),
+            pal_rgb(43u8, 156u8, 143u8),
+        ],
+        [10u64, 6u64, 4u64],
+    )
+    assert p.colors.len() == 3u64
+    assert p.colors[0].role == .White
+    assert p.colors[0].rgb == mudae_crop.core.Rgb.white()
+    assert p.colors[1].rgb == pal_rgb(217u8, 79u8, 109u8)
+    assert p.colors[2].rgb == pal_rgb(43u8, 156u8, 143u8)
+    assert p.colors[1].hex() == "#D94F6D"
+    assert pal_close(p.colors[1].share, 0.3, 0.000_001)
+    assert !pal_has_rgb(p, pal_rgb(254u8, 254u8, 254u8))
+}
+
+test "palete: cobertura ordena as dominantes e empata pela primeira aparicao" {
+    let p = pal_from_fixed(
+        [
+            pal_rgb(255u8, 0u8, 0u8),
+            pal_rgb(0u8, 255u8, 0u8),
+            pal_rgb(0u8, 0u8, 255u8),
+            pal_rgb(255u8, 255u8, 255u8),
+        ],
+        [2u64, 1u64, 1u64, 1u64],
+    )
+    assert p.colors[0].role == .White
+    assert p.colors[1].rgb == pal_rgb(255u8, 0u8, 0u8)
+    assert p.colors[1].role == .Dominant
+    assert p.colors[1].count == 2u64
+    assert pal_close(p.colors[1].share, 0.4, 0.000_001)
+    assert p.colors[2].rgb == pal_rgb(0u8, 255u8, 0u8)
+    assert p.colors[3].rgb == pal_rgb(0u8, 0u8, 255u8)
+    assert p.colors.len() == 4u64
+}
+
+test "palete: fusao relaxa o limiar ate restar pelo menos 4 cores" {
+    let p = pal_from_fixed(
+        [
+            pal_rgb(16u8, 16u8, 16u8),
+            pal_rgb(17u8, 17u8, 17u8),
+            pal_rgb(18u8, 18u8, 18u8),
+            pal_rgb(19u8, 19u8, 19u8),
+        ],
+        [1u64, 1u64, 1u64, 1u64],
+    )
+    assert p.colors.len() == 5u64
+    assert p.count_role(.White) == 1u64
+    assert p.count_role(.Dominant) == 4u64
+    assert p.colors[1].rgb != p.colors[2].rgb
+    assert p.colors[2].rgb != p.colors[3].rgb
+    assert p.colors[3].rgb != p.colors[4].rgb
+    assert p.colors[1].share == 0.25
+    assert p.considered == 4u64
+
+    let solid = pal_from_fixed([pal_rgb(10u8, 20u8, 30u8)], [20u64])
+    assert solid.colors.len() == 2u64
+    assert solid.colors[1].rgb == pal_rgb(10u8, 20u8, 30u8)
+    assert solid.colors[1].count == 20u64
+    assert solid.colors[1].share == 1.0
+}
+
+test "palete: alfa compoe sobre o preenchimento e transparente e ignorado" {
+    let data: Vec<u8> = [
+        255u8, 0u8, 0u8, 128u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 0u8,
+    ]
+    let px = mudae_crop.pixels.Pixels.new(3u32, 1u32, move data)
+    let p = mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+    assert p.sampled == 2u64
+    assert p.considered == 2u64
+    assert pal_has_rgb(p, pal_rgb(0u8, 0u8, 255u8))
+    assert pal_has_rgb(p, pal_rgb(255u8, 127u8, 127u8))
+    assert p.colors.len() == 3u64
+    assert p.colors[0].role == .White
+    assert p.colors[1].rgb == pal_rgb(255u8, 127u8, 127u8)
+    assert p.colors[2].rgb == pal_rgb(0u8, 0u8, 255u8)
+    assert p.colors[1].count == 1u64 && p.colors[2].count == 1u64
+}
+
+test "palete: area pequena saturada sobrevive como vibrante" {
+    let data: Vec<u8> = Vec.filled(128u64 * 128u64 * 4u64, 255u8)
+    let size = 128u64
+    let bands: [mudae_crop.core.Rgb; 8] = [
+        pal_rgb(20u8, 20u8, 20u8),
+        pal_rgb(60u8, 55u8, 50u8),
+        pal_rgb(100u8, 95u8, 90u8),
+        pal_rgb(140u8, 135u8, 130u8),
+        pal_rgb(180u8, 175u8, 170u8),
+        pal_rgb(220u8, 215u8, 210u8),
+        pal_rgb(240u8, 240u8, 240u8),
+        pal_rgb(90u8, 70u8, 50u8),
+    ]
+    let heights: [u64; 8] = [28u64, 22u64, 18u64, 15u64, 13u64, 11u64, 9u64, 7u64]
+    let y0: u64 = 0u64
+    for band in 0..8u64 {
+        let c = bands[band]
+        let h = heights[band]
+        let y: u64 = y0
+        while y < y0 + h && y < size {
+            let x: u64 = 0u64
+            while x < size {
+                let i = (y * size + x) * 4u64
+                data[i] = c.r
+                data[i + 1u64] = c.g
+                data[i + 2u64] = c.b
+                x += 1u64
+            }
+            y += 1u64
+        }
+        y0 += h
+    }
+    // Duas areas pequenas e saturadas: vermelho e rosa, 6x6 cada.
+    let patches: [mudae_crop.core.Rgb; 2] = [
+        pal_rgb(190u8, 25u8, 20u8),
+        pal_rgb(205u8, 40u8, 130u8),
+    ]
+    let origins: [(u64, u64); 2] = [(10u64, 10u64), (100u64, 10u64)]
+    for pi in 0..2u64 {
+        let c = patches[pi]
+        let (ox, oy) = origins[pi]
+        let y: u64 = 0u64
+        while y < 6u64 {
+            let x: u64 = 0u64
+            while x < 6u64 {
+                let i = ((oy + y) * size + (ox + x)) * 4u64
+                data[i] = c.r
+                data[i + 1u64] = c.g
+                data[i + 2u64] = c.b
+                x += 1u64
+            }
+            y += 1u64
+        }
+    }
+    let px = mudae_crop.pixels.Pixels.new(128u32, 128u32, move data)
+    let p = mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+    assert p.count_role(.Dominant) == 6u64
+    assert p.count_role(.Vibrant) >= 2u64
+    assert pal_role_has_rgb(p, .Vibrant, pal_rgb(190u8, 25u8, 20u8))
+    assert pal_role_has_rgb(p, .Vibrant, pal_rgb(205u8, 40u8, 130u8))
+}
+
+test "palete: paleta nao depende da cor nem da largura da borda" {
+    provide { std.sys.SystemFs } {
+        let (pyr, info) = pal_load("png-9x14-portrait-450x700.png")?
+        let doc = mudae_crop.core.Doc.default()
+        doc.ratio = mudae_crop.core.Ratio.Square
+        doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+        let plain = mudae_crop.pixels.extract_palette(doc, info, mut pyr)
+        let bordered = doc.clone()
+        bordered.border = mudae_crop.core.Border {
+            color: pal_rgb(255u8, 0u8, 255u8),
+            width: 20u32,
+        }
+        let with_border = mudae_crop.pixels.extract_palette(bordered, info, mut pyr)
+        assert plain.colors.len() == with_border.colors.len()
+        for i in 0..plain.colors.len() {
+            assert plain.colors[i] == with_border.colors[i]
+        }
+        assert !pal_has_rgb(with_border, pal_rgb(255u8, 0u8, 255u8))
+    }
+}
+
+test "palete: indices de quadros espacados incluem as pontas e nao repetem" {
+    let sampled = mudae_crop.pixels.sample_frame_indices(150u32, 60u32)
+    assert sampled.len() == 60u64
+    assert sampled[0] == 0u32
+    assert sampled[59] == 149u32
+    for i in 1..sampled.len() {
+        assert sampled[i] > sampled[i - 1u64]
+    }
+    let all = mudae_crop.pixels.sample_frame_indices(10u32, 60u32)
+    assert all.len() == 10u64
+    assert all[0] == 0u32 && all[9] == 9u32
+    let one = mudae_crop.pixels.sample_frame_indices(150u32, 1u32)
+    assert one.len() == 1u64 && one[0] == 0u32
+    assert mudae_crop.pixels.sample_frame_indices(0u32, 60u32).len() == 0u64
+    assert mudae_crop.pixels.sample_frame_indices(150u32, 0u32).len() == 0u64
+}
+
+test "palete: tamanho reduzido limita o lado maior a 128 sem ampliar" {
+    assert mudae_crop.pixels.reduced_sample_size(4000u32, 3000u32) == (128u32, 96u32)
+    assert mudae_crop.pixels.reduced_sample_size(512u32, 512u32) == (128u32, 128u32)
+    assert mudae_crop.pixels.reduced_sample_size(100u32, 50u32) == (100u32, 50u32)
+    assert mudae_crop.pixels.reduced_sample_size(1u32, 1000u32) == (1u32, 128u32)
+    assert mudae_crop.pixels.reduced_sample_size(0u32, 0u32) == (1u32, 1u32)
+}
+
+test "palete: acumulador soma quadros e o corte de 16384 usa os mais cobertos" {
+    let data1: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8]
+    let data2: Vec<u8> = [0u8, 0u8, 255u8, 255u8, 0u8, 255u8, 0u8, 255u8]
+    let p1 = mudae_crop.pixels.Pixels.new(2u32, 1u32, move data1)
+    let p2 = mudae_crop.pixels.Pixels.new(2u32, 1u32, move data2)
+    let acc = mudae_crop.pixels.PaletteAccumulator.new(mudae_crop.core.Rgb.white())
+    acc.add_frame(p1.view())
+    acc.add_frame(p2.view())
+    let multi = acc.finish()
+    assert multi.sampled == 4u64
+    assert multi.colors[0].role == .White
+    assert pal_has_rgb(multi, pal_rgb(255u8, 0u8, 0u8))
+    assert pal_has_rgb(multi, pal_rgb(0u8, 0u8, 255u8))
+    assert pal_has_rgb(multi, pal_rgb(0u8, 255u8, 0u8))
+
+    let many: Vec<u8> = []
+    for _ in 0..800u64 {
+        many.push(255u8); many.push(0u8); many.push(0u8); many.push(255u8)
+    }
+    for index in 1..20_000u64 {
+        many.push((index & 255u64).to_u8())
+        many.push(((index >> 8u64) & 255u64).to_u8())
+        many.push(0u8)
+        many.push(255u8)
+    }
+    let px = mudae_crop.pixels.Pixels.new(many.len().to_u32() / 4u32, 1u32, move many)
+    let busy = mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+    assert busy.colors.len() <= mudae_crop.pixels.MAX_PALETTE
+    assert busy.colors[1].rgb == pal_rgb(255u8, 0u8, 0u8)
+    assert busy.colors[1].count >= 800u64
+    assert busy.considered < 20_799u64
+    assert busy.considered > 800u64
+    let whole_share = 800.0 / 20_799.0
+    assert busy.colors[1].share > whole_share
+}
+
+test "palete: debounce da spec e 150 ms" {
+    assert mudae_crop.pixels.PALETTE_DEBOUNCE_MS == 150u32
+    assert !mudae_crop.pixels.palette_refresh_due(1000u64, 1149u64)
+    assert mudae_crop.pixels.palette_refresh_due(1000u64, 1150u64)
+    assert mudae_crop.pixels.palette_refresh_due(1000u64, 2000u64)
+    assert !mudae_crop.pixels.palette_refresh_due(1000u64, 900u64)
+}
+
+priv fn pal_load_doc(name: str, ratio: mudae_crop.core.Ratio, mode: mudae_crop.core.ScaleMode) -> (mudae_crop.pixels.Pyramid, mudae_crop.core.SourceInfo, mudae_crop.core.Doc) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let (pyr, info) = pal_load(name)?
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = ratio
+    doc.crop.mode = mode
+    (pyr, info, doc)
+}
+
+test "palete: PNG RGBA do corpus composita alfa e ignora transparente" {
+    provide { std.sys.SystemFs } {
+        let (pyr, info, doc) = pal_load_doc(
+            "png-alpha-square-512x512.png", mudae_crop.core.Ratio.Square, mudae_crop.core.ScaleMode.Fit,
+        )?
+        let p = mudae_crop.pixels.extract_palette(doc, info, mut pyr)
+        assert p.colors.len() == 10u64
+        assert p.colors[0].rgb == mudae_crop.core.Rgb.white()
+        assert p.colors[0].role == .White
+        assert p.colors[0].count == 0u64 && p.colors[0].share == 0.0
+        assert p.sampled == 8648u64
+        assert p.considered == 8648u64
+        assert p.pad_color == mudae_crop.core.Rgb.white()
+        let lanes: [str; 10] = [
+            "#FFFFFF", "#FBF8D2", "#F3EB7A", "#F251DF", "#BEFCA4",
+            "#6CDFEC", "#EC6B66", "#7AFCCB", "#BB55FB", "#73C3EA",
+        ]
+        let counts: [u64; 10] = [0u64, 484u64, 439u64, 432u64, 428u64, 325u64, 233u64, 291u64, 44u64, 261u64]
+        let roles: [mudae_crop.pixels.PaletteRole; 10] = [
+            .White, .Dominant, .Dominant, .Dominant, .Dominant,
+            .Dominant, .Vibrant, .Vibrant, .Vibrant, .Filler,
+        ]
+        for i in 0..10u64 {
+            assert p.colors[i].hex() == lanes[i]
+            assert p.colors[i].count == counts[i]
+            assert p.colors[i].role == roles[i]
+        }
+    }
+}
+
+test "palete: PNG RGBA no modo Pad inclui a cor de preenchimento e o alfa composto" {
+    provide { std.sys.SystemFs } {
+        let (pyr, info) = pal_load("png-alpha-square-512x512.png")?
+        let doc = mudae_crop.core.Doc.default()
+        doc.ratio = mudae_crop.core.Ratio.Mudae
+        doc.crop.mode = mudae_crop.core.ScaleMode.Pad
+        doc.pad_color = pal_rgb(16u8, 32u8, 48u8)
+        let p = mudae_crop.pixels.extract_palette(doc, info, mut pyr)
+        assert p.pad_color == pal_rgb(16u8, 32u8, 48u8)
+        assert p.colors[0].role == .White
+        assert pal_has_rgb(p, pal_rgb(16u8, 32u8, 48u8))
+        assert p.colors.len() <= mudae_crop.pixels.MAX_PALETTE
+        assert p.sampled == 10_496u64
+    }
+}
+
+test "palete: JPEG de 12 MP com grao usa o LOD da piramide e trava a paleta" {
+    provide { std.sys.SystemFs } {
+        let (pyr, info, doc) = pal_load_doc(
+            "jpeg-12mp-4000x3000.jpg", mudae_crop.core.Ratio.Mudae, mudae_crop.core.ScaleMode.Fit,
+        )?
+        let clean = doc.normalize(info)
+        let (nw, nh) = mudae_crop.core.native_size(clean.crop.rect)
+        assert nw == 1929u32 && nh == 3000u32
+        let (sw, sh) = mudae_crop.pixels.reduced_sample_size(nw, nh)
+        assert sw == 82u32 && sh == 128u32
+        let pl = mudae_crop.pixels.plan(clean, info, sw, sh)
+        assert pl.lod == 4u32
+        let p = mudae_crop.pixels.extract_palette(clean, info, mut pyr)
+        assert p.colors.len() == 10u64
+        assert p.colors[0].rgb == mudae_crop.core.Rgb.white()
+        assert p.sampled == 10_496u64
+        assert p.considered == 10_496u64
+        let lanes: [str; 10] = [
+            "#FFFFFF", "#3C6D14", "#A0D24B", "#898A24", "#99C23E",
+            "#26610F", "#63711A", "#61D2CC", "#6CDCA2", "#59C2D8",
+        ]
+        let counts: [u64; 10] = [0u64, 1792u64, 1277u64, 926u64, 862u64, 805u64, 788u64, 254u64, 67u64, 24u64]
+        let roles: [mudae_crop.pixels.PaletteRole; 10] = [
+            .White, .Dominant, .Dominant, .Dominant, .Dominant,
+            .Dominant, .Dominant, .Vibrant, .Vibrant, .Vibrant,
+        ]
+        for i in 0..10u64 {
+            assert p.colors[i].hex() == lanes[i]
+            assert p.colors[i].count == counts[i]
+            assert p.colors[i].role == roles[i]
+        }
+    }
+}
+
+test "palete: tons proximos em Oklab fundem cobertura e cores saturadas repetidas nao duplicam" {
+    let data: Vec<u8> = []
+    // vermelho puro 100 + quasi-vermelho 50 + verde 40 + azul 30 + amarelo 20
+    for _ in 0..100u64 { data.push(255u8); data.push(0u8); data.push(0u8); data.push(255u8) }
+    for _ in 0..50u64 { data.push(254u8); data.push(1u8); data.push(1u8); data.push(255u8) }
+    for _ in 0..40u64 { data.push(0u8); data.push(255u8); data.push(0u8); data.push(255u8) }
+    for _ in 0..30u64 { data.push(0u8); data.push(0u8); data.push(255u8); data.push(255u8) }
+    for _ in 0..20u64 { data.push(255u8); data.push(255u8); data.push(0u8); data.push(255u8) }
+    let px = mudae_crop.pixels.Pixels.new(data.len().to_u32() / 4u32, 1u32, move data)
+    let p = mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+    assert p.colors[0].role == .White
+    assert p.colors[1].rgb == pal_rgb(255u8, 0u8, 0u8)
+    assert p.colors[1].count == 150u64
+    assert pal_close(p.colors[1].share, 150.0 / 240.0, 0.000_01)
+    assert !pal_has_rgb(p, pal_rgb(254u8, 1u8, 1u8))
+    assert pal_has_rgb(p, pal_rgb(0u8, 255u8, 0u8))
+    assert pal_has_rgb(p, pal_rgb(0u8, 0u8, 255u8))
+    assert pal_has_rgb(p, pal_rgb(255u8, 255u8, 0u8))
+}
+
+test "palete: imagem movimentada limita a dez cores unicas com branco primeiro" {
+    let data: Vec<u8> = []
+    for index in 0..24u32 {
+        data.push((index * 10u32).to_u8())
+        data.push((255u32 - index * 10u32).to_u8())
+        data.push(((index * 37u32) % 255u32).to_u8())
+        data.push(255u8)
+    }
+    let px = mudae_crop.pixels.Pixels.new(24u32, 1u32, move data)
+    let p = mudae_crop.pixels.Palette.from_pixels(px.view(), mudae_crop.core.Rgb.white())
+    assert p.colors.len() == mudae_crop.pixels.MAX_PALETTE
+    assert p.colors[0].role == .White
+    for i in 0..p.colors.len() {
+        assert p.colors[i].role != .White || i == 0u64
+        for j in i + 1u64..p.colors.len() {
+            assert p.colors[i].rgb != p.colors[j].rgb
+        }
+    }
+    assert p.count_role(.White) == 1u64
+    assert p.count_role(.Dominant) <= mudae_crop.pixels.DOMINANT_SLOTS
+    assert p.count_role(.Vibrant) <= mudae_crop.pixels.VIBRANT_SLOTS
+}
+
+test "palete: area saturada pequena sobrevive no caminho renderizado do recorte" {
+    let size = 256u64
+    let data: Vec<u8> = Vec.filled(size * size * 4u64, 255u8)
+    let bands: [mudae_crop.core.Rgb; 8] = [
+        pal_rgb(20u8, 20u8, 20u8),
+        pal_rgb(60u8, 55u8, 50u8),
+        pal_rgb(100u8, 95u8, 90u8),
+        pal_rgb(140u8, 135u8, 130u8),
+        pal_rgb(180u8, 175u8, 170u8),
+        pal_rgb(220u8, 215u8, 210u8),
+        pal_rgb(240u8, 240u8, 240u8),
+        pal_rgb(90u8, 70u8, 50u8),
+    ]
+    let band_h = size / 8u64
+    for band in 0..8u64 {
+        let c = bands[band]
+        let y: u64 = 0u64
+        while y < band_h {
+            let x: u64 = 0u64
+            while x < size {
+                let i = ((band * band_h + y) * size + x) * 4u64
+                data[i] = c.r
+                data[i + 1u64] = c.g
+                data[i + 2u64] = c.b
+                x += 1u64
+            }
+            y += 1u64
+        }
+    }
+    let patch = pal_rgb(190u8, 25u8, 20u8)
+    let oy: u64 = 8u64
+    while oy < 16u64 {
+        let ox: u64 = 120u64
+        while ox < 128u64 {
+            let i = (oy * size + ox) * 4u64
+            data[i] = patch.r
+            data[i + 1u64] = patch.g
+            data[i + 2u64] = patch.b
+            ox += 1u64
+        }
+        oy += 1u64
+    }
+    let px = mudae_crop.pixels.Pixels.new(256u32, 256u32, move data)
+    let info = mudae_crop.core.SourceInfo.still(256u32, 256u32)
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.crop.mode = mudae_crop.core.ScaleMode.Fit
+    let pyr = mudae_crop.pixels.Pyramid.new(px)
+    let p = mudae_crop.pixels.extract_palette(doc, info, mut pyr)
+    assert p.colors[0].role == .White
+    assert p.count_role(.White) == 1u64
+    assert p.count_role(.Dominant) == 6u64
+    let found = for i in 0..p.colors.len() {
+        if p.colors[i].role == .Vibrant {
+            let c = p.colors[i].rgb
+            if c.r > 150u8 && c.g < 80u8 && c.b < 80u8 { break true }
+        }
+    } else { false }
+    assert found
+    assert p.colors.len() <= mudae_crop.pixels.MAX_PALETTE
+}

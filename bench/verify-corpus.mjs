@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Runs the built brejelinha CLI over bench/corpus and checks the PNG IHDR
+// Runs the built mudae_crop CLI over bench/corpus and checks the PNG IHDR
 // dimensions of every output. Run from anywhere:
-//   node bench/verify-corpus.mjs ./path/to/brejelinha[.exe]
+//   node bench/verify-corpus.mjs ./path/to/mudae_crop[.exe]
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const defaultBin = process.platform === 'win32' ? 'brejelinha.exe' : 'brejelinha';
+const defaultBin = process.platform === 'win32' ? 'mudae_crop.exe' : 'mudae_crop';
 const bin = resolve(process.argv[2] ?? defaultBin);
 const corpus = (name) => join(root, 'bench', 'corpus', name);
-const outDir = mkdtempSync(join(tmpdir(), 'brejelinha-corpus-'));
+const outDir = mkdtempSync(join(tmpdir(), 'mudae_crop-corpus-'));
 
 const cases = [
   // Each corpus PNG at its own M1 ratio, M2 Fit, native size.

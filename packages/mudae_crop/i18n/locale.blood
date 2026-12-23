@@ -1,6 +1,6 @@
 /// Idiomas da interface: os seis da spec, a detecção pelo idioma do sistema e os
 /// nomes que cada idioma usa para si mesmo.
-namespace brejelinha.i18n
+namespace mudae_crop.i18n
 
 @derive(Copy, Eq)
 pub enum Locale {
@@ -88,7 +88,7 @@ pub fn detect(tag: Option<str>) -> Locale {
 }
 
 /// Etiqueta de idioma do sistema. No Linux lê a precedência POSIX
-/// (`LC_ALL`, `LC_MESSAGES`, `LANG`); no Windows a camada `brejelinha.os` deve
+/// (`LC_ALL`, `LC_MESSAGES`, `LANG`); no Windows a camada `mudae_crop.os` deve
 /// fornecer a etiqueta nativa e passá-la direto a `detect`/`startup`. O fallback
 /// por ambiente existe para quando a camada nativa ainda não está ligada.
 pub fn system_tag() -> Option<str> needs { std.sys.Env } {

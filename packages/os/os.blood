@@ -1,4 +1,4 @@
-/// `brejelinha.os`: definição dos serviços e camadas nativas (spec §4 e §13).
+/// `mudae_crop.os`: definição dos serviços e camadas nativas (spec §4 e §13).
 ///
 /// Esqueleto da issue #29 + diálogo nativo e idioma do sistema da issue #43:
 /// - Etapa 2: `Dialogs` (camada Windows em C com `IFileOpenDialog`; Linux
@@ -9,7 +9,7 @@
 /// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
 ///
 /// C fica restrito a este pacote, em arquivos pequenos e revisados (§14).
-namespace brejelinha.os
+namespace mudae_crop.os
 
 /// Erro de um diálogo do sistema.
 @derive(Eq, Show)
@@ -26,16 +26,16 @@ pub service Dialogs {
 /// Camada C mínima da plataforma. A Etapa 2 substitui por `extern service`
 /// específicos das camadas Windows/Linux.
 pub extern service Native {
-    fn abi_version() -> u32 = "brejelinha_os_abi_version"
+    fn abi_version() -> u32 = "mudae_crop_os_abi_version"
 
     fn dialog_open_file(
         title: [u8],
         filter_label: [u8],
         extensions_nl: [u8],
         mut out: [u8],
-    ) -> i32 = "brejelinha_os_dialog_open_file"
+    ) -> i32 = "mudae_crop_os_dialog_open_file"
 
-    fn locale_tag(mut out: [u8]) -> i32 = "brejelinha_os_locale_tag"
+    fn locale_tag(mut out: [u8]) -> i32 = "mudae_crop_os_locale_tag"
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
@@ -61,7 +61,7 @@ pub fn system_language_tag() -> Option<str> needs { Native } {
     }
 }
 
-/// Versão da ABI C do esqueleto, vinda de `native/brejelinha_os.c`.
+/// Versão da ABI C do esqueleto, vinda de `native/mudae_crop_os.c`.
 pub fn abi_version() -> u32 needs { Native } {
     Native.abi_version()
 }

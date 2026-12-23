@@ -1,5 +1,5 @@
 /*
- * Dialogo nativo de abertura de arquivo da camada `brejelinha.os` (issue #43).
+ * Dialogo nativo de abertura de arquivo da camada `mudae_crop.os` (issue #43).
  *
  * No Windows usa o IFileOpenDialog do shell (O1), o mesmo dialogo que o
  * `ui.desktop` do Blood encapsula. Fica aqui, no pacote os, porque o `ui.desktop`
@@ -280,7 +280,7 @@ cleanup:
 
 #endif
 
-int32_t brejelinha_os_dialog_open_file(
+int32_t mudae_crop_os_dialog_open_file(
     const uint8_t *title, uint64_t title_len,
     const uint8_t *filter_label, uint64_t filter_label_len,
     const uint8_t *exts, uint64_t exts_len,
@@ -303,7 +303,7 @@ int32_t brejelinha_os_dialog_open_file(
 #endif
 }
 
-int32_t brejelinha_os_locale_tag(uint8_t *out, uint64_t out_cap) {
+int32_t mudae_crop_os_locale_tag(uint8_t *out, uint64_t out_cap) {
 #if defined(_WIN32)
     if (out == NULL || out_cap == 0u || out_cap > (uint64_t)INT32_MAX) return -1;
     WCHAR locale[LOCALE_NAME_MAX_LENGTH];

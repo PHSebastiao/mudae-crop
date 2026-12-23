@@ -7,7 +7,7 @@
 /// inteiros e determinístico nos dois sistemas). Custo de memória: um anel com
 /// `raio + 1` linhas originais e as somas verticais; os dois buffers ficam no
 /// `Pixels` de saída, sem alocar no laço aquecido.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 /// Linhas do anel de origem pré-alocadas em `Pixels.empty`. Raios até 15 não
 /// alocam no render; acima disso o anel cresce sob demanda.

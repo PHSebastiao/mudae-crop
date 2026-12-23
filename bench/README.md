@@ -24,7 +24,7 @@ estão no JSON.
 
 ## Verificação do CLI
 
-`node bench/verify-corpus.mjs ./brejelinha[.exe]` roda o CLI `brejelinha render` sobre o
+`node bench/verify-corpus.mjs ./mudae_crop[.exe]` roda o CLI `mudae_crop render` sobre o
 corpus e confere as dimensões do IHDR de cada PNG gerado (dimensões M1, modos M2, card/custom e
 decoders JPEG/GIF). O caminho do corpus é resolvido a partir da raiz do repositório.
 

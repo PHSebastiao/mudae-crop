@@ -1,5 +1,5 @@
-/// Testes do esqueleto de `brejelinha.gif`.
-namespace brejelinha.gif
+/// Testes do esqueleto de `mudae_crop.gif`.
+namespace mudae_crop.gif
 
 test "gif declara os modos de pontilhado e a escada de busca" {
     assert Dither.None != Dither.Ordered

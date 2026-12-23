@@ -1,4 +1,4 @@
-/// `brejelinha.core`: regras puras da reescrita — documento, geometria,
+/// `mudae_crop.core`: regras puras da reescrita — documento, geometria,
 /// proporções, prancheta, desfazer, nomes de arquivo, configurações e histórico
 /// (spec §4, §5, §11 e §14).
 ///
@@ -10,14 +10,14 @@
 /// UI da prancheta e aplicar a todos; a Etapa 5, estados do envio em lote; a
 /// Etapa 6, configurações versionadas.
 Package {
-    name: "brejelinha.core"
+    name: "mudae_crop.core"
     version: "0.1.0"
     caps: []
     test_caps: []
     test_deps: [Dep { name: "verify", source: .Blood }]
     batches: [
         Batch {
-            name: "brejelinha.core"
+            name: "mudae_crop.core"
             include: ["packages/core/*.blood"]
             exclude: ["packages/core/*_tests.blood"]
         }

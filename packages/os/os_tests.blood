@@ -1,5 +1,5 @@
-/// Testes do esqueleto de `brejelinha.os`.
-namespace brejelinha.os
+/// Testes do esqueleto de `mudae_crop.os`.
+namespace mudae_crop.os
 
 test "camada C mínima responde pela ABI do esqueleto" {
     provide { Native } {

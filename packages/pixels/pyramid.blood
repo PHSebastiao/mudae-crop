@@ -1,6 +1,6 @@
 /// Pirâmide de meios-tons por redução de metade em Lanczos pré-multiplicado
 /// (spec §6, issue #37).
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 /// Versões reduzidas pela metade, criadas sob demanda. O nível 0 é a origem.
 pub struct Pyramid {

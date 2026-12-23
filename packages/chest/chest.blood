@@ -1,4 +1,4 @@
-/// `brejelinha.chest`: API do Image Chest e estado do envio em lote (spec §10).
+/// `mudae_crop.chest`: API do Image Chest e estado do envio em lote (spec §10).
 ///
 /// Esqueleto da issue #29. Stubs do que vem depois:
 /// - Etapa 5: `UploadState` completa (`na fila → preparando → enviando →
@@ -7,7 +7,7 @@
 ///   privacidade oculta por padrão (E5, E6);
 /// - Etapa 5: nunca reenviar pedido não confirmado; links ordenados unidos por `$`;
 /// - Etapa 6: histórico de 50 itens com prévia (E7).
-namespace brejelinha.chest
+namespace mudae_crop.chest
 
 /// Estados públicos de um bloco no envio em lote (spec §10).
 @derive(Copy, Eq, Show)

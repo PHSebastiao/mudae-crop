@@ -9,7 +9,7 @@
 /// `std.tasks.par_for_chunks_mut`, depois aplica nitidez e por último a borda.
 /// `render_frame_serial` é o mesmo caminho sem `Tasks` (usado pelo CLI, por
 /// `render_card` e pelos benches); não aloca depois do plano.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 /// Plano completo de um quadro: geometria já resolvida, nível da pirâmide e,
 /// no modo `Final`, as janelas/pesos Q12 por eixo.
@@ -18,8 +18,8 @@ pub struct RenderPlan {
     pub out_h: u32
     pub quality: RenderQuality
     pub quarter_turns: u8
-    pub mode: brejelinha.core.ScaleMode
-    pub pad_color: brejelinha.core.Rgb
+    pub mode: mudae_crop.core.ScaleMode
+    pub pad_color: mudae_crop.core.Rgb
     pub paint_pad: bool
     pub lod: u32
     pub level_w: u32
@@ -36,7 +36,7 @@ pub struct RenderPlan {
     pub sharpen_enabled: bool
     pub draw_border: bool
     pub border_stroke: u32
-    pub border_color: brejelinha.core.Rgb
+    pub border_color: mudae_crop.core.Rgb
     x_windows: Vec<TapWindow>
     y_windows: Vec<TapWindow>
     x_weights: Vec<i32>
@@ -48,8 +48,8 @@ priv fn empty_render_plan(
     oh: u32,
     quality: RenderQuality,
     turns: u8,
-    mode: brejelinha.core.ScaleMode,
-    pad_color: brejelinha.core.Rgb,
+    mode: mudae_crop.core.ScaleMode,
+    pad_color: mudae_crop.core.Rgb,
     paint_pad: bool,
     lw: u32,
     lh: u32,
@@ -77,7 +77,7 @@ priv fn empty_render_plan(
         sharpen_enabled: false,
         draw_border: false,
         border_stroke: 0u32,
-        border_color: brejelinha.core.Rgb.white(),
+        border_color: mudae_crop.core.Rgb.white(),
         x_windows: [],
         y_windows: [],
         x_weights: [],
@@ -90,7 +90,7 @@ priv fn rotated_dims(w: u32, h: u32, turns: u8) -> (u32, u32) {
 }
 
 /// Planeja um quadro na qualidade final (exportação/soltura).
-pub fn plan(doc: brejelinha.core.Doc, src: brejelinha.core.SourceInfo, out_w: u32, out_h: u32) -> RenderPlan {
+pub fn plan(doc: mudae_crop.core.Doc, src: mudae_crop.core.SourceInfo, out_w: u32, out_h: u32) -> RenderPlan {
     plan_quality(doc, src, out_w, out_h, .Final)
 }
 
@@ -98,8 +98,8 @@ pub fn plan(doc: brejelinha.core.Doc, src: brejelinha.core.SourceInfo, out_w: u3
 /// amostragem de paleta usa `border = false` para nunca depender da cor da
 /// borda, mantendo o mesmo caminho de planejamento.
 pub fn plan_with_border(
-    doc: brejelinha.core.Doc,
-    src: brejelinha.core.SourceInfo,
+    doc: mudae_crop.core.Doc,
+    src: mudae_crop.core.SourceInfo,
     out_w: u32,
     out_h: u32,
     border: bool,
@@ -110,8 +110,8 @@ pub fn plan_with_border(
 /// Planeja um quadro na qualidade pedida. `Preview` não pré-calcula pesos (e
 /// não aloca): o gesto usa bilinear sobre o nível `lod` da pirâmide.
 pub fn plan_quality(
-    doc: brejelinha.core.Doc,
-    src: brejelinha.core.SourceInfo,
+    doc: mudae_crop.core.Doc,
+    src: mudae_crop.core.SourceInfo,
     out_w: u32,
     out_h: u32,
     quality: RenderQuality,
@@ -122,8 +122,8 @@ pub fn plan_quality(
 /// Igual a `plan_quality`, decidindo se a borda entra no plano (`false` é o
 /// caminho da amostragem de paleta, que nunca depende da cor da borda).
 pub fn plan_quality_with_border(
-    doc: brejelinha.core.Doc,
-    src: brejelinha.core.SourceInfo,
+    doc: mudae_crop.core.Doc,
+    src: mudae_crop.core.SourceInfo,
     out_w: u32,
     out_h: u32,
     quality: RenderQuality,
@@ -133,14 +133,14 @@ pub fn plan_quality_with_border(
     let oh = if out_h == 0u32 { 1u32 } else { out_h }
     let turns = doc.crop.quarter_turns % 4u8
     let mode = doc.crop.mode
-    let paint_pad = mode != brejelinha.core.ScaleMode.Fit
+    let paint_pad = mode != mudae_crop.core.ScaleMode.Fit
     let pad_color = doc.pad_color
-    let bounds = brejelinha.core.rotated_size(src, turns)
+    let bounds = mudae_crop.core.rotated_size(src, turns)
     let ratio = doc.ratio.normalized()
     let rect = if doc.crop.rect.is_valid() {
-        brejelinha.core.clamp_rect(bounds, ratio, mode, doc.crop.rect)
+        mudae_crop.core.clamp_rect(bounds, ratio, mode, doc.crop.rect)
     } else {
-        brejelinha.core.base_rect(bounds, ratio, mode)
+        mudae_crop.core.base_rect(bounds, ratio, mode)
     }
     if !rect.is_valid() || bounds.w <= 0.0 || bounds.h <= 0.0 || src.width == 0u32 || src.height == 0u32 {
         return empty_render_plan(ow, oh, quality, turns, mode, pad_color, paint_pad, src.width, src.height)
@@ -222,7 +222,7 @@ pub fn plan_quality_with_border(
     let reference_w = match ratio.card_size(1u8) {
         .Some((card_w, _)) => card_w,
         .None => {
-            let (native_w, _) = brejelinha.core.native_size(rect)
+            let (native_w, _) = mudae_crop.core.native_size(rect)
             native_w
         },
     }
@@ -312,11 +312,11 @@ pub fn render_frame_serial(plan: RenderPlan, src: PixelsView, mut out: Pixels) {
 
 /// Mantém o caminho do CLI (issue #35): renderiza um `image.Image` no tamanho
 /// pedido pelo `Doc` e devolve outro `image.Image`, agora pelo sampler novo.
-pub fn render_card(source: image.Image, doc: brejelinha.core.Doc) -> image.Image fails { image.Error } {
+pub fn render_card(source: image.Image, doc: mudae_crop.core.Doc) -> image.Image fails { image.Error } {
     if source.w == 0u32 || source.h == 0u32 { fail image.Error.Unsupported }
     let expected = source.w.to_u64() * source.h.to_u64() * 4u64
     if source.pixels.len() != expected { fail image.Error.Malformed }
-    let info = brejelinha.core.SourceInfo.still(source.w, source.h)
+    let info = mudae_crop.core.SourceInfo.still(source.w, source.h)
     let clean = doc.normalize(info)
     let (out_w, out_h) = clean.output_size()
     let src_pixels: Vec<u8> = source.pixels.clone()

@@ -1,4 +1,4 @@
-/// `brejelinha.chest`: API do Image Chest e máquina de estados do envio em lote
+/// `mudae_crop.chest`: API do Image Chest e máquina de estados do envio em lote
 /// (spec §4 e §10).
 ///
 /// Esqueleto da issue #29. A Etapa 5 traz os pedidos (`/v1/user/me`, `/v1/post`,
@@ -6,13 +6,13 @@
 /// `Retry-After`, os estados públicos e a regra de nunca reenviar sozinho um
 /// pedido não confirmado. Sem capabilities; fala pelo serviço `Http`.
 Package {
-    name: "brejelinha.chest"
+    name: "mudae_crop.chest"
     version: "0.1.0"
     caps: []
     test_caps: []
     batches: [
         Batch {
-            name: "brejelinha.chest"
+            name: "mudae_crop.chest"
             include: ["packages/chest/*.blood"]
             exclude: ["packages/chest/*_tests.blood"]
         }

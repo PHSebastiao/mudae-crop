@@ -3,7 +3,7 @@
 /// Os pesos são inteiros Q12 (soma exata 4096 por eixo) para que o miolo do
 /// render não aloque nem use ponto flutuante. Redução usa Lanczos3 com
 /// suporte esticado pela escala; ampliação usa bicúbica de suporte 2.
-namespace brejelinha.pixels
+namespace mudae_crop.pixels
 
 priv const WEIGHT_ONE: i32 = 4096i32
 pub const WEIGHT_SCALE: i32 = 4096i32
