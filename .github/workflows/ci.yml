@@ -16,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       blood_g1_run_id:
-        description: 'Run ID do workflow G1 com o artefato blood-windows-x86_64 (padrão: 51431263435)'
+        description: 'Run ID do workflow G1 com o artefato blood-windows-x86_64 (padrão: 51454047104, com os patches locais da issue #71)'
         required: false
-        default: '51431263435'
+        default: '51454047104'
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51431263435' }}
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51454047104' }}
 
 jobs:
   linux:
