@@ -204,6 +204,7 @@ pub enum Key {
     EmptySubtitlePreset,
     EmptySubtitle,
     EmptyOpen,
+    EmptyInvite,
     EmptyHintBefore,
     EmptyHintAfter,
     DownloadNotFound,
@@ -829,6 +830,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.EmptySubtitlePreset)
     keys.push(Key.EmptySubtitle)
     keys.push(Key.EmptyOpen)
+    keys.push(Key.EmptyInvite)
     keys.push(Key.EmptyHintBefore)
     keys.push(Key.EmptyHintAfter)
     keys.push(Key.DownloadNotFound)

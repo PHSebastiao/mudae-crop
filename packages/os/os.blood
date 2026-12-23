@@ -1,8 +1,8 @@
 /// `brejelinha.os`: definição dos serviços e camadas nativas (spec §4 e §13).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 2: `Http` (curl do sistema), `Dialogs` (portal XDG no Linux;
-///   `ui.desktop` no Windows), `Clip` (wl-paste/xclip no Linux) e `Shelf`;
+/// Esqueleto da issue #29 + diálogo nativo da issue #43:
+/// - Etapa 2: `Dialogs` (camada Windows em C com `IFileOpenDialog`; Linux
+///   entra na #44); `Http` (curl do sistema), `Clip` e `Shelf`;
 /// - Etapa 3: `VideoTool` (ffprobe/ffmpeg) e `Upscaler` (waifu2x);
 /// - Etapa 5: `Secrets` (DPAPI no Windows, `secret-tool` no Linux) e `FileDrop`;
 /// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
@@ -10,11 +10,33 @@
 /// C fica restrito a este pacote, em arquivos pequenos e revisados (§14).
 namespace brejelinha.os
 
+/// Erro de um diálogo do sistema.
+@derive(Eq, Show)
+pub enum DialogError {
+    Unsupported,
+    Failed { message: str },
+}
+
+/// Diálogos do sistema. `None` quer dizer que a pessoa cancelou.
+pub service Dialogs {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError }
+}
+
 /// Camada C mínima da plataforma. A Etapa 2 substitui por `extern service`
 /// específicos das camadas Windows/Linux.
-extern service Native {
+pub extern service Native {
     fn abi_version() -> u32 = "brejelinha_os_abi_version"
+
+    fn dialog_open_file(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "brejelinha_os_dialog_open_file"
 }
+
+/// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
+pub const DIALOG_PATH_CAP: u64 = 65536u64
 
 /// Versão da ABI C do esqueleto, vinda de `native/brejelinha_os.c`.
 pub fn abi_version() -> u32 needs { Native } {
@@ -24,4 +46,37 @@ pub fn abi_version() -> u32 needs { Native } {
 /// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
 pub fn skeleton_ready() -> bool {
     true
+}
+
+priv fn encode_extensions(extensions: [str]) -> str {
+    let out: str = ""
+    for i in 0..extensions.len() {
+        if i > 0u64 { out.push("\n") }
+        out.push(extensions[i])
+    }
+    out
+}
+
+/// Camada nativa do Windows para `Dialogs`. No Linux responde `Unsupported` até
+/// a camada da #44 (portal XDG/zenity).
+pub layer Dialogs.Live: Dialogs needs { Native } {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError } {
+        let encoded = encode_extensions(extensions)
+        let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+        let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+        let rc: i32 = Native.dialog_open_file(title, filter_label, encoded, mut dst)
+        if rc == -1 { return .None }
+        if rc == -2 { fail .Unsupported }
+        if rc < 0 { fail .Failed { message: "native file dialog failed ($rc)" } }
+        let len: u64 = rc.to_u64()
+        if len == 0u64 || len > DIALOG_PATH_CAP {
+            fail .Failed { message: "native file dialog returned an invalid path length" }
+        }
+        let path: str = try {
+            std.bytes.Bytes.to_str_range(raw, 0u64, len)?
+        } catch {
+            std.Malformed { .. } => fail .Failed { message: "native file dialog returned invalid UTF-8" }
+        }
+        .Some(path)
+    }
 }

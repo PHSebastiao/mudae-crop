@@ -201,6 +201,7 @@ priv fn en(key: Key) -> str {
         .EmptySubtitlePreset => "Each one becomes a {label} card, ready to Export.",
         .EmptySubtitle => "Each one becomes a card in the chosen Proportion, ready to Export.",
         .EmptyOpen => "Open images…",
+        .EmptyInvite => "Drop, paste or open an image",
         .EmptyHintBefore => "or paste a link at the top ·",
         .EmptyHintAfter => "· drag several files",
         .DownloadNotFound => "The link does not exist (404). Check the address.",

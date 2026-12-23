@@ -35,7 +35,7 @@ priv fn same_placeholders(a: Vec<str>, b: Vec<str>) -> bool {
 test "every key resolves in all six languages" {
     let keys = brejelinha.i18n.Key.all()
     let locales = brejelinha.i18n.Locale.all()
-    assert keys.len() == 619
+    assert keys.len() == 620
     assert locales.len() == 6
     for locale in locales {
         for key in keys {
@@ -49,6 +49,7 @@ test "every key resolves in all six languages" {
     assert brejelinha.i18n.pattern(.Ru, .SettingsTitle) == "Настройки"
     assert brejelinha.i18n.pattern(.Ja, .SettingsTitle) == "設定"
     assert brejelinha.i18n.pattern(.ZhHans, .SettingsTitle) == "设置"
+    assert brejelinha.i18n.pattern(.PtBr, .EmptyInvite) == "Solte, cole ou abra uma imagem"
 }
 
 test "all translations keep the reference placeholders" {

@@ -1,0 +1,272 @@
+/// Primeira tela real do app: a tela vazia da mesa de luz (spec §12).
+///
+/// O estado é só o que a tela vazia precisa: o idioma ativo, o caminho escolhido
+/// no diálogo nativo e o erro de abertura, quando houver. `on` é puro; o efeito
+/// do botão Abrir (o diálogo de `brejelinha.os.Dialogs`) roda no laço da janela,
+/// na função que tem o serviço. Parada, a janela não desenha quadro nenhum: o
+/// laço só chama `step_host_with`/`present` depois de um evento.
+namespace brejelinha.app
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Open
+}
+
+pub struct State {
+    pub i18n: brejelinha.i18n.Active
+    pub picked_path: str
+    pub error_reason: str
+    pub open_requested: bool
+}
+
+pub fn State.new(locale: brejelinha.i18n.Locale) -> State {
+    State {
+        i18n: brejelinha.i18n.Active.new(locale),
+        picked_path: "",
+        error_reason: "",
+        open_requested: false
+    }
+}
+
+pub const TITLE: str = "Brejelinha"
+pub const WINDOW_W: f32 = 1200.0
+pub const WINDOW_H: f32 = 800.0
+pub const MIN_W: f32 = 960.0
+pub const MIN_H: f32 = 640.0
+
+/// O retângulo vazio é 9:14 (270×420), centralizado na prancheta.
+pub const FRAME_W: f32 = 270.0
+pub const FRAME_H: f32 = 420.0
+pub const FRAME_STROKE_W: f32 = 1.5
+pub const FRAME_DASH_PERIOD: f32 = 9.0
+pub const FRAME_DASH_DUTY: f32 = 0.55
+
+/// Espera longa entre eventos: acordar só por evento deixa o repouso com zero
+/// quadros apresentados (o host ainda limita a espera internamente a 2 s).
+pub const IDLE_WAIT_MS: u64 = 60_000u64
+pub const EVENT_BUF_CAP: u64 = 32u64
+pub const EMPTY_COPY_W: f32 = 420.0
+pub const OPEN_BUTTON_H: f32 = 36.0
+
+/// Extensões oferecidas no filtro do diálogo nativo de mídia (O1).
+pub const OPEN_EXTENSIONS: [str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "qoi", "ppm", "apng", "mp4", "mov", "webm",
+]
+
+/// O botão Abrir só pede o diálogo; o estado muda no laço, não aqui.
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Open => s.open_requested = true
+    }
+    cmds
+}
+
+/// Pinta o retângulo 9:14 tracejado com `line_control` (linha de 1,5 pt, traço
+/// de 9 pt com 55% preenchido). Coordenadas no quadro do próprio canvas.
+pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    let inset: f32 = FRAME_STROKE_W * 0.5
+    let x0: f32 = inset
+    let y0: f32 = inset
+    let x1: f32 = w - inset
+    let y1: f32 = h - inset
+    let stroke = ui.canvas.StrokeStyle {
+        width: FRAME_STROKE_W
+        ink: brejelinha.theme.line_control()
+        dash_period: FRAME_DASH_PERIOD
+        dash_duty: FRAME_DASH_DUTY
+        caps: ui.CAP_DASH
+    }
+    let a = ui.canvas.Pt.new(x0, y0)
+    let b = ui.canvas.Pt.new(x1, y0)
+    let d = ui.canvas.Pt.new(x1, y1)
+    let e = ui.canvas.Pt.new(x0, y1)
+    ui.canvas.Ctx.line(mut c, a, b, stroke)
+    ui.canvas.Ctx.line(mut c, b, d, stroke)
+    ui.canvas.Ctx.line(mut c, d, e, stroke)
+    ui.canvas.Ctx.line(mut c, e, a, stroke)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root_style = v.style(ui.Style {
+        bg: .Some(brejelinha.theme.bg())
+    })
+    let invite_style = v.style(ui.Style {
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        color: .Some(brejelinha.theme.text())
+    })
+    let accent = brejelinha.theme.accent()
+    let accent_ink = brejelinha.theme.accent_ink()
+    let open_style = v.style(ui.Style {
+        font: ui.Font.aligned(brejelinha.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(accent)
+        hover_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.16))
+        color: .Some(accent_ink)
+        hover_color: .Some(accent_ink)
+        pressed_color: .Some(accent_ink)
+        radius: 8.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+
+    v.col("root", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        style: root_style
+    }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
+        v.col("empty", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 16.0
+        }) { mut v =>
+            v.canvas_static("empty-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+                paint_empty_frame(mut c, FRAME_W, FRAME_H)
+            })
+            v.text("invite", s.i18n.text(.EmptyInvite), invite_style)
+            v.button_box("open", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: OPEN_BUTTON_H }, open_style, .Open)
+            if s.picked_path.len() > 0u64 {
+                let picked_style = v.style(ui.Style {
+                    font: ui.Font.aligned(brejelinha.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                    color: .Some(brejelinha.theme.text_faint())
+                })
+                v.col("picked-row", ui.Box {
+                    w: .Fixed { pt: EMPTY_COPY_W }
+                    h: .Hug
+                    align: .Center
+                }) { mut v =>
+                    v.text_box("picked-path", s.picked_path.clone(), .Fill, .Hug, picked_style)
+                }
+            }
+            if s.error_reason.len() > 0u64 {
+                let error_style = v.style(ui.Style {
+                    font: ui.Font.aligned(brejelinha.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                    color: .Some(brejelinha.theme.danger())
+                })
+                let notice = s.i18n.render(
+                    brejelinha.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
+                )
+                v.text("open-error", notice, error_style)
+            }
+        }
+    }
+}
+
+/// Abre o diálogo nativo e guarda o primeiro caminho escolhido. Cancelar mantém
+/// o caminho anterior; uma falha do host vira uma frase traduzida na tela.
+pub fn request_open(mut s: State) needs { brejelinha.os.Dialogs } {
+    let title = s.i18n.text(.DialogOpenMedia)
+    let filter_label = s.i18n.text(.DialogMediaFilter)
+    let extensions: Vec<str> = []
+    for extension in OPEN_EXTENSIONS {
+        extensions.push(extension.clone())
+    }
+    let failed = false
+    let picked: Option<str> = try {
+        brejelinha.os.Dialogs.open_file(title, filter_label, extensions)?
+    } catch {
+        e => {
+            failed = true
+            s.error_reason = "$e"
+            .None
+        }
+    }
+    if failed { return }
+    s.error_reason = ""
+    if picked is .Some(path) {
+        s.picked_path = path.clone()
+    }
+}
+
+priv fn diag_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("BREJELINHA_DIAG") {
+        .Some(value) => !(value == "" || value == "0" || value == "false"),
+        .None => false,
+    }
+}
+
+priv fn diag_log(enabled: bool, line: str) needs { std.sys.Stdio } {
+    if enabled { std.sys.Stdio.eprintln("brejelinha: $line") }
+}
+
+priv fn elapsed_ms(from_ns: u64, to_ns: u64) -> u64 {
+    if to_ns > from_ns { (to_ns - from_ns) / 1_000_000u64 } else { 0u64 }
+}
+
+/// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
+/// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
+pub fn run() -> u8 needs { ui.WindowHost, brejelinha.os.Dialogs, std.sys.Env, std.sys.Stdio } {
+    let diag = diag_enabled()
+    let locale = brejelinha.i18n.detect_from_env()
+    let start_ns = ui.WindowHost.now_ns()
+    let sh = ui.Window.open(
+        WINDOW_W,
+        WINDOW_H,
+        TITLE,
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Standard { min_w_pt: MIN_W, min_h_pt: MIN_H },
+    )
+    let open_ns = ui.WindowHost.now_ns()
+    let open_ms = elapsed_ms(start_ns, open_ns)
+    let open_ok = sh.is_open()
+    diag_log(diag, "window open=$open_ok open_ms=$open_ms")
+    if !open_ok { return 2u8 }
+    defer sh.close()
+
+    let w = ui.Scene.open<Msg>(64u64, WINDOW_W, WINDOW_H)
+    let state = State.new(locale)
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        EVENT_BUF_CAP,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+    let poll_text = ui.OutlineText {}
+    let frames: u64 = 0u64
+
+    let first_kind = w.step_host_with(state, mut sh, draw)
+    if !(first_kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut w, first_kind, w.wants_frame())
+        frames += 1u64
+        let first_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
+        diag_log(diag, "present n=$frames first_frame_ms=$first_ms")
+    }
+
+    let running = true
+    while running {
+        if !sh.is_open() { break }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EVENT_BUF_CAP)
+        let n = sh.poll_window(IDLE_WAIT_MS, mut into, mut w, poll_text)
+        if n == 0u64 { continue }
+        let opened = false
+        for i in 0..n {
+            let ev = ev_buf.get(i)
+            let alive = sh.route_event_with(ev, mut w, mut state, draw, on)
+            if state.open_requested && alive {
+                state.open_requested = false
+                opened = true
+            }
+            if !alive {
+                running = false
+                break
+            }
+        }
+        if !running { break }
+        if opened {
+            request_open(mut state)
+            ui.Scene.invalidate(mut w)
+        }
+        let kind = w.step_host_with(state, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut w, kind, w.wants_frame())
+            frames += 1u64
+            let at_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
+            diag_log(diag, "present n=$frames elapsed_ms=$at_ms")
+        }
+    }
+
+    let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
+    diag_log(diag, "exit frames=$frames elapsed_ms=$total_ms")
+    0u8
+}
