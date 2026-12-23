@@ -11,9 +11,19 @@ Tudo vem de [`versions.env`](versions.env):
 | Campo | Valor |
 |---|---|
 | Blood | v0.0.19 |
-| Commit | `5fe4578751c919d84edf8d6b83ee6e86cc21a44f` (o commit em que a spec foi lida) |
+| Commit | `0154c82ca169f3809c1c4db43080b37073abb193` |
 | Seed Linux | `blood-0.0.19-linux-x86_64.tar.gz`, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8` |
 | LLVM Windows | 21.1.8 (`clang.exe`, `lld-link.exe`, `LLVM-C.dll`) |
+
+A spec foi escrita lendo o v0.0.19 no commit
+`5fe4578751c919d84edf8d6b83ee6e86cc21a44f`, mas esse commit falha no
+cross-emit para Windows: o `blood build --emit-ir --target
+x86_64-pc-windows-msvc` recusa `fstat` (só Linux/macOS/wasm) alcançável em
+`blood_blood.runner.host_temp_fd_dir_id`. O primeiro commit seguinte que
+corrige isso — ainda na versão 0.0.19 e com o mesmo seed — é
+`0154c82ca169f3809c1c4db43080b37073abb193`
+("fix(runner): use DirFd.borrow().fstat() in host_temp_fd_dir_id for Windows
+emit (#2544)"). A versão e o motivo ficam registrados em `versions.env`.
 
 O Blood não publica binário pronto para Windows. A pipeline segue a rota
 documentada em `docs/windows-bootstrap.md` do próprio Blood: um Linux roda um
