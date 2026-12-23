@@ -1,0 +1,168 @@
+namespace brejelinha.core
+
+pub const MAX_ZOOM: f64 = 8.0
+pub const MAX_EXPORT_SIDE: u32 = 4096
+pub const MIN_EXPORT_SIDE: u32 = 1
+
+@derive(Copy, Eq, Show)
+pub struct SizeF {
+    pub w: f64
+    pub h: f64
+}
+
+/// A crop window in pixels of the rotated source. The rectangle's ratio is the
+/// Frame ratio; zoom and pan are derived from it, never stored.
+@derive(Copy, Eq, Show)
+pub struct RectF {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+pub fn RectF.zero() -> RectF {
+    RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub fn RectF.is_finite(r: RectF) -> bool {
+    std.f64.is_finite(r.x) && std.f64.is_finite(r.y)
+        && std.f64.is_finite(r.w) && std.f64.is_finite(r.h)
+}
+
+pub fn RectF.is_valid(r: RectF) -> bool {
+    r.is_finite() && r.w > 0.0 && r.h > 0.0
+}
+
+fn centred(bounds: SizeF, w: f64, h: f64) -> RectF {
+    RectF { x: (bounds.w - w) / 2.0, y: (bounds.h - h) / 2.0, w, h }
+}
+
+/// Source bounds after rotating by quarter turns. Odd turns swap axes.
+pub fn rotated_size(source: SourceInfo, quarter_turns: u8) -> SizeF {
+    let turns = quarter_turns % 4u8
+    if turns == 1u8 || turns == 3u8 {
+        SizeF { w: source.height.to_f64(), h: source.width.to_f64() }
+    } else {
+        SizeF { w: source.width.to_f64(), h: source.height.to_f64() }
+    }
+}
+
+/// Largest Frame rectangle inside the source, centred. M2 Fit (Cobrir).
+pub fn fit_rect(bounds: SizeF, ratio: Ratio) -> RectF {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
+    let w = std.num.min<f64>(bounds.w, bounds.h * r)
+    centred(bounds, w, w / r)
+}
+
+/// Smallest Frame rectangle containing the source, centred. M2 Pad (Conter).
+pub fn pad_rect(bounds: SizeF, ratio: Ratio) -> RectF {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
+    let w = std.num.max<f64>(bounds.w, bounds.h * r)
+    centred(bounds, w, w / r)
+}
+
+/// M2 FullWidth: the crop matches the source width and derives height.
+pub fn full_width_rect(bounds: SizeF, ratio: Ratio) -> RectF {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || r <= 0.0 { return RectF.zero() }
+    centred(bounds, bounds.w, bounds.w / r)
+}
+
+/// M2 FullHeight: the crop matches the source height and derives width.
+pub fn full_height_rect(bounds: SizeF, ratio: Ratio) -> RectF {
+    let r = ratio.value()
+    if bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
+    let w = bounds.h * r
+    centred(bounds, w, bounds.h)
+}
+
+/// The four M2 base rectangles at zoom 1.
+pub fn base_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode) -> RectF {
+    match mode {
+        .Fit => fit_rect(bounds, ratio),
+        .Pad => pad_rect(bounds, ratio),
+        .FullWidth => full_width_rect(bounds, ratio),
+        .FullHeight => full_height_rect(bounds, ratio),
+    }
+}
+
+/// Width limits of a crop window: Fit/8 up to the Fit rect for Fit, and up to
+/// the Pad rect for the other modes, so they can zoom out to show padding.
+pub fn rect_limits(bounds: SizeF, ratio: Ratio, mode: ScaleMode) -> (f64, f64) {
+    let cover = fit_rect(bounds, ratio)
+    let pad = pad_rect(bounds, ratio)
+    let max_w = match mode {
+        .Fit => cover.w,
+        _ => pad.w,
+    }
+    (cover.w / MAX_ZOOM, max_w)
+}
+
+priv fn clamp_value(v: f64, lo: f64, hi: f64) -> f64 {
+    std.num.min<f64>(hi, std.num.max<f64>(lo, v))
+}
+
+priv fn centre_range(size: f64, extent: f64) -> (f64, f64) {
+    if size <= extent {
+        (size / 2.0, extent - size / 2.0)
+    } else {
+        (extent / 2.0, extent / 2.0)
+    }
+}
+
+/// Clamp a crop window to the mode's width limits, keep the Frame ratio and
+/// centre, and keep the window over the source. Invalid input falls back to
+/// the mode's base rectangle.
+pub fn clamp_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> RectF {
+    let r = ratio.value()
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || r <= 0.0 { return RectF.zero() }
+    if !rect.is_valid() { return base_rect(bounds, ratio, mode) }
+    let (min_w, max_w) = rect_limits(bounds, ratio, mode)
+    if max_w <= 0.0 { return RectF.zero() }
+    let width = clamp_value(rect.w, min_w, max_w)
+    let height = width / r
+    let (x_min, x_max) = centre_range(width, bounds.w)
+    let (y_min, y_max) = centre_range(height, bounds.h)
+    let centre_x = rect.x + rect.w / 2.0
+    let centre_y = rect.y + rect.h / 2.0
+    RectF {
+        x: clamp_value(centre_x, x_min, x_max) - width / 2.0,
+        y: clamp_value(centre_y, y_min, y_max) - height / 2.0,
+        w: width,
+        h: height,
+    }
+}
+
+/// The native pixel size of a crop: rounded and at least 1.
+pub fn native_size(rect: RectF) -> (u32, u32) {
+    let w = if rect.is_valid() {
+        std.num.max<f64>(1.0, std.f64.round(rect.w)).to_u32()
+    } else {
+        1u32
+    }
+    let h = if rect.is_valid() {
+        std.num.max<f64>(1.0, std.f64.round(rect.h)).to_u32()
+    } else {
+        1u32
+    }
+    (w, h)
+}
+
+pub fn clamp_export_side(value: u32) -> u32 {
+    std.num.min<u32>(MAX_EXPORT_SIDE, std.num.max<u32>(MIN_EXPORT_SIDE, value))
+}
+
+/// Clamp an export size: sides stay at least 1 and, when either exceeds the
+/// 4096 bound, both shrink by the same factor so the aspect never distorts.
+pub fn clamp_export_size(w: u32, h: u32) -> (u32, u32) {
+    let ww = std.num.max<u32>(MIN_EXPORT_SIDE, w)
+    let hh = std.num.max<u32>(MIN_EXPORT_SIDE, h)
+    let largest = std.num.max<u32>(ww, hh)
+    if largest <= MAX_EXPORT_SIDE { return (ww, hh) }
+    let scale = MAX_EXPORT_SIDE.to_f64() / largest.to_f64()
+    let nw = std.num.max<u32>(MIN_EXPORT_SIDE, std.f64.round(ww.to_f64() * scale).to_u32())
+    let nh = std.num.max<u32>(MIN_EXPORT_SIDE, std.f64.round(hh.to_f64() * scale).to_u32())
+    (std.num.min<u32>(MAX_EXPORT_SIDE, nw), std.num.min<u32>(MAX_EXPORT_SIDE, nh))
+}

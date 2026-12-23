@@ -1,0 +1,158 @@
+namespace brejelinha.pixels.tests
+
+priv fn column_image() -> image.Image {
+    let pixels: Vec<u8> = []
+    // 4×2: columns red, green, blue, white.
+    for _ in 0..2u32 {
+        pixels.push(255u8); pixels.push(0u8); pixels.push(0u8); pixels.push(255u8)
+        pixels.push(0u8); pixels.push(255u8); pixels.push(0u8); pixels.push(255u8)
+        pixels.push(0u8); pixels.push(0u8); pixels.push(255u8); pixels.push(255u8)
+        pixels.push(255u8); pixels.push(255u8); pixels.push(255u8); pixels.push(255u8)
+    }
+    image.Image { w: 4u32, h: 2u32, pixels }
+}
+
+priv fn row_image() -> image.Image {
+    // 2×4: rows red, green, blue, white.
+    let pixels: Vec<u8> = []
+    for _ in 0..2u32 {
+        pixels.push(255u8); pixels.push(0u8); pixels.push(0u8); pixels.push(255u8)
+    }
+    for _ in 0..2u32 {
+        pixels.push(0u8); pixels.push(255u8); pixels.push(0u8); pixels.push(255u8)
+    }
+    for _ in 0..2u32 {
+        pixels.push(0u8); pixels.push(0u8); pixels.push(255u8); pixels.push(255u8)
+    }
+    for _ in 0..2u32 {
+        pixels.push(255u8); pixels.push(255u8); pixels.push(255u8); pixels.push(255u8)
+    }
+    image.Image { w: 2u32, h: 4u32, pixels }
+}
+
+priv fn pixel_is(img: image.Image, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) -> bool {
+    let i = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    img.pixels[i] == r && img.pixels[i + 1u64] == g
+        && img.pixels[i + 2u64] == b && img.pixels[i + 3u64] == a
+}
+
+priv fn square_doc(mode: brejelinha.core.ScaleMode) -> brejelinha.core.Doc {
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Square
+    doc.crop.mode = mode
+    doc
+}
+
+test "fit covers the frame and crops the excess" {
+    let src = column_image()
+    let doc = square_doc(brejelinha.core.ScaleMode.Fit)
+    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
+    let out = brejelinha.pixels.render_card(src, clean)?
+    assert out.w == 2u32 && out.h == 2u32
+    // Fit rect is x=1..3, so green and blue columns remain.
+    assert pixel_is(out, 0, 0, 0, 255, 0, 255)
+    assert pixel_is(out, 1, 0, 0, 0, 255, 255)
+    assert pixel_is(out, 0, 1, 0, 255, 0, 255)
+    assert pixel_is(out, 1, 1, 0, 0, 255, 255)
+}
+
+test "pad contains the source and fills the leftovers with pad colour" {
+    let src = column_image()
+    let doc = square_doc(brejelinha.core.ScaleMode.Pad)
+    doc.pad_color = brejelinha.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
+    let out = brejelinha.pixels.render_card(src, clean)?
+    assert out.w == 4u32 && out.h == 4u32
+    assert pixel_is(out, 0, 0, 10, 20, 30, 255)
+    assert pixel_is(out, 3, 3, 10, 20, 30, 255)
+    assert pixel_is(out, 0, 1, 255, 0, 0, 255)
+    assert pixel_is(out, 1, 1, 0, 255, 0, 255)
+    assert pixel_is(out, 2, 1, 0, 0, 255, 255)
+    assert pixel_is(out, 3, 1, 255, 255, 255, 255)
+}
+
+test "full-width and full-height follow the source axis" {
+    let wide = column_image()
+    let info_w = brejelinha.core.SourceInfo.still(4, 2)
+
+    let wide_full = square_doc(brejelinha.core.ScaleMode.FullWidth)
+    wide_full.pad_color = brejelinha.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+    let wf = brejelinha.pixels.render_card(wide, wide_full.normalize(info_w))?
+    assert wf.w == 4u32 && wf.h == 4u32
+    assert pixel_is(wf, 0, 0, 10, 20, 30, 255)
+    assert pixel_is(wf, 0, 1, 255, 0, 0, 255)
+
+    let wide_full_h = square_doc(brejelinha.core.ScaleMode.FullHeight)
+    let wfh = brejelinha.pixels.render_card(wide, wide_full_h.normalize(info_w))?
+    assert wfh.w == 2u32 && wfh.h == 2u32
+    assert pixel_is(wfh, 0, 0, 0, 255, 0, 255)
+    assert pixel_is(wfh, 1, 0, 0, 0, 255, 255)
+
+    let tall = row_image()
+    let info_t = brejelinha.core.SourceInfo.still(2, 4)
+
+    let tall_full = square_doc(brejelinha.core.ScaleMode.FullWidth)
+    let tf = brejelinha.pixels.render_card(tall, tall_full.normalize(info_t))?
+    assert tf.w == 2u32 && tf.h == 2u32
+    assert pixel_is(tf, 0, 0, 0, 255, 0, 255)
+    assert pixel_is(tf, 0, 1, 0, 0, 255, 255)
+
+    let tall_full_h = square_doc(brejelinha.core.ScaleMode.FullHeight)
+    tall_full_h.pad_color = brejelinha.core.Rgb { r: 1u8, g: 2u8, b: 3u8 }
+    let tfh = brejelinha.pixels.render_card(tall, tall_full_h.normalize(info_t))?
+    assert tfh.w == 4u32 && tfh.h == 4u32
+    assert pixel_is(tfh, 0, 0, 1, 2, 3, 255)
+    assert pixel_is(tfh, 3, 3, 1, 2, 3, 255)
+    assert pixel_is(tfh, 1, 0, 255, 0, 0, 255)
+    assert pixel_is(tfh, 2, 3, 255, 255, 255, 255)
+}
+
+test "quarter turns rotate the source and swap its bounds" {
+    let src = column_image()
+    let doc = brejelinha.core.Doc.default()
+    doc.ratio = brejelinha.core.Ratio.Custom { w: 1u32, h: 2u32 }
+    doc.crop.quarter_turns = 1u8
+    let clean = doc.normalize(brejelinha.core.SourceInfo.still(4, 2))
+    let out = brejelinha.pixels.render_card(src, clean)?
+    assert out.w == 2u32 && out.h == 4u32
+    // 90° clockwise: old column x becomes new row x.
+    assert pixel_is(out, 0, 0, 255, 0, 0, 255)
+    assert pixel_is(out, 1, 0, 255, 0, 0, 255)
+    assert pixel_is(out, 0, 1, 0, 255, 0, 255)
+    assert pixel_is(out, 0, 2, 0, 0, 255, 255)
+    assert pixel_is(out, 1, 3, 255, 255, 255, 255)
+}
+
+test "alpha pixels blend over an opaque pad colour" {
+    let src = image.Image {
+        w: 2u32,
+        h: 1u32,
+        pixels: [255u8, 0u8, 0u8, 128u8, 0u8, 0u8, 255u8, 255u8],
+    }
+    let doc = square_doc(brejelinha.core.ScaleMode.Pad)
+    doc.pad_color = brejelinha.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    let clean = doc.normalize(brejelinha.core.SourceInfo.still(2, 1))
+    let out = brejelinha.pixels.render_card(src, clean)?
+    assert out.w == 2u32 && out.h == 2u32
+    assert pixel_is(out, 0, 0, 0, 0, 0, 255)
+    // source row lands on y=1 (round(0.5)); red 128 over black rounds to 128.
+    assert pixel_is(out, 0, 1, 128, 0, 0, 255)
+    assert pixel_is(out, 1, 1, 0, 0, 255, 255)
+}
+
+test "card output resamples and keeps the requested size" {
+    let pixels: Vec<u8> = []
+    for _ in 0..4u32 {
+        for _ in 0..8u32 {
+            pixels.push(200u8); pixels.push(30u8); pixels.push(40u8); pixels.push(255u8)
+        }
+    }
+    let src = image.Image { w: 8u32, h: 4u32, pixels }
+    let doc = brejelinha.core.Doc.default()
+    doc.out = brejelinha.core.OutSize.Card { scale: 2u8 }
+    let clean = doc.normalize(brejelinha.core.SourceInfo.still(8, 4))
+    let out = brejelinha.pixels.render_card(src, clean)?
+    assert out.w == 450u32 && out.h == 700u32
+    assert pixel_is(out, 0, 0, 200, 30, 40, 255)
+    assert pixel_is(out, 449, 699, 200, 30, 40, 255)
+}

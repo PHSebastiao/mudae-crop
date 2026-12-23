@@ -1,0 +1,179 @@
+namespace brejelinha.core
+
+/// M1 preset and free proportions. The Mudae pair is 9:14 portrait and 14:9
+/// landscape. Custom ratios are stored as positive width:height pairs.
+@derive(Copy, Eq, Show)
+pub enum Ratio {
+    Mudae
+    MudaeLandscape
+    R4x5
+    R5x4
+    R3x4
+    R4x3
+    R2x3
+    R3x2
+    Square
+    R16x9
+    R9x16
+    R21x9
+    R9x21
+    Custom { w: u32, h: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RatioOrientation {
+    Portrait
+    Landscape
+    Square
+}
+
+pub const MUDAE_RATIO: f64 = 9.0 / 14.0
+
+priv fn gcd_u32(a0: u32, b0: u32) -> u32 {
+    let a = a0
+    let b = b0
+    while b != 0u32 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    a
+}
+
+/// Width and height of the reduced proportion.
+pub fn Ratio.sides(r: Ratio) -> (u32, u32) {
+    match r {
+        .Mudae => (9u32, 14u32),
+        .MudaeLandscape => (14u32, 9u32),
+        .R4x5 => (4u32, 5u32),
+        .R5x4 => (5u32, 4u32),
+        .R3x4 => (3u32, 4u32),
+        .R4x3 => (4u32, 3u32),
+        .R2x3 => (2u32, 3u32),
+        .R3x2 => (3u32, 2u32),
+        .Square => (1u32, 1u32),
+        .R16x9 => (16u32, 9u32),
+        .R9x16 => (9u32, 16u32),
+        .R21x9 => (21u32, 9u32),
+        .R9x21 => (9u32, 21u32),
+        .Custom { w, h } => (w, h),
+    }
+}
+
+/// width / height as f64. Invalid custom proportions fall back to the Mudae
+/// ratio until `Doc.normalize` repairs them.
+pub fn Ratio.value(r: Ratio) -> f64 {
+    let (w, h) = r.sides()
+    if w == 0u32 || h == 0u32 { MUDAE_RATIO } else { w.to_f64() / h.to_f64() }
+}
+
+pub fn Ratio.orientation(r: Ratio) -> RatioOrientation {
+    let (w, h) = r.sides()
+    if w == 0u32 || h == 0u32 || w == h { .Square }
+    else if w > h { .Landscape }
+    else { .Portrait }
+}
+
+/// The same Frame turned on its side. 1:1 is its own inverse.
+pub fn Ratio.invert(r: Ratio) -> Ratio {
+    match r {
+        .Mudae => .MudaeLandscape,
+        .MudaeLandscape => .Mudae,
+        .R4x5 => .R5x4,
+        .R5x4 => .R4x5,
+        .R3x4 => .R4x3,
+        .R4x3 => .R3x4,
+        .R2x3 => .R3x2,
+        .R3x2 => .R2x3,
+        .Square => .Square,
+        .R16x9 => .R9x16,
+        .R9x16 => .R16x9,
+        .R21x9 => .R9x21,
+        .R9x21 => .R21x9,
+        .Custom { w, h } => .Custom { w: h, h: w },
+    }
+}
+
+/// A reduced proportion from width and height, mapped to a preset when it is
+/// one of the M1 families. The preset test compares proportions before
+/// reducing so 21:9 (which reduces to 7:3) stays the 21:9 preset.
+pub fn Ratio.from_sides(w: u32, h: u32) -> Ratio requires w > 0u32 && h > 0u32 {
+    let ww = w.to_u64()
+    let hh = h.to_u64()
+    if ww * 14u64 == hh * 9u64 { return .Mudae }
+    if ww * 9u64 == hh * 14u64 { return .MudaeLandscape }
+    if ww * 5u64 == hh * 4u64 { return .R4x5 }
+    if ww * 4u64 == hh * 5u64 { return .R5x4 }
+    if ww * 4u64 == hh * 3u64 { return .R3x4 }
+    if ww * 3u64 == hh * 4u64 { return .R4x3 }
+    if ww * 3u64 == hh * 2u64 { return .R2x3 }
+    if ww * 2u64 == hh * 3u64 { return .R3x2 }
+    if ww == hh { return .Square }
+    if ww * 9u64 == hh * 16u64 { return .R16x9 }
+    if ww * 16u64 == hh * 9u64 { return .R9x16 }
+    if ww * 9u64 == hh * 21u64 { return .R21x9 }
+    if ww * 21u64 == hh * 9u64 { return .R9x21 }
+    let g = gcd_u32(w, h)
+    .Custom { w: w / g, h: h / g }
+}
+
+/// Reduce a custom ratio and canonicalize it to a preset when it matches one.
+pub fn Ratio.normalized(r: Ratio) -> Ratio {
+    match r {
+        .Custom { w, h } => {
+            if w == 0u32 || h == 0u32 { .Mudae } else { Ratio.from_sides(w, h) }
+        },
+        other => other,
+    }
+}
+
+/// Parse `9:14`, `mudae`, `mudae-landscape`, `square` or any custom `W:H`.
+pub fn Ratio.parse(raw: str) -> Option<Ratio> {
+    let s = raw.trim()
+    if s == "mudae" { return .Some(.Mudae) }
+    if s == "mudae-landscape" || s == "mudae_landscape" { return .Some(.MudaeLandscape) }
+    if s == "square" { return .Some(.Square) }
+    let parts = s.split(":")
+    if parts.len() != 2u64 { return .None }
+    let w: u64 = try { std.text.parse_u64(parts[0])? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let h: u64 = try { std.text.parse_u64(parts[1])? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    if w == 0u64 || h == 0u64 || w > std.u32.MAX.to_u64() || h > std.u32.MAX.to_u64() {
+        return .None
+    }
+    .Some(Ratio.from_sides(w.to_u32(), h.to_u32()))
+}
+
+/// The label shown for a proportion: preset names or `W:H`.
+pub fn Ratio.label(r: Ratio) -> str {
+    match r {
+        .Mudae => "9:14",
+        .MudaeLandscape => "14:9",
+        .R4x5 => "4:5",
+        .R5x4 => "5:4",
+        .R3x4 => "3:4",
+        .R4x3 => "4:3",
+        .R2x3 => "2:3",
+        .R3x2 => "3:2",
+        .Square => "1:1",
+        .R16x9 => "16:9",
+        .R9x16 => "9:16",
+        .R21x9 => "21:9",
+        .R9x21 => "9:21",
+        .Custom { w, h } => "$w:$h",
+    }
+}
+
+/// Canonical Mudae Carta size (scale 1 = 225×350, scale 2 = 450×700; landscape
+/// swaps the axes). Other proportions have no Carta size.
+pub fn Ratio.card_size(r: Ratio, scale: u8) -> Option<(u32, u32)> {
+    let s = if scale >= 2u8 { 2u8 } else { 1u8 }
+    match r {
+        .Mudae => if s == 2u8 { .Some((450u32, 700u32)) } else { .Some((225u32, 350u32)) },
+        .MudaeLandscape => if s == 2u8 { .Some((700u32, 450u32)) } else { .Some((350u32, 225u32)) },
+        _ => .None,
+    }
+}

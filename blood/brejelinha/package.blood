@@ -1,0 +1,14 @@
+/// Brejelinha entry: the windowless `render` CLI of issue #35. It decodes a
+/// still image, normalizes a Doc, renders the card PNG and writes it to disk.
+Package {
+    name: "brejelinha"
+    src: "."
+    entry: "brejelinha.main"
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
+    test_caps: [.Fs, .Env, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "brejelinha.core" },
+        Dep { name: "brejelinha.pixels", caps: [.Scheduler] },
+        Dep { name: "image", source: .Blood, caps: [] },
+    ]
+}
