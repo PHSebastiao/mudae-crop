@@ -1,8 +1,12 @@
 name: CI
 
-# CI do esqueleto Brejelinha (issue #29, spec #27 seção 4/15).
+# CI do esqueleto Brejelinha (issue #29, spec #27 seção 4/15) e do compilador
+# unificado (issue #70).
 # Roda check/test/build em Linux e Windows com o Blood preso em
-# toolchain/blood/versions.env (v0.0.19, commit 0154c82c).
+# toolchain/blood/versions.env (v0.0.19, commit 0154c82c). Os dois jobs baixam
+# artefatos do workflow blood-windows.yml (Blood toolchain), construídos do
+# mesmo commit preso: blood-linux-x86_64 e blood-windows-x86_64. O seed oficial
+# v0.0.19 é usado só como bootstrap da construção do compilador, não aqui no CI.
 # O workflow de release do original foi removido nesta branch; este CI não
 # reage a tags.
 on:
@@ -16,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       blood_g1_run_id:
-        description: 'Run ID do workflow G1 com o artefato blood-windows-x86_64 (padrão: 51431263435)'
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com os artefatos blood-linux-x86_64 e blood-windows-x86_64 (padrão: 51431263435)'
         required: false
         default: '51431263435'
 
@@ -52,10 +56,10 @@ jobs:
             echo "### CI Linux"
             echo ""
             echo "- Blood: \`$BLOOD_VERSION\` (commit \`$BLOOD_COMMIT\`)"
-            echo "- Seed: \`$BLOOD_SEED_TAG\`"
+            echo "- Artefato: \`blood-linux-x86_64\` (run \`$BLOOD_G1_RUN_ID\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Ensure Clang and fetch pinned Linux Blood seed
+      - name: Ensure Clang 16+
         shell: bash
         run: |
           set -euo pipefail
@@ -64,10 +68,71 @@ jobs:
             sudo apt-get install -y clang
           fi
           clang --version | head -n 1
-          bin=$(bash toolchain/blood/linux-seed.sh "$RUNNER_TEMP/blood-linux")
-          echo "blood=$bin"
-          "$bin" --version
-          dirname "$bin" >> "$GITHUB_PATH"
+          major=$(clang --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          if [ -z "$major" ] || [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16+ (found major '${major:-unknown}')" >&2
+            exit 1
+          fi
+
+      - name: Download pinned Blood compiler from toolchain artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: blood-linux-x86_64
+          run-id: ${{ env.BLOOD_G1_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blood-linux
+
+      - name: Verify pinned Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          . toolchain/blood/versions.env
+          dir="$RUNNER_TEMP/blood-linux"
+          blood="$dir/blood"
+          [ -f "$blood" ] || { echo "blood missing in artifact at $dir" >&2; exit 1; }
+          chmod +x "$blood"
+          [ -s "$dir/std-store/sysroot.k2" ] || { echo "std-store/sysroot.k2 missing in artifact at $dir" >&2; exit 1; }
+          python3 - "$dir/BUILD-INFO.json" "$blood" "$BLOOD_VERSION" "$BLOOD_COMMIT" "$BLOOD_SEED_TAG" <<'PY'
+          import hashlib
+          import json
+          import sys
+
+          info_path, binary_path, want_version, want_commit, want_seed = sys.argv[1:6]
+          with open(info_path, encoding="utf-8") as handle:
+              info = json.load(handle)
+
+          def fail(message):
+              raise SystemExit(f"BUILD-INFO.json: {message}")
+
+          if info.get("blood_version") != want_version:
+              fail(f"blood_version is {info.get('blood_version')}, expected {want_version}")
+          if info.get("blood_commit") != want_commit:
+              fail(f"blood_commit is {info.get('blood_commit')}, expected {want_commit}")
+          if info.get("seed_tag") != want_seed:
+              fail(f"seed_tag is {info.get('seed_tag')}, expected {want_seed}")
+          if info.get("target") != "x86_64-unknown-linux-gnu":
+              fail(f"target is {info.get('target')}, expected x86_64-unknown-linux-gnu")
+          digest = hashlib.sha256()
+          with open(binary_path, "rb") as handle:
+              for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                  digest.update(chunk)
+          actual = digest.hexdigest()
+          if actual != info.get("blood_exe_sha256"):
+              fail(f"blood SHA-256 {actual} != blood_exe_sha256 {info.get('blood_exe_sha256')}")
+          PY
+          sha=$(sha256sum "$blood" | awk '{print $1}')
+          version=$("$blood" --version | head -n 1)
+          case "$version" in
+            "blood $BLOOD_VERSION "* | "blood $BLOOD_VERSION") ;;
+            *) echo "blood reports '$version', expected blood $BLOOD_VERSION" >&2; exit 1 ;;
+          esac
+          echo "artifact: version=$BLOOD_VERSION commit=$BLOOD_COMMIT target=x86_64-unknown-linux-gnu seed=$BLOOD_SEED_TAG"
+          echo "blood: $version"
+          echo "SHA-256: $sha"
+          {
+            echo "- Compilador verificado: \`blood $BLOOD_VERSION\`, commit \`$BLOOD_COMMIT\`, SHA-256 \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          dirname "$blood" >> "$GITHUB_PATH"
 
       - name: blood check
         run: blood check
@@ -112,10 +177,10 @@ jobs:
             echo "### CI Windows"
             echo ""
             echo "- Blood: \`$BLOOD_VERSION\` (commit \`$BLOOD_COMMIT\`)"
-            echo "- Artefato G1: run \`$BLOOD_G1_RUN_ID\`, \`blood-windows-x86_64\`"
+            echo "- Artefato: \`blood-windows-x86_64\` (run \`$BLOOD_G1_RUN_ID\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Download pinned Blood compiler from G1 artifact
+      - name: Download pinned Blood compiler from toolchain artifact
         uses: actions/download-artifact@v8
         with:
           name: blood-windows-x86_64
@@ -127,20 +192,38 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $pins = @{}
+          foreach ($raw in [System.IO.File]::ReadAllLines((Join-Path (Get-Location) 'toolchain/blood/versions.env'))) {
+            $line = $raw.Trim()
+            if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+            $eq = $line.IndexOf('=')
+            if ($eq -lt 1) { continue }
+            $pins[$line.Substring(0, $eq).Trim()] = $line.Substring($eq + 1).Trim()
+          }
+          $wantVersion = $pins['BLOOD_VERSION']
+          $wantCommit = $pins['BLOOD_COMMIT']
+          $wantSeed = $pins['BLOOD_SEED_TAG']
+          if (-not $wantVersion -or -not $wantCommit -or -not $wantSeed) { throw "cannot read pins from toolchain/blood/versions.env" }
           $dir = Join-Path $env:RUNNER_TEMP 'blood-win'
           $blood = Join-Path $dir 'blood.exe'
           if (-not (Test-Path -LiteralPath $blood -PathType Leaf)) { throw "blood.exe missing in artifact at $dir" }
           $info = Get-Content -LiteralPath (Join-Path $dir 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-          if ($info.blood_version -ne '0.0.19') { throw "artifact blood_version is $($info.blood_version), expected 0.0.19" }
-          if ($info.blood_commit -ne '0154c82ca169f3809c1c4db43080b37073abb193') { throw "artifact blood_commit is $($info.blood_commit)" }
+          if ($info.blood_version -ne $wantVersion) { throw "artifact blood_version is $($info.blood_version), expected $wantVersion" }
+          if ($info.blood_commit -ne $wantCommit) { throw "artifact blood_commit is $($info.blood_commit), expected $wantCommit" }
+          if ($info.seed_tag -ne $wantSeed) { throw "artifact seed_tag is $($info.seed_tag), expected $wantSeed" }
           if ($info.target -ne 'x86_64-pc-windows-msvc') { throw "artifact target is $($info.target)" }
           $sha = (Get-FileHash -LiteralPath $blood -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($sha -ne $info.blood_exe_sha256) { throw "blood.exe SHA-256 $sha != BUILD-INFO $($info.blood_exe_sha256)" }
           $version = (& $blood --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed" }
-          if ($version -notmatch '^blood 0\.0\.19(\s|$)') { throw "blood.exe reports '$version', expected blood 0.0.19" }
+          $pattern = '^blood ' + [regex]::Escape($wantVersion) + '(\s|$)'
+          if ($version -notmatch $pattern) { throw "blood.exe reports '$version', expected blood $wantVersion" }
+          Write-Host "artifact: version=$($info.blood_version) commit=$($info.blood_commit) target=$($info.target) seed=$($info.seed_tag)"
           Write-Host "blood.exe: $version"
           Write-Host "SHA-256: $sha"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- Compilador verificado: blood $wantVersion, commit $wantCommit, SHA-256 $sha" -Encoding utf8
+          }
           if (Test-Path -LiteralPath 'C:\Program Files\LLVM\bin\clang.exe') {
             $llvm = 'C:\Program Files\LLVM\bin'
             $env:PATH = "$llvm;$env:PATH"
@@ -179,7 +262,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Ensure Clang and fetch pinned Linux Blood seed
+      - name: Ensure Clang 16+
         shell: bash
         run: |
           set -euo pipefail
@@ -188,10 +271,68 @@ jobs:
             sudo apt-get install -y clang
           fi
           clang --version | head -n 1
-          bin=$(bash toolchain/blood/linux-seed.sh "$RUNNER_TEMP/blood-linux")
-          echo "blood=$bin"
-          "$bin" --version
-          dirname "$bin" >> "$GITHUB_PATH"
+          major=$(clang --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          if [ -z "$major" ] || [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16+ (found major '${major:-unknown}')" >&2
+            exit 1
+          fi
+
+      - name: Download pinned Blood compiler from toolchain artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: blood-linux-x86_64
+          run-id: ${{ env.BLOOD_G1_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blood-linux
+
+      - name: Verify pinned Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          . toolchain/blood/versions.env
+          dir="$RUNNER_TEMP/blood-linux"
+          blood="$dir/blood"
+          [ -f "$blood" ] || { echo "blood missing in artifact at $dir" >&2; exit 1; }
+          chmod +x "$blood"
+          [ -s "$dir/std-store/sysroot.k2" ] || { echo "std-store/sysroot.k2 missing in artifact at $dir" >&2; exit 1; }
+          python3 - "$dir/BUILD-INFO.json" "$blood" "$BLOOD_VERSION" "$BLOOD_COMMIT" "$BLOOD_SEED_TAG" <<'PY'
+          import hashlib
+          import json
+          import sys
+
+          info_path, binary_path, want_version, want_commit, want_seed = sys.argv[1:6]
+          with open(info_path, encoding="utf-8") as handle:
+              info = json.load(handle)
+
+          def fail(message):
+              raise SystemExit(f"BUILD-INFO.json: {message}")
+
+          if info.get("blood_version") != want_version:
+              fail(f"blood_version is {info.get('blood_version')}, expected {want_version}")
+          if info.get("blood_commit") != want_commit:
+              fail(f"blood_commit is {info.get('blood_commit')}, expected {want_commit}")
+          if info.get("seed_tag") != want_seed:
+              fail(f"seed_tag is {info.get('seed_tag')}, expected {want_seed}")
+          if info.get("target") != "x86_64-unknown-linux-gnu":
+              fail(f"target is {info.get('target')}, expected x86_64-unknown-linux-gnu")
+          digest = hashlib.sha256()
+          with open(binary_path, "rb") as handle:
+              for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                  digest.update(chunk)
+          actual = digest.hexdigest()
+          if actual != info.get("blood_exe_sha256"):
+              fail(f"blood SHA-256 {actual} != blood_exe_sha256 {info.get('blood_exe_sha256')}")
+          PY
+          sha=$(sha256sum "$blood" | awk '{print $1}')
+          version=$("$blood" --version | head -n 1)
+          case "$version" in
+            "blood $BLOOD_VERSION "* | "blood $BLOOD_VERSION") ;;
+            *) echo "blood reports '$version', expected blood $BLOOD_VERSION" >&2; exit 1 ;;
+          esac
+          echo "artifact: version=$BLOOD_VERSION commit=$BLOOD_COMMIT target=x86_64-unknown-linux-gnu seed=$BLOOD_SEED_TAG"
+          echo "blood: $version"
+          echo "SHA-256: $sha"
+          dirname "$blood" >> "$GITHUB_PATH"
 
       - name: Enable hardware counters for blood bench --compare
         shell: bash

@@ -39,8 +39,9 @@ capabilities da camada de sistema; a única fonte de disco/processo/ambiente/C �
 ## Desenvolvimento
 
 O compilador preso é o **Blood 0.0.19**, commit
-`0154c82ca169f3809c1c4db43080b37073abb193`, com o seed Linux v0.0.19. Os comandos do dia a dia
-são os mesmos nos dois sistemas, a partir da raiz do repositório:
+`0154c82ca169f3809c1c4db43080b37073abb193`. O seed oficial Linux v0.0.19 é só o bootstrap da
+construção do compilador; os dois sistemas usam os artefatos construídos do mesmo commit. Os
+comandos do dia a dia são os mesmos nos dois sistemas, a partir da raiz do repositório:
 
 ```sh
 blood check
@@ -50,10 +51,11 @@ blood bench --save base        # gera .blood/bench/base.jsonl
 blood bench --compare base     # falha (exit 2) em regressão além do portão
 ```
 
-- **Linux/WSL2:** baixe e verifique o seed preso com
-  `bash toolchain/blood/linux-seed.sh /tmp/blood-linux` e coloque `/tmp/blood-linux` no `PATH`
-  (precisa de `clang` 16+). O script confere o SHA-256 de `toolchain/blood/versions.env`.
-- **Windows:** baixe o artefato `blood-windows-x86_64` do workflow G1 (run verde
+- **Linux/WSL2:** baixe o artefato `blood-linux-x86_64` do workflow Blood toolchain (run verde
+  `51431263435`) e coloque o diretório no `PATH`, ou gere-o localmente com
+  `bash toolchain/blood/linux-build.sh /tmp/blood-linux-x86_64` (precisa de `clang` 16+; o
+  script usa o seed v0.0.19 só como bootstrap e confere o ponto fixo).
+- **Windows:** baixe o artefato `blood-windows-x86_64` do mesmo workflow (run verde
   `51431263435`) ou gere-o com `toolchain/blood/linux-emit-ir.sh` +
   `toolchain/blood/windows-build.ps1` (veja [`toolchain/blood/README.md`](toolchain/blood/README.md)).
   Precisa de LLVM (clang/lld-link 16+) e MSVC/Windows SDK no `PATH`/ambiente.
@@ -64,18 +66,22 @@ blood bench --compare base     # falha (exit 2) em regressão além do portão
 `blood-skeleton`, em PR para `blood-rewrite` e por `workflow_dispatch`. O workflow de release
 antigo (`release.yml`, tags `v*`) saiu da branch; push na branch não publica release.
 
-- **Linux (`check`, `test`, `build`):** baixa o seed oficial v0.0.19 do Blood, confere o
-  SHA-256 de `toolchain/blood/versions.env`, roda `blood --frozen check`, `test`, compila
-  `brejelinha.main` e executa o binário (exit 0).
-- **Windows (`check`, `test`, `build`):** baixa o artefato `blood-windows-x86_64` do run
-  `51431263435` do workflow G1 (`blood-windows.yml`) via `actions/download-artifact`, confere
-  versão/commit/target e o SHA-256 de `blood.exe` contra o `BUILD-INFO.json`, e roda os mesmos
-  comandos com LLVM/MSVC do runner. Escolhemos baixar o artefato em vez de chamar o G1 a cada
-  push porque o G1 leva ~27 min (stage1+stage2 ~13 min); o artefato tem retenção de 14 dias do
-  GitHub Actions. Se expirar, rode `blood-windows.yml` de novo em `blood-g1` e passe o novo run
-  ID no input `blood_g1_run_id` do `workflow_dispatch` (ou ajuste `BLOOD_G1_RUN_ID` no workflow).
-- **Bench (`blood bench --compare`):** [`ci/bench-compare.sh`](ci/bench-compare.sh) gera o
-  baseline da revisão anterior no mesmo runner (`git worktree`, com `--hw`) e roda
+- **Linux (`check`, `test`, `build`):** baixa o artefato `blood-linux-x86_64` do run
+  `51431263435` do workflow Blood toolchain (`blood-windows.yml`) via `actions/download-artifact`,
+  confere versão/commit/seed/target e o SHA-256 do `blood` contra o `BUILD-INFO.json` e roda
+  `blood check`, `test`, compila `brejelinha.main` e executa o binário (exit 0). O seed v0.0.19
+  não é usado como compilador no CI, só como bootstrap da construção do artefato.
+- **Windows (`check`, `test`, `build`):** baixa o artefato `blood-windows-x86_64` do mesmo run
+  `51431263435` do workflow Blood toolchain (`blood-windows.yml`) via
+  `actions/download-artifact`, confere versão/commit/seed/target e o SHA-256 de `blood.exe`
+  contra o `BUILD-INFO.json`, e roda os mesmos comandos com LLVM/MSVC do runner. Escolhemos
+  baixar os artefatos em vez de rodar o toolchain a cada push porque a construção leva ~30 min
+  (Linux ~12 min + Windows ~20 min em paralelo); os artefatos têm retenção de 14 dias do GitHub
+  Actions. Se expirarem, rode `blood-windows.yml` de novo e passe o novo run ID no input
+  `blood_g1_run_id` do `workflow_dispatch` (ou ajuste `BLOOD_G1_RUN_ID` no workflow).
+- **Bench (`blood bench --compare`):** baixa o mesmo `blood-linux-x86_64` do run acima e usa
+  [`ci/bench-compare.sh`](ci/bench-compare.sh) para gerar o
+  baseline da revisão anterior no mesmo runner (`git worktree`, com `--hw`) e rodar
   `blood bench --compare` na revisão atual; o job habilita os contadores de performance do
   Linux (`perf_event_paranoid=1`). Qualquer regressão que o `--compare` reprove (exit 2) falha o
   job; no Blood 0.0.19 o portão determinístico de instruções é 3%, alocações/cópias têm limites
