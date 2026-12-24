@@ -1,11 +1,14 @@
 /// `mudae_crop.anim`: leitores de animação, linha do tempo e cache (spec §7).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 3: leitores de WebP e APNG, linha do tempo em grade de 10 ms,
-///   velocidade sobre tempo acumulado, reprodução pelo relógio e cache com
-///   teto de 128 MB (A1–A4, §6);
-/// - Etapa 3: vídeo opcional via `ffprobe`/`ffmpeg` com taxa até 50 fps (A5);
-/// - Etapa 6: feedback de programa auxiliar ausente (§13).
+/// Issue #49: o leitor de GIF (`gif.blood`, sobre o `gif_open`/`gif_next`
+/// pronto do Blood) com índice de quadros unidos, produtor sequencial com
+/// pontos de retomada a cada 16 e cache com janela e teto de 128 MB
+/// (`cache.blood`), e a linha do tempo com trecho, velocidade sobre o tempo
+/// acumulado e reprodução pelo relógio injetado (`timeline.blood`).
+///
+/// Ficam para depois: leitores de WebP animado e APNG (#50, mesma costura
+/// `SequentialProducer`), vídeo via `ffprobe`/`ffmpeg` (#53) e o feedback
+/// de programa auxiliar ausente (§13, etapa 6).
 namespace mudae_crop.anim
 
 /// Duração mínima de um quadro na linha do tempo (spec §7).

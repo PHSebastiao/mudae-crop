@@ -53,6 +53,10 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 tex_next: 0u64,
                 has_texture: false,
                 tex_generation: 0u64,
+                doc: mudae_crop.core.Doc.default(),
+                preview_frame: 0u32,
+                tex_frame: 4294967295u32,
+                anim: .None,
             }
         },
     }

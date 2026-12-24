@@ -640,5 +640,9 @@ priv fn ru(key: Key) -> str {
         .ImportStageRendering => "Рендер предпросмотра…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "вставленное изображение",
+        // --- отрезок, скорость и часы (issue #49) ---
+        .TimelineSpeedPercent => "{percent} %",
+        .TimelineTrimStart => "Начало здесь",
+        .TimelineTrimEnd => "Конец здесь",
     }
 }

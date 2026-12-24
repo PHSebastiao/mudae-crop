@@ -1,0 +1,272 @@
+/// Linha do tempo e reprodução pelo relógio (spec §7, issue #49).
+///
+/// Grade de 10 ms, mínimo de 20 ms e máximo de 655.350 ms por quadro. A
+/// velocidade é aplicada sobre o TEMPO ACUMULADO: cada fronteira na linha do
+/// tempo escalada é `round(tempo_acumulado_original × 100 / percent)`,
+/// calculada direto do acumulado — nunca somando durações já arredondadas —
+/// então o erro de arredondamento não se soma e a duração total escalada é
+/// exatamente a do total original.
+///
+/// A reprodução segue o relógio: o quadro corrente é função direta da
+/// posição no relógio (`Player.frame_at`), nunca um contador que avança um
+/// quadro por vez. Máquina atrasada pula quadros em vez de ficar lenta.
+///
+/// O pacote não lê relógio nenhum: a costura `Clock` é injetada (molde de
+/// `SettingsIo`/`SourceDepot` do núcleo). Em produção a janela alimenta os
+/// métodos com `ui.WindowHost.now_ns()`; nos testes um `ManualClock` avança
+/// na mão.
+namespace mudae_crop.anim
+
+/// Grade da linha do tempo, em milissegundos (spec §7).
+pub const GRID_MS: u64 = 10u64
+
+/// Costura de relógio: quem chama decide de onde vem o agora.
+pub trait Clock {
+    fn now_ms(c: Self) -> u64
+}
+
+/// Relógio manual dos testes: só anda quando `advance` é chamado.
+@derive(Copy)
+pub struct ManualClock {
+    priv now: u64
+}
+
+pub fn ManualClock.new(start_ms: u64) -> ManualClock {
+    ManualClock { now: start_ms }
+}
+
+pub fn ManualClock.advance(mut c: ManualClock, delta_ms: u64) {
+    c.now += delta_ms
+}
+
+pub fn ManualClock.set(mut c: ManualClock, now_ms: u64) {
+    c.now = now_ms
+}
+
+pub fn ManualClock.now(c: ManualClock) -> u64 {
+    c.now
+}
+
+impl Clock for ManualClock {
+    fn now_ms(c: Self) -> u64 {
+        c.now
+    }
+}
+
+/// Normaliza um atraso bruto na grade de 10 ms (arredonda para o múltiplo
+/// mais próximo, metade para cima) e prende no corredor 20..=655.350 ms.
+pub fn normalize_delay_ms(raw_ms: u32) -> u32 {
+    let rounded = ((raw_ms.to_u64() + 5u64) / GRID_MS) * GRID_MS
+    let clamped = std.num.clamp<u64>(rounded, MIN_FRAME_MS.to_u64(), MAX_FRAME_MS.to_u64())
+    clamped.to_u32()
+}
+
+/// Percentual de velocidade prendido no corredor do núcleo (25..=400).
+pub fn clamp_speed_percent(percent: u16) -> u16 {
+    std.num.clamp<u16>(percent, mudae_crop.core.MIN_SPEED_PERCENT, mudae_crop.core.MAX_SPEED_PERCENT)
+}
+
+/// Fronteira escalada de um instante acumulado: o coração da regra
+/// "velocidade sobre o tempo acumulado". `cum_raw_ms` é sempre tempo
+/// original (antes da velocidade); o arredondamento é por fronteira.
+pub fn scaled_boundary_ms(cum_raw_ms: u64, speed_percent: u16) -> u64 {
+    let speed = clamp_speed_percent(speed_percent).to_u64()
+    (cum_raw_ms * 100u64 + speed / 2u64) / speed
+}
+
+/// Volta de escalado para original (inversa aproximada para reposicionar).
+pub fn scaled_to_raw_ms(scaled_ms: u64, speed_percent: u16) -> u64 {
+    let speed = clamp_speed_percent(speed_percent).to_u64()
+    (scaled_ms * speed + 50u64) / 100u64
+}
+
+/// A linha do tempo de um trecho: atrasos normais já unidos pelo leitor,
+/// trecho (`Span` sobre os quadros unidos) e velocidade aplicados uma vez,
+/// sobre o acumulado. `starts_ms[i]` é a fronteira escalada do quadro `i`
+/// (relativo ao trecho); `first_frame` diz onde o trecho começa na lista
+/// unida completa.
+pub struct Timeline {
+    pub starts_ms: Vec<u64>
+    pub delays_ms: Vec<u32>
+    pub total_ms: u64
+    pub total_raw_ms: u64
+    pub speed_percent: u16
+    pub first_frame: u32
+    pub frame_count: u32
+}
+
+pub fn Timeline.new(delays: [u32], trim: Option<mudae_crop.core.Span>, speed_percent: u16) -> Timeline {
+    let speed = clamp_speed_percent(speed_percent)
+    let total_in: u64 = delays.len()
+    let (first, count_rel): (u32, u32) = if total_in == 0u64 {
+        (0u32, 0u32)
+    } else {
+        match trim {
+            .None => (0u32, total_in.to_u32()),
+            .Some(span) => {
+                let last: u32 = (total_in - 1u64).to_u32()
+                let a = if span.start > last { last } else { span.start }
+                let b = if span.end > last { last } else { span.end }
+                let lo = if a < b { a } else { b }
+                let hi = if a < b { b } else { a }
+                (lo, hi - lo + 1u32)
+            },
+        }
+    }
+    let starts: Vec<u64> = []
+    let kept: Vec<u32> = []
+    let cum: u64 = 0u64
+    let i: u32 = 0u32
+    while i < count_rel {
+        let delay = delays[(first + i).to_u64()]
+        starts.push(scaled_boundary_ms(cum, speed))
+        kept.push(delay)
+        cum += delay.to_u64()
+        i += 1u32
+    }
+    Timeline {
+        starts_ms: starts,
+        delays_ms: kept,
+        total_ms: scaled_boundary_ms(cum, speed),
+        total_raw_ms: cum,
+        speed_percent: speed,
+        first_frame: first,
+        frame_count: count_rel,
+    }
+}
+
+/// Duração escalada do quadro relativo `rel` (diferença de fronteiras
+/// vizinhas; a soma de todas é exatamente `total_ms`).
+pub fn Timeline.frame_ms(timeline: Timeline, rel: u32) -> u64 {
+    if rel >= timeline.frame_count { return 0u64 }
+    let start = timeline.starts_ms[rel.to_u64()]
+    let end = if rel + 1u32 < timeline.frame_count {
+        timeline.starts_ms[(rel + 1u32).to_u64()]
+    } else {
+        timeline.total_ms
+    }
+    if end > start { end - start } else { 0u64 }
+}
+
+/// Quadro relativo dono do instante escalado `elapsed_ms` já dentro do
+/// trecho. Entrada além do fim dá a volta (`% total`): a prévia repete.
+pub fn Timeline.frame_at(timeline: Timeline, elapsed_ms: u64) -> u32 {
+    if timeline.frame_count == 0u32 { return 0u32 }
+    if timeline.total_ms == 0u64 { return 0u32 }
+    let t = elapsed_ms % timeline.total_ms
+    let rel: u32 = 0u32
+    let i: u32 = 0u32
+    while i < timeline.frame_count {
+        if timeline.starts_ms[i.to_u64()] <= t {
+            rel = i
+        }
+        i += 1u32
+    }
+    rel
+}
+
+/// Milissegundos (escalados) até o próximo quadro, a partir do instante
+/// `elapsed_ms`: é a espera que o laço da janela usa quando reproduz.
+pub fn Timeline.ms_until_next(timeline: Timeline, elapsed_ms: u64) -> u64 {
+    if timeline.frame_count == 0u32 || timeline.total_ms == 0u64 { return 0u64 }
+    let t = elapsed_ms % timeline.total_ms
+    let rel = timeline.frame_at(elapsed_ms)
+    let end = if rel + 1u32 < timeline.frame_count {
+        timeline.starts_ms[(rel + 1u32).to_u64()]
+    } else {
+        timeline.total_ms
+    }
+    if end > t { end - t } else { 0u64 }
+}
+
+/// O relógio da reprodução: posição escalada ancorada num instante do
+/// relógio injetado. Pausar congela a posição; retomar reancora sem pular.
+/// Mudar a velocidade preserva a posição original (não a escalada), então
+/// o quadro corrente não anda para trás nem para a frente na troca.
+@derive(Copy)
+pub struct Player {
+    pub playing: bool
+    pub base_ms: u64
+    pub anchor_ms: u64
+    pub speed_percent: u16
+}
+
+pub fn Player.new(speed_percent: u16) -> Player {
+    Player { playing: false, base_ms: 0u64, anchor_ms: 0u64, speed_percent: clamp_speed_percent(speed_percent) }
+}
+
+/// Posição escalada (sem volta) no instante `now_ms`.
+pub fn Player.position_ms(player: Player, now_ms: u64) -> u64 {
+    if player.playing {
+        if now_ms > player.anchor_ms {
+            player.base_ms + (now_ms - player.anchor_ms)
+        } else {
+            player.base_ms
+        }
+    } else {
+        player.base_ms
+    }
+}
+
+/// Quadro ABSOLUTO (na lista unida) corrente no instante `now_ms`.
+/// Máquina atrasada: o instante já passou de vários quadros e o resultado
+/// pula direto para o quadro dono dele — ninguém fica um por um para trás.
+pub fn Player.frame_at(player: Player, timeline: Timeline, now_ms: u64) -> u32 {
+    let rel = timeline.frame_at(player.position_ms(now_ms))
+    timeline.first_frame + rel
+}
+
+pub fn Player.play(mut player: Player, now_ms: u64) {
+    if !player.playing {
+        player.anchor_ms = now_ms
+        player.playing = true
+    }
+}
+
+pub fn Player.pause(mut player: Player, now_ms: u64) {
+    if player.playing {
+        player.base_ms = player.position_ms(now_ms)
+        player.anchor_ms = now_ms
+        player.playing = false
+    }
+}
+
+pub fn Player.toggle(mut player: Player, now_ms: u64) {
+    if player.playing {
+        player.pause(now_ms)
+    } else {
+        player.play(now_ms)
+    }
+}
+
+pub fn Player.seek_frame(mut player: Player, timeline: Timeline, rel_frame: u32, now_ms: u64) {
+    let rel = if timeline.frame_count == 0u32 {
+        0u32
+    } else if rel_frame >= timeline.frame_count {
+        timeline.frame_count - 1u32
+    } else {
+        rel_frame
+    }
+    player.base_ms = if timeline.frame_count == 0u32 { 0u64 } else { timeline.starts_ms[rel.to_u64()] }
+    player.anchor_ms = now_ms
+}
+
+/// Troca a velocidade preservando a posição no tempo ORIGINAL: converte a
+/// posição escalada corrente de volta e reposiciona na escala nova. A
+/// `timeline` passada é a do trecho na velocidade antiga (para o total).
+pub fn Player.set_speed(mut player: Player, timeline: Timeline, new_percent: u16, now_ms: u64) {
+    let speed = clamp_speed_percent(new_percent)
+    let pos = player.position_ms(now_ms)
+    let within = if timeline.total_ms > 0u64 { pos % timeline.total_ms } else { 0u64 }
+    let raw = scaled_to_raw_ms(within, player.speed_percent)
+    player.base_ms = scaled_boundary_ms(raw, speed)
+    player.anchor_ms = now_ms
+    player.speed_percent = speed
+}
+
+/// Espera até o próximo quadro a partir de `now_ms` (0 quando parado ou
+/// sem quadros): o laço dorme no mínimo entre isto e o repouso.
+pub fn Player.ms_until_next(player: Player, timeline: Timeline, now_ms: u64) -> u64 {
+    if !player.playing { return 0u64 }
+    timeline.ms_until_next(player.position_ms(now_ms))
+}

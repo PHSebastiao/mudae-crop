@@ -35,6 +35,16 @@ pub enum Msg {
     CancelImport
     SubmitPath
     PathChanged(str)
+    /// Espaço: reproduzir/pausar o bloco animado (issue #49).
+    TogglePlay
+    /// Trecho: início/fim passam a valer a partir do quadro corrente.
+    TrimStartHere
+    TrimEndHere
+    /// Velocidade 0,25x..4x sobre o tempo acumulado, em degraus.
+    SpeedDown
+    SpeedUp
+    /// O botão Quadros: gancho do painel de quadros do ticket #50.
+    ToggleFramesGrid
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -43,6 +53,25 @@ pub enum TilePhase {
     Importing
     Ready
     Failed
+}
+
+/// Estado da reprodução de um bloco animado (issue #49): o índice unido do
+/// GIF, a linha do tempo do trecho corrente, o jogador do relógio, o cache
+/// com janela dos quadros já renderizados e os pedidos em voo. O `doc` do
+/// bloco renderiza cada quadro pedido pela mesma porta da prévia parada.
+pub struct AnimTile {
+    pub merged: Vec<mudae_crop.anim.MergedInfo>
+    pub delays: Vec<u32>
+    pub loop_count: Option<u32>
+    pub timeline: mudae_crop.anim.Timeline
+    pub player: mudae_crop.anim.Player
+    pub trim_start: u32
+    pub trim_end: u32
+    pub displayed_frame: u32
+    pub cache: mudae_crop.anim.FrameCache
+    pub pending: Vec<u32>
+    pub worker_started: bool
+    pub anchored: bool
 }
 
 /// O bloco que aparece na tela: nome da origem, fase, erro traduzível e a
@@ -74,6 +103,14 @@ pub struct Tile {
     pub tex_next: u64
     pub has_texture: bool
     pub tex_generation: u64
+    /// Documento do bloco (padrão nesta etapa; geometria chega depois).
+    pub doc: mudae_crop.core.Doc
+    /// Quadro unido que `preview_pixels` carrega; `u32::MAX` é parada.
+    pub preview_frame: u32
+    /// Quadro unido já enviado à textura ativa.
+    pub tex_frame: u32
+    /// Reprodução do bloco animado, quando a origem tem mais de um quadro.
+    pub anim: Option<AnimTile>
 }
 
 priv fn fresh_tile(move name: str, generation: u64) -> Tile {
@@ -100,6 +137,10 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         tex_next: 0u64,
         has_texture: false,
         tex_generation: 0u64,
+        doc: mudae_crop.core.Doc.default(),
+        preview_frame: 0u32,
+        tex_frame: 4294967295u32,
+        anim: .None,
     }
 }
 
@@ -117,6 +158,13 @@ pub enum ImportOutcome {
         pixels: Vec<u8>
     }
     Failed { generation: u64, error: mudae_crop.import.ImportError, detail: str }
+    /// Índice da animação medido pela tarefa de importação (issue #49):
+    /// quadros já unidos, sem pixels. Chega depois do `Done` do GIF.
+    AnimReady { generation: u64, merged: Vec<mudae_crop.anim.MergedInfo>, loop_count: Option<u32> }
+    /// Um quadro unido já decodificado e renderizado no tamanho da prévia.
+    AnimFrame { generation: u64, frame: u32, preview_w: u32, preview_h: u32, pixels: Vec<u8> }
+    /// Um pedido de quadro falhou na decodificação; a prévia atual fica.
+    AnimFailed { generation: u64, frame: u32 }
 }
 
 pub struct State {
@@ -127,6 +175,14 @@ pub struct State {
     pub paste_requested: bool
     pub path_submit_requested: bool
     pub cancel_requested: bool
+    /// Pedidos da linha do tempo (issue #49), executados no laço com o
+    /// relógio da janela, como os demais pedidos de efeito colateral.
+    pub toggle_play_requested: bool
+    pub trim_start_requested: bool
+    pub trim_end_requested: bool
+    pub speed_up_requested: bool
+    pub speed_down_requested: bool
+    pub frames_grid_requested: bool
     /// Texto vivo da barra de caminho do topo.
     pub path_text: str
     /// Fila de tarefas com bilhete de geração.
@@ -151,6 +207,12 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         paste_requested: false,
         path_submit_requested: false,
         cancel_requested: false,
+        toggle_play_requested: false,
+        trim_start_requested: false,
+        trim_end_requested: false,
+        speed_up_requested: false,
+        speed_down_requested: false,
+        frames_grid_requested: false,
         path_text: "",
         queue: mudae_crop.queue.TaskQueue.new(1u64),
         tile: .None,
@@ -195,6 +257,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Open => s.open_requested = true,
         .Paste => s.paste_requested = true,
         .CancelImport => s.cancel_requested = true,
+        .TogglePlay => s.toggle_play_requested = true,
+        .TrimStartHere => s.trim_start_requested = true,
+        .TrimEndHere => s.trim_end_requested = true,
+        .SpeedUp => s.speed_up_requested = true,
+        .SpeedDown => s.speed_down_requested = true,
+        .ToggleFramesGrid => s.frames_grid_requested = true,
         .SubmitPath => s.path_submit_requested = true,
         .PathChanged(text) => s.path_text = text,
     }
@@ -274,6 +342,9 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
         .Progress { generation, .. } => generation,
         .Done { generation, .. } => generation,
         .Failed { generation, .. } => generation,
+        .AnimReady { generation, .. } => generation,
+        .AnimFrame { generation, .. } => generation,
+        .AnimFailed { generation, .. } => generation,
     }
     if !s.queue.is_current(generation) {
         s.queue.finish(generation)
@@ -304,8 +375,12 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.preview_w = preview_w
                     tile.preview_h = preview_h
                     tile.preview_pixels = pixels
-                    tile.source_bytes = []
-                    tile.has_bytes = false
+                    // GIF animado: os bytes ficam para decodificar os
+                    // próximos quadros (issue #49); parada é liberada.
+                    if !(kind is .Gif) {
+                        tile.source_bytes = []
+                        tile.has_bytes = false
+                    }
                     tile.error = .None
                     tile.error_detail = ""
                     tile.progress = 100u64
@@ -317,6 +392,64 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.source_bytes = []
                     tile.has_bytes = false
                 },
+                .AnimReady { merged, loop_count, .. } => {
+                    if merged.len() > 1u64 {
+                        let delays: Vec<u32> = []
+                        for info in merged.view_of() {
+                            delays.push(info.delay_ms)
+                        }
+                        let last = (merged.len() - 1u64).to_u32()
+                        let timeline = mudae_crop.anim.Timeline.new(delays.view_of(), .None, 100u16)
+                        let cache = mudae_crop.anim.FrameCache.default()
+                        if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
+                            cache.insert(0u32, tile.preview_pixels.clone())
+                        }
+                        tile.preview_frame = 0u32
+                        tile.anim = .Some(AnimTile {
+                            merged,
+                            delays,
+                            loop_count,
+                            timeline,
+                            player: mudae_crop.anim.Player.new(100u16),
+                            trim_start: 0u32,
+                            trim_end: last,
+                            displayed_frame: 0u32,
+                            cache,
+                            pending: [],
+                            worker_started: false,
+                            anchored: false,
+                        })
+                    }
+                },
+                .AnimFrame { frame, preview_w, preview_h, pixels, .. } => {
+                    let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                        .Some(anim) => {
+                            let anim = anim_without_pending(move anim, frame)
+                            let cache = anim.cache
+                            cache.insert(frame, pixels.clone())
+                            cache.evict_around(anim.displayed_frame)
+                            anim.cache = cache
+                            if frame == anim.displayed_frame {
+                                tile.preview_pixels = pixels
+                                tile.preview_w = preview_w
+                                tile.preview_h = preview_h
+                                tile.preview_frame = frame
+                            }
+                            tile.anim = .Some(anim)
+                        },
+                        .None => {}
+                    }
+                },
+                .AnimFailed { frame, .. } => {
+                    let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                        .Some(anim) => {
+                            tile.anim = .Some(anim_without_pending(move anim, frame))
+                        },
+                        .None => {}
+                    }
+                },
             }
             s.tile = .Some(tile)
         },
@@ -324,6 +457,249 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
     }
     s.queue.finish(generation)
     true
+}
+
+
+/// Degraus de velocidade da reprodução, em percentos (0,25x..4x, issue #49).
+pub const SPEED_PRESETS: [u16; 5] = [25u16, 50u16, 100u16, 200u16, 400u16]
+
+/// Próximo degrau de velocidade para cima/baixo, preso nas pontas.
+pub fn next_speed_percent(current: u16, up: bool) -> u16 {
+    let i: u64 = 0u64
+    let at: u64 = 2u64
+    while i < SPEED_PRESETS.len() {
+        if SPEED_PRESETS[i] == current {
+            at = i
+        }
+        i += 1u64
+    }
+    if up {
+        if at + 1u64 < SPEED_PRESETS.len() { at += 1u64 }
+    } else if at > 0u64 {
+        at -= 1u64
+    }
+    SPEED_PRESETS[at]
+}
+
+priv fn anim_without_pending(move anim: AnimTile, frame: u32) -> AnimTile {
+    let kept: Vec<u32> = []
+    for pending in anim.pending.view_of() {
+        if pending != frame {
+            kept.push(pending)
+        }
+    }
+    anim.pending = kept
+    anim
+}
+
+priv fn anim_rebuild(move anim: AnimTile) -> AnimTile {
+    let span = mudae_crop.core.Span { start: anim.trim_start, end: anim.trim_end }
+    let timeline = mudae_crop.anim.Timeline.new(anim.delays.view_of(), .Some(span), anim.player.speed_percent)
+    anim.timeline = timeline
+    anim
+}
+
+/// Espaço: reproduzir/pausar com o relógio do laço (`now_ms`).
+pub fn anim_toggle_play(mut s: State, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let player = anim.player
+                    player.toggle(now_ms)
+                    anim.player = player
+                    anim.anchored = true
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// O trecho passa a começar no quadro que está na tela.
+pub fn anim_trim_start_here(mut s: State, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    anim.trim_start = if anim.displayed_frame > anim.trim_end { anim.trim_end } else { anim.displayed_frame }
+                    anim = anim_rebuild(move anim)
+                    let player = anim.player
+                    player.seek_frame(anim.timeline, 0u32, now_ms)
+                    anim.player = player
+                    anim.displayed_frame = anim.trim_start
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// O trecho passa a terminar no quadro que está na tela.
+pub fn anim_trim_end_here(mut s: State, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    anim.trim_end = if anim.displayed_frame < anim.trim_start { anim.trim_start } else { anim.displayed_frame }
+                    anim = anim_rebuild(move anim)
+                    let player = anim.player
+                    player.seek_frame(anim.timeline, 0u32, now_ms)
+                    anim.player = player
+                    anim.displayed_frame = anim.trim_start
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Um degrau de velocidade, preservando a posição no tempo original.
+pub fn anim_step_speed(mut s: State, up: bool, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let target = next_speed_percent(anim.player.speed_percent, up)
+                    if target != anim.player.speed_percent {
+                        let player = anim.player
+                        player.set_speed(anim.timeline, target, now_ms)
+                        anim.player = player
+                        anim = anim_rebuild(move anim)
+                    }
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Avança a reprodução até `now_ms`: ancora na primeira vez (a prévia do
+/// GIF já está no ar), resolve o quadro dono do instante — pulando os que a
+/// máquina perdeu — e, se ele estiver no cache, aponta a prévia para ele.
+/// Devolve `true` quando algo visível mudou.
+pub fn anim_advance(mut s: State, now_ms: u64) -> bool {
+    let changed = false
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let player = anim.player
+                    if !anim.anchored {
+                        player.anchor_ms = now_ms
+                        player.playing = true
+                        anim.anchored = true
+                    }
+                    let abs = player.frame_at(anim.timeline, now_ms)
+                    if abs != anim.displayed_frame {
+                        changed = true
+                    }
+                    anim.displayed_frame = abs
+                    anim.player = player
+                    let cache = anim.cache
+                    cache.evict_around(abs)
+                    if cache.contains(abs) && tile.preview_frame != abs {
+                        match cache.clone_pixels(abs) {
+                            .Some(px) => {
+                                tile.preview_pixels = px
+                                tile.preview_frame = abs
+                                changed = true
+                            },
+                            .None => {}
+                        }
+                    }
+                    anim.cache = cache
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+    changed
+}
+
+/// O próximo quadro da janela que ainda não foi pedido nem decodificado.
+pub fn anim_next_request(mut s: State) -> Option<u32> {
+    let found: Option<u32> = .None
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let window = mudae_crop.anim.window_frames(
+                        anim.displayed_frame,
+                        anim.merged.len().to_u32(),
+                        mudae_crop.anim.CACHE_WINDOW_RADIUS,
+                    )
+                    for frame in window.view_of() {
+                        if found is .None && !anim.cache.contains(frame) && !anim.pending.contains(frame) {
+                            found = .Some(frame)
+                        }
+                    }
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+    found
+}
+
+/// Marca um quadro como pedido: ele sai da fila quando o resultado chega
+/// (ou falha) em `anim_without_pending`.
+pub fn anim_mark_pending(mut s: State, frame: u32) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    if !anim.pending.contains(frame) {
+                        anim.pending.push(frame)
+                    }
+                    anim.worker_started = true
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
 }
 
 /// Próximo slot de textura a escrever: o que está em uso nunca é o próximo,
@@ -347,6 +723,7 @@ pub fn mark_texture_uploaded(mut s: State, slot: u64, img: ui.ImageId) -> bool {
             tile.tex_next = slot + 1u64
             tile.has_texture = true
             tile.tex_generation = tile.generation
+            tile.tex_frame = tile.preview_frame
             s.tile = .Some(tile)
             true
         },
@@ -442,6 +819,100 @@ priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
                 mudae_crop.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
             )
             v.text("open-error", notice, error_style)
+        }
+    }
+}
+
+
+/// Barra de posição da linha do tempo: trilha na cor elevada e preenchimento
+/// na cor de destaque, na fração do quadro corrente.
+pub fn paint_anim_progress(mut c: ui.canvas.Ctx, w: f32, h: f32, frac: f32) {
+    let mid = h * 0.5
+    let track = ui.canvas.StrokeStyle {
+        width: 5.0
+        ink: mudae_crop.theme.raised()
+        dash_period: 0.0
+        dash_duty: 1.0
+        caps: ui.CAP_DASH
+    }
+    let fill = ui.canvas.StrokeStyle {
+        width: 5.0
+        ink: mudae_crop.theme.accent()
+        dash_period: 0.0
+        dash_duty: 1.0
+        caps: ui.CAP_DASH
+    }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(2.0, mid), ui.canvas.Pt.new(w - 2.0, mid), track)
+    if frac > 0.0 {
+        let end = 2.0 + frac * (w - 4.0)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(2.0, mid), ui.canvas.Pt.new(end, mid), fill)
+    }
+}
+
+/// A linha do tempo do bloco animado (issue #49): só existe para bloco com
+/// mais de um quadro. Reproduzir/pausar, barra de posição, contagem e
+/// duração, velocidade em degraus e trecho a partir do quadro corrente.
+/// O botão Quadros é o gancho do painel de quadros do ticket #50.
+priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
+    let small_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let rel = if anim.displayed_frame >= anim.trim_start { anim.displayed_frame - anim.trim_start } else { 0u32 }
+    let frac: f32 = if anim.timeline.total_ms > 0u64 && rel < anim.timeline.frame_count {
+        (anim.timeline.starts_ms[rel.to_u64()].to_f64() / anim.timeline.total_ms.to_f64()).to_f32()
+    } else {
+        0.0
+    }
+    let play_label = if anim.player.playing { s.i18n.text(.TimelinePause) } else { s.i18n.text(.TimelinePlay) }
+    let counter = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.TimelineMeta)
+            .uint("index", (rel + 1u32).to_u64())
+            .uint("count", anim.timeline.frame_count.to_u64())
+            .text("duration", "${anim.timeline.total_ms} ms"),
+    )
+    let speed_text = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.TimelineSpeedPercent).uint("percent", anim.player.speed_percent.to_u64()),
+    )
+    v.col("timeline", ui.Box {
+        w: .Fixed { pt: TILE_META_W }
+        h: .Hug
+        align: .Center
+        gap: 6.0
+    }) { mut v =>
+        v.row("timeline-main", ui.Box {
+            w: .Fixed { pt: TILE_META_W }
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.button_box("timeline-play", play_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TogglePlay)
+            v.canvas_static("timeline-bar", ui.Size { w: 180.0, h: 10.0 }, |mut c| {
+                paint_anim_progress(mut c, 180.0, 10.0, frac)
+            })
+            v.text("timeline-counter", counter, meta_style)
+        }
+        v.row("timeline-tools", ui.Box {
+            w: .Fixed { pt: TILE_META_W }
+            h: .Hug
+            align: .Center
+            justify: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.button_box("timeline-speed-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedDown)
+            v.text("timeline-speed", speed_text, meta_style)
+            v.button_box("timeline-speed-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedUp)
+            v.button_box("timeline-trim-start", s.i18n.text(.TimelineTrimStart), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimStartHere)
+            v.button_box("timeline-trim-end", s.i18n.text(.TimelineTrimEnd), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimEndHere)
+            v.button_box("timeline-frames", s.i18n.text(.RailShowFrames), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ToggleFramesGrid)
         }
     }
 }
@@ -544,6 +1015,10 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 v.button_box("tile-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, cancel_style, .CancelImport)
             },
         }
+        match tile.anim {
+            .Some(anim) => draw_timeline(s, anim, mut v),
+            .None => {}
+        }
     }
 }
 
@@ -583,6 +1058,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }) { mut v =>
         v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
         v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
+        v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
         v.row("topbar", ui.Box {
             w: .Fill
             h: .Fixed { pt: TOPBAR_H }
@@ -745,6 +1221,126 @@ pub struct ImportJob {
     pub tex_h: u32
 }
 
+/// Um quadro unido pedido ao trabalhador persistente de animação: o
+/// produtor sequencial dele avança um `gif_next` por quadro quando os
+/// pedidos vêm em sequência e usa o ponto de retomada quando a janela pula.
+/// Só o primeiro pedido de cada geração carrega os bytes (ou o caminho, para
+/// o trabalhador ler uma vez e manter o produtor aberto).
+pub struct AnimJob {
+    pub generation: u64
+    pub frame: u32
+    pub source_index: u32
+    pub path: str
+    pub bytes: Vec<u8>
+    pub has_bytes: bool
+    pub doc: mudae_crop.core.Doc
+    pub tex_w: u32
+    pub tex_h: u32
+}
+
+/// Trabalhador persistente dos quadros da reprodução (issue #49): recebe
+/// pedidos pelo canal até ele fechar, decodifica cada quadro pelo produtor
+/// sequencial (ponto de retomada quando pula) e renderiza a prévia pela
+/// mesma porta da parada. Resultado atrasa? A janela já pulou para outro
+/// quadro pelo relógio; o que chega entra no cache pela janela dele.
+priv fn anim_worker(
+    jobs: std.sync.Channel<AnimJob>,
+    move sink: std.sync.Sink<ImportOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { std.sys.Fs, HostPostSys } {
+    let producer: Option<mudae_crop.anim.GifProducer> = .None
+    let cur_gen: u64 = 0u64
+    let running = true
+    while running {
+        let job_opt: Option<AnimJob> = try {
+            .Some(std.sync.Channel.recv(jobs)?)
+        } catch {
+            std.sync.ChannelClosed => .None
+        }
+        match job_opt {
+            .None => {
+                running = false
+            },
+            .Some(job) => {
+                let generation = job.generation
+                let frame = job.frame
+                if gen_is_current(live_gen, generation) {
+                    if cur_gen != generation {
+                        cur_gen = generation
+                        let loaded: Option<Vec<u8>> = if job.bytes.len() > 0u64 {
+                            .Some(job.bytes.clone())
+                        } else if job.has_bytes {
+                            .None
+                        } else {
+                            try {
+                                .Some(std.sys.Fs.read(job.path)?)
+                            } catch {
+                                std.sys.IoError { .. } => .None
+                            }
+                        }
+                        match loaded {
+                            .Some(bytes) => {
+                                producer = .Some(mudae_crop.anim.GifProducer.new(move bytes))
+                            },
+                            .None => {
+                                producer = .None
+                            },
+                        }
+                    }
+                    let taken: Option<mudae_crop.anim.GifProducer> = std.mem.replace(mut producer, .None)
+                    match taken {
+                        .Some(producer_in) => {
+                            let producer_in = producer_in
+                            let decoded: Option<mudae_crop.anim.RawFrame> = try {
+                                mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
+                            } catch {
+                                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+                            }
+                            let src_w = producer_in.width
+                            let src_h = producer_in.height
+                            producer = .Some(producer_in)
+                            match decoded {
+                                .Some(raw) => {
+                                    if gen_is_current(live_gen, generation) {
+                                        let preview = mudae_crop.import.render_preview_pixels(
+                                            src_w,
+                                            src_h,
+                                            raw.pixels,
+                                            job.doc,
+                                            job.tex_w,
+                                            job.tex_h,
+                                        )
+                                        send_outcome(
+                                            sink,
+                                            .AnimFrame {
+                                                generation,
+                                                frame,
+                                                preview_w: preview.width,
+                                                preview_h: preview.height,
+                                                pixels: preview.pixels,
+                                            },
+                                            host,
+                                        )
+                                    }
+                                },
+                                .None => {
+                                    send_outcome(sink, .AnimFailed { generation, frame }, host)
+                                },
+                            }
+                        },
+                        .None => {
+                            send_outcome(sink, .AnimFailed { generation, frame }, host)
+                        },
+                    }
+                }
+            },
+        }
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_atomic<u64>(move live_gen)
+}
+
 /// Tarefa pesada da importação: lê (se for caminho), identifica pelo
 /// conteúdo, confere tetos, decodifica o primeiro quadro e renderiza a
 /// prévia no tamanho pedido. Cada estágio confere o bilhete no átomo
@@ -826,6 +1422,7 @@ priv fn import_worker(
     }
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 1u8, percent: 33u64 })
     wake_window(host)
+    let payload_keep = payload.clone()
     let first = match mudae_crop.import.prepare_first_frame(payload) {
         .Ok(value) => value,
         .Err(error) => {
@@ -865,6 +1462,27 @@ priv fn import_worker(
         },
         host,
     )
+    // GIF com mais de um quadro: mede o índice (uma passada, sem pixels) e
+    // avisa a janela — a linha do tempo nasce desse índice (issue #49).
+    if kind is .Gif && gen_is_current(live_gen, generation) {
+        let indexed: Option<mudae_crop.anim.GifIndex> = try {
+            .Some(mudae_crop.anim.index_gif(payload_keep.view_of())?)
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+        }
+        match indexed {
+            .Some(index) => {
+                if index.merged.len() > 1u64 && gen_is_current(live_gen, generation) {
+                    send_outcome(
+                        sink,
+                        .AnimReady { generation, merged: index.merged, loop_count: index.loop_count },
+                        host,
+                    )
+                }
+            },
+            .None => {}
+        }
+    }
     std.sync.Sink.release(move sink)
     std.sync.Shared.release_atomic<u64>(move live_gen)
 }
@@ -929,6 +1547,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let host_handle = sh.host_handle()
     let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
     let jobs = std.sync.Channel.unbounded<ImportJob>()
+    let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let dispatch_ns: u64 = 0u64
 
@@ -942,11 +1561,38 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
 
     let scoped_result = scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let anim_task = fork {
+            anim_worker(anim_jobs, outcomes.sink(), host_handle, live_gen.share())
+        }
+        tasks.push(anim_task)
         let running = true
         while running {
             if !sh.is_open() { break }
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EVENT_BUF_CAP)
-            let n = sh.poll_window(IDLE_WAIT_MS, mut into, mut w, poll_text)
+            // Reproduzindo, a espera é só até o próximo quadro (issue #49):
+            // o relógio manda, o repouso longo é para quando está parado.
+            let now_poll_ms = ui.WindowHost.now_ns() / 1000000u64
+            let wait_ms: u64 = match state.tile {
+                .Some(tile) => match tile.anim {
+                    .Some(anim) => {
+                        if anim.player.playing && anim.anchored {
+                            let until = anim.player.ms_until_next(anim.timeline, now_poll_ms)
+                            if until == 0u64 {
+                                1u64
+                            } else if until > IDLE_WAIT_MS {
+                                IDLE_WAIT_MS
+                            } else {
+                                until
+                            }
+                        } else {
+                            IDLE_WAIT_MS
+                        }
+                    },
+                    .None => IDLE_WAIT_MS,
+                },
+                .None => IDLE_WAIT_MS,
+            }
+            let n = sh.poll_window(wait_ms, mut into, mut w, poll_text)
             // n == 0 (espera esgotada) também drena e despacha: o estado pode
             // ter ganho trabalho sem evento novo (acorde de tarefa, hook).
             let muted = false
@@ -988,6 +1634,38 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 cancel_import(mut state)
                 changed = true
             }
+            // Linha do tempo (issue #49): os pedidos são executados aqui com
+            // o relógio da janela, no mesmo molde dos demais pedidos.
+            let anim_now_ms = ui.WindowHost.now_ns() / 1000000u64
+            if state.toggle_play_requested {
+                state.toggle_play_requested = false
+                anim_toggle_play(mut state, anim_now_ms)
+                changed = true
+            }
+            if state.trim_start_requested {
+                state.trim_start_requested = false
+                anim_trim_start_here(mut state, anim_now_ms)
+                changed = true
+            }
+            if state.trim_end_requested {
+                state.trim_end_requested = false
+                anim_trim_end_here(mut state, anim_now_ms)
+                changed = true
+            }
+            if state.speed_up_requested {
+                state.speed_up_requested = false
+                anim_step_speed(mut state, true, anim_now_ms)
+                changed = true
+            }
+            if state.speed_down_requested {
+                state.speed_down_requested = false
+                anim_step_speed(mut state, false, anim_now_ms)
+                changed = true
+            }
+            if state.frames_grid_requested {
+                // Gancho do painel de quadros (#50): por ora só consome.
+                state.frames_grid_requested = false
+            }
             if changed {
                 let gen_now = state.queue.generation
                 std.sync.Shared.with<std.sync.Atomic<u64>, ()>(live_gen, |a: std.sync.Atomic<u64>| -> () {
@@ -1009,6 +1687,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .Progress { generation, .. } => generation,
                     .Done { generation, .. } => generation,
                     .Failed { generation, .. } => generation,
+                    .AnimReady { generation, .. } => generation,
+                    .AnimFrame { generation, .. } => generation,
+                    .AnimFailed { generation, .. } => generation,
                 }
                 if apply_import_outcome(mut state, move outcome) {
                     applied_any = true
@@ -1021,9 +1702,88 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 ui.Scene.invalidate(mut w)
             }
 
+            // Reprodução pelo relógio (issue #49): resolve o quadro dono do
+            // instante, aponta a prévia para ele se estiver no cache e pede
+            // os quadros da janela que ainda faltam, do mais perto ao longe.
+            let anim_now_ms = ui.WindowHost.now_ns() / 1000000u64
+            if anim_advance(mut state, anim_now_ms) {
+                ui.Scene.invalidate(mut w)
+            }
+            let guard: u64 = 0u64
+            while guard < 40u64 {
+                match anim_next_request(mut state) {
+                    .Some(frame) => {
+                        guard += 1u64
+                        let job_gen: u64 = match state.tile {
+                            .Some(tile) => tile.generation,
+                            .None => 0u64,
+                        }
+                        let job_path: str = match state.tile {
+                            .Some(tile) => tile.source_path.clone(),
+                            .None => "",
+                        }
+                        let job_has_bytes: bool = match state.tile {
+                            .Some(tile) => tile.has_bytes,
+                            .None => false,
+                        }
+                        let job_bytes: Vec<u8> = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => {
+                                    if anim.worker_started {
+                                        []
+                                    } else {
+                                        tile.source_bytes.clone()
+                                    }
+                                },
+                                .None => [],
+                            },
+                            .None => [],
+                        }
+                        let job_doc = match state.tile {
+                            .Some(tile) => tile.doc.clone(),
+                            .None => mudae_crop.core.Doc.default(),
+                        }
+                        let source_index: u32 = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => {
+                                    if frame < anim.merged.len().to_u32() {
+                                        anim.merged[frame.to_u64()].source_start
+                                    } else {
+                                        0u32
+                                    }
+                                },
+                                .None => 0u32,
+                            },
+                            .None => 0u32,
+                        }
+                        anim_mark_pending(mut state, frame)
+                        let anim_job = AnimJob {
+                            generation: job_gen,
+                            frame,
+                            source_index,
+                            path: job_path,
+                            bytes: job_bytes,
+                            has_bytes: job_has_bytes,
+                            doc: job_doc,
+                            tex_w: preview_pixel_size(sh).0,
+                            tex_h: preview_pixel_size(sh).1,
+                        }
+                        diag_log(diag, "anim job gen=$job_gen frame=$frame src=$source_index")
+                        let queued_anim = std.sync.Channel.send(anim_jobs, move anim_job)
+                        match queued_anim {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                    },
+                    .None => {
+                        guard = 40u64
+                    },
+                }
+            }
+
             // Sobe a prévia pronta para uma textura nova, no próximo slot.
             let needs_upload = match state.tile {
-                .Some(tile) => tile.phase is .Ready && tile.tex_generation != tile.generation && tile.preview_w > 0u32,
+                .Some(tile) => tile.phase is .Ready && tile.preview_w > 0u32 && (!tile.has_texture || tile.preview_frame != tile.tex_frame),
                 .None => false,
             }
             if needs_upload {
@@ -1082,6 +1842,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .Some(tile) => tile.has_bytes,
                     .None => false,
                 }
+                let job_doc_import = match state.tile {
+                    .Some(tile) => tile.doc.clone(),
+                    .None => mudae_crop.core.Doc.default(),
+                }
                 let ticket = mudae_crop.queue.Ticket { generation: gen, priority: 0u32 }
                 if state.queue.mark_started(ticket) {
                     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(live_gen, |a: std.sync.Atomic<u64>| -> () {
@@ -1104,7 +1868,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                         path: job_path,
                         bytes: job_bytes,
                         has_bytes: job_has_bytes,
-                        doc: mudae_crop.core.Doc.default(),
+                        doc: job_doc_import,
                         tex_w,
                         tex_h,
                     }
@@ -1131,12 +1895,14 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             }
             let _ = first_kind
         }
+        std.sync.Channel.close(anim_jobs)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
         }
         0u8
     }
 
+    std.sync.Channel.release(anim_jobs)
     std.sync.Channel.release(jobs)
     std.sync.Channel.release(outcomes)
     std.sync.Shared.release_atomic<u64>(move live_gen)

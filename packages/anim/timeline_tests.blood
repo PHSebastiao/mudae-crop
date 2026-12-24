@@ -1,0 +1,157 @@
+/// Testes da linha do tempo e do relógio (issue #49): grade e corredor,
+/// velocidade sobre o tempo acumulado (a duração total sobrevive, o erro
+/// não se soma), trecho e reprodução que pula quando a máquina atrasa.
+namespace mudae_crop.anim
+
+test "atraso normaliza na grade de 10 ms presa em 20..655350" {
+    assert normalize_delay_ms(0u32) == 20u32
+    assert normalize_delay_ms(10u32) == 20u32
+    assert normalize_delay_ms(14u32) == 20u32
+    assert normalize_delay_ms(15u32) == 20u32
+    assert normalize_delay_ms(24u32) == 20u32
+    assert normalize_delay_ms(25u32) == 30u32
+    assert normalize_delay_ms(100u32) == 100u32
+    assert normalize_delay_ms(655350u32) == 655350u32
+    assert normalize_delay_ms(999999u32) == 655350u32
+    assert GRID_MS == 10u64
+}
+
+test "velocidade 200x sobre acumulado: fronteiras do total, não por quadro" {
+    // Três quadros de 30 ms a 80%: por quadro daria 40+40+40=120; sobre o
+    // acumulado as fronteiras são 0, 38 (37,5), 75, 113 (112,5) — total 113.
+    let delays: Vec<u32> = [30u32, 30u32, 30u32]
+    let tl = Timeline.new(delays.view_of(), .None, 80u16)
+    assert tl.frame_count == 3u32
+    assert tl.total_raw_ms == 90u64
+    assert tl.total_ms == 113u64
+    assert tl.starts_ms[0u64] == 0u64
+    assert tl.starts_ms[1u64] == 38u64
+    assert tl.starts_ms[2u64] == 75u64
+    assert Timeline.frame_ms(tl, 0u32) == 38u64
+    assert Timeline.frame_ms(tl, 1u32) == 37u64
+    assert Timeline.frame_ms(tl, 2u32) == 38u64
+    assert tl.frame_ms(0u32) + tl.frame_ms(1u32) + tl.frame_ms(2u32) == tl.total_ms
+}
+
+test "trecho recorta início e fim sobre os quadros unidos" {
+    let delays: Vec<u32> = [100u32, 100u32, 100u32, 100u32]
+    let tl = Timeline.new(delays.view_of(), .Some(mudae_crop.core.Span { start: 1u32, end: 2u32 }), 100u16)
+    assert tl.first_frame == 1u32
+    assert tl.frame_count == 2u32
+    assert tl.total_ms == 200u64
+    assert tl.starts_ms[1u64] == 100u64
+    assert tl.frame_at(0u64) == 0u32
+    assert tl.frame_at(150u64) == 1u32
+    assert tl.frame_at(200u64) == 0u32
+    // Trecho fora do corredor é preso dentro dele.
+    let wide = Timeline.new(delays.view_of(), .Some(mudae_crop.core.Span { start: 99u32, end: 2u32 }), 100u16)
+    assert wide.first_frame == 2u32
+    assert wide.frame_count == 2u32
+}
+
+test "reprodução segue o relógio: atrasou, pula quadros em vez de andar um por um" {
+    let delays: Vec<u32> = [100u32, 100u32, 100u32, 100u32, 100u32]
+    let tl = Timeline.new(delays.view_of(), .None, 100u16)
+    let clock = ManualClock.new(1000u64)
+    let player = Player.new(100u16)
+    player.play(clock.now())
+    assert player.frame_at(tl, clock.now()) == 0u32
+    // A máquina dorme 350 ms: o quadro corrente já é o 3, sem passar pelos outros.
+    clock.advance(350u64)
+    assert player.frame_at(tl, clock.now()) == 3u32
+    assert player.position_ms(clock.now()) == 350u64
+    // Pausar congela; o relógio pode andar, a posição não.
+    player.pause(clock.now())
+    clock.advance(5000u64)
+    assert player.frame_at(tl, clock.now()) == 3u32
+    assert player.position_ms(clock.now()) == 350u64
+    // Retomar continua de onde parou.
+    player.play(clock.now())
+    clock.advance(60u64)
+    assert player.frame_at(tl, clock.now()) == 4u32
+}
+
+test "trocar a velocidade preserva a posição no tempo original" {
+    let delays: Vec<u32> = [100u32, 100u32, 100u32, 100u32]
+    let tl100 = Timeline.new(delays.view_of(), .None, 100u16)
+    let player = Player.new(100u16)
+    player.play(0u64)
+    player.set_speed(tl100, 200u16, 150u64)
+    // Posição original 150 ms vira 75 ms na escala 2x: ainda no quadro 1.
+    assert player.position_ms(150u64) == 75u64
+    let tl200 = Timeline.new(delays.view_of(), .None, 200u16)
+    assert player.frame_at(tl200, 150u64) == 1u32
+    assert player.frame_at(tl200, 180u64) == 2u32
+    assert player.speed_percent == 200u16
+    assert tl200.total_ms == 200u64
+}
+
+test "buscar quadro reposiciona a base no começo dele" {
+    let delays: Vec<u32> = [100u32, 100u32, 100u32]
+    let tl = Timeline.new(delays.view_of(), .None, 100u16)
+    let player = Player.new(100u16)
+    player.play(0u64)
+    player.seek_frame(tl, 2u32, 5000u64)
+    assert player.frame_at(tl, 5000u64) == 2u32
+    assert player.frame_at(tl, 5099u64) == 2u32
+    assert player.frame_at(tl, 5100u64) == 0u32
+}
+
+priv fn timeline_prop(mut t: std.Tape) -> bool {
+    let count = t.uint_span(1u64, 24u64)
+    let delays: Vec<u32> = []
+    let raw_total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let delay = normalize_delay_ms(t.uint_span(0u64, 900u64).to_u32())
+        delays.push(delay)
+        raw_total += delay.to_u64()
+        i += 1u64
+    }
+    let speed: u16 = t.uint_span(25u64, 401u64).to_u16()
+    let tl = Timeline.new(delays.view_of(), .None, speed)
+    if tl.total_raw_ms != raw_total { return false }
+    if tl.total_ms != scaled_boundary_ms(raw_total, speed) { return false }
+    // A soma das durações escaladas por quadro é o total escalado: o erro
+    // de arredondamento de cada fronteira não se soma no acumulado.
+    let sum: u64 = 0u64
+    let rel: u32 = 0u32
+    while rel < tl.frame_count {
+        sum += tl.frame_ms(rel)
+        if rel > 0u32 && tl.starts_ms[rel.to_u64()] <= tl.starts_ms[(rel - 1u32).to_u64()] {
+            return false
+        }
+        if tl.frame_at(tl.starts_ms[rel.to_u64()]) != rel { return false }
+        rel += 1u32
+    }
+    if sum != tl.total_ms { return false }
+    // Além do fim, a volta é exata: o mesmo instante uma volta depois cai
+    // no mesmo quadro.
+    let probe = t.uint_span(0u64, raw_total * 2u64 + 1000u64)
+    if tl.frame_at(probe % tl.total_ms + tl.total_ms) != tl.frame_at(probe) { return false }
+    true
+}
+
+test "a duração total sobrevive à velocidade (propriedade)" {
+    verify.property(
+        name: "timeline_total_survives_speed",
+        seed: 0x54494D45_4C49_4E31u64,
+        trials: 128u64,
+        shrink_replays: 192u64,
+    ) { mut t =>
+        timeline_prop(mut t)
+    }
+}
+
+test "com o relógio falso, atraso grande pula vários quadros de uma vez" {
+    let delays: Vec<u32> = [20u32, 20u32, 20u32, 20u32, 20u32, 20u32, 20u32, 20u32]
+    let tl = Timeline.new(delays.view_of(), .None, 100u16)
+    let clock = ManualClock.new(0u64)
+    let player = Player.new(100u16)
+    player.play(clock.now_ms())
+    clock.advance(145u64)
+    assert player.frame_at(tl, clock.now_ms()) == 7u32
+    clock.advance(1000u64)
+    // 1145 ms de posição: volta inteira (160 ms) mais 25 ms -> quadro 1.
+    assert player.frame_at(tl, clock.now_ms()) == 1u32
+}

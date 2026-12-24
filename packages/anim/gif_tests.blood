@@ -1,0 +1,101 @@
+/// Ida e volta com o GIF do corpus (issue #49): o índice mede os 150
+/// quadros sem reter pixels, e pular direto a um quadro pelo ponto de
+/// retomada entrega exatamente o mesmo quadro da passada sequencial.
+namespace mudae_crop.anim
+
+priv const GIF_CORPUS: str = "bench/corpus/gif-card-450x700-150f.gif"
+
+priv fn gif_load() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(GIF_CORPUS)?
+}
+
+priv fn gif_index_of(bytes: [u8]) -> GifIndex fails { image.Error } {
+    let index = index_gif(bytes)?
+    index
+}
+
+priv fn gif_sequential_frame(move bytes: Vec<u8>, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let producer = GifProducer.new(move bytes)
+    producer.producer_seek(0u32)?
+    let current: Option<RawFrame> = .None
+    let at: u32 = 0u32
+    while at <= target {
+        current = producer.producer_advance()?
+        at += 1u32
+    }
+    current
+}
+
+priv fn gif_decoded_at(move bytes: Vec<u8>, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let frame = decode_gif_frame_at(move bytes, target)?
+    frame
+}
+
+test "o índice do corpus mede 150 quadros e funde sem perder duração" {
+    provide { std.sys.SystemFs } {
+        let bytes = gif_load()?
+        let index = gif_index_of(bytes.view_of())?
+        assert index.width == 450u32
+        assert index.height == 700u32
+        assert index.raw_count == 150u32
+        assert index.merged.len() > 0u64
+        let total_merged: u64 = 0u64
+        let total_source: u32 = 0u32
+        for info in index.merged.view_of() {
+            assert info.delay_ms >= MIN_FRAME_MS
+            assert info.delay_ms <= MAX_FRAME_MS
+            total_merged += info.delay_ms.to_u64()
+            total_source += info.source_count
+        }
+        assert total_source == 150u32
+        assert total_merged > 0u64
+    }
+}
+
+test "pular para um quadro usa a retomada e entrega o mesmo quadro da passada sequencial" {
+    provide { std.sys.SystemFs } {
+        let bytes = gif_load()?
+        let targets: [u32; 3] = [0u32, 37u32, 149u32]
+        for target in targets {
+            let sequential = gif_sequential_frame(bytes.clone(), target)?
+            let jumped = gif_decoded_at(bytes.clone(), target)?
+            match sequential {
+                .Some(want) => {
+                    match jumped {
+                        .Some(got) => {
+                            assert got.pixels.len() == want.pixels.len()
+                            assert got.pixels == want.pixels
+                            assert got.delay_ms == want.delay_ms
+                        },
+                        .None => assert false,
+                    }
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "ida e volta: quadro decodificado reencodado decodifica igual" {
+    provide { std.sys.SystemFs } {
+        let bytes = gif_load()?
+        let frame = gif_decoded_at(bytes, 0u32)?
+        let raw = match frame {
+            .Some(value) => value,
+            .None => {
+                assert false
+                RawFrame { pixels: [], delay_ms: 0u32 }
+            },
+        }
+        let source = image.Image { w: 450u32, h: 700u32, pixels: raw.pixels }
+        let encoded = image.gif_encode(source)?
+        let reader = image.gif_open(encoded.view_of(), image.Caps.default())?
+        let back = image.gif_next(encoded.view_of(), mut reader)?
+        match back {
+            .Some(_) => {
+                assert reader.frame.pixels == source.pixels
+            },
+            .None => assert false,
+        }
+    }
+}

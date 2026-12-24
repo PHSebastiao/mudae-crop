@@ -640,5 +640,9 @@ priv fn pt_br(key: Key) -> str {
         .ImportStageRendering => "Renderizando prévia…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "imagem colada",
+        // --- trecho, velocidade e relógio (issue #49) ---
+        .TimelineSpeedPercent => "{percent} %",
+        .TimelineTrimStart => "Início aqui",
+        .TimelineTrimEnd => "Fim aqui",
     }
 }
