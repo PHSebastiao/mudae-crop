@@ -3569,6 +3569,34 @@ priv fn field_action<Msg>(move pending: Option<ui.engine.PendingField>) -> Input
     }
 }
 
+/// Scrolls every enclosing scroll range so the just-focused node lands
+/// inside its viewport (issue #82/#80): Tab used to move focus onto
+/// controls below the fold (waifu2x row, output chips) with the ring —
+/// and Enter/Space activation — invisible. A scroll range only counts
+/// when the focused rect overlaps it horizontally; the presented rect
+/// is unclipped, so below-fold targets still report their true y.
+priv fn reveal_focused_scroll<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let target = w.eph.focus
+    if target.is_none() { return false }
+    let .Some(rect) = ui.Scene.rect_of(w, target) else { return false }
+    if !(rect.w > 0.0 && rect.h > 0.0) { return false }
+    let changed = false
+    for s in w.routing.displayed.scrolls.view_of() {
+        let sid = ui.Id { bits: s.key }
+        let .Some(view) = ui.Scene.rect_of(w, sid) else { continue }
+        if rect.x + rect.w <= view.x || rect.x >= view.x + view.w { continue }
+        let dy: f32 = if rect.y + rect.h > view.y + view.h {
+            rect.y + rect.h - (view.y + view.h)
+        } else if rect.y < view.y {
+            rect.y - view.y
+        } else {
+            0.0
+        }
+        if dy != 0.0 && w.eph.scroll_by(sid, dy, s.most, w.now_ns) { changed = true }
+    }
+    changed
+}
+
 /// Editing chords decode once through `ui.edit_key`, the table `TextField.key` reads too: arrows
 /// step graphemes, Option (Control off macOS) words and Command line edges, Home/End jump to the
 /// edges, Shift extends, and Backspace/Delete remove the same units in the focused field.
@@ -3585,7 +3613,8 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
             let target = tab_focus(w, mods.shift)
             let moved = focus_button(mut w.eph, target)
             let field_moved = ui.engine.place_field_focus(mut w, target)
-            (paint_if(moved || field_moved), .Done)
+            let revealed = reveal_focused_scroll(mut w)
+            (paint_if(moved || field_moved || revealed), .Done)
         }
         ui.KeyIn.Enter | ui.KeyIn.Space => {
             if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
