@@ -117,12 +117,13 @@ test "herança P2: moldura, preenchimento, borda e saída herdam; o resto limpa"
 
 test "virtualização: só o visível segura textura; fora da vista ela é liberada" {
     let s = ready_state_with(3u64)
-    // Vista estreita conhecida: cabem o primeiro e meio do segundo.
+    // Vista estreita (rodada 2 da #84): o auto-encaixe reduz o zoom e a
+    // fileira inteira fica visível, ainda que minúscula — nada nasce
+    // cortado sob a SAÍDA.
     s.viewport_w = 600.0
     assert mudae_crop.app.tile_texture_visible(s, 0u64)
-    assert !mudae_crop.app.tile_texture_visible(s, 2u64)
-    // Sobem texturas nos três slots do primeiro (como o laço faria) e o
-    // segundo também as recebe estando visível; o terceiro, não.
+    assert mudae_crop.app.tile_texture_visible(s, 2u64)
+    // Sobem texturas nos três slots do primeiro (como o laço faria).
     let t0 = mudae_crop.app.tile_at(s, 0u64)
     match t0 {
         .Some(tile) => {
@@ -137,7 +138,6 @@ test "virtualização: só o visível segura textura; fora da vista ela é liber
     let (vw, vh) = mudae_crop.app.board_viewport_pt(s, s.viewport_w, s.viewport_h)
     s.board_view = mudae_crop.board.scroll_by(s.board_view, 2000.0, 0.0, 3u64, vw.to_f64(), vh.to_f64())
     assert !mudae_crop.app.tile_texture_visible(s, 0u64)
-    assert mudae_crop.app.tile_texture_visible(s, 2u64)
     let ids: Vec<ui.ImageId> = []
     let ids = mudae_crop.app.release_tile_textures(mut s, 0u64, ids)
     assert ids.len() == 1u64
@@ -247,9 +247,9 @@ test "janela estreita: coluna vira ícones e o ícone abre o painel (spec §12)"
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    let icons = ui.key("root").child("stage").child("left-icons")
+    let icons = ui.key("root").child("stage-all").child("stage").child("left-icons")
     assert ui.Scene.rect_of(w, icons) is .Some(_)
-    let panel = ui.key("root").child("stage").child("left-panel")
+    let panel = ui.key("root").child("stage-all").child("stage").child("left-panel")
     assert ui.Scene.rect_of(w, panel) is .None
     // Abrir o painel pelo ícone o desenha ao lado dos ícones.
     s.left_open = true

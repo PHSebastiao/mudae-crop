@@ -230,7 +230,7 @@ test "bloco animado desenha a linha do tempo com contagem, velocidade e trecho" 
     assert text.contains("100 %")
     assert text.contains("Início aqui")
     assert text.contains("Fim aqui")
-    assert text.contains("ver painel de quadros")
+    assert text.contains("Quadros")
     let timeline_id = ui.key("root").child("timeline-fixed").child("timeline")
     assert ui.Scene.rect_of(w, timeline_id) is .Some(_)
     assert ui.Scene.rect_of(w, timeline_id.child("timeline-main").child("timeline-bar")) is .Some(_)

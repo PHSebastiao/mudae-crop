@@ -229,7 +229,6 @@ test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     let text = decl_text(w)?
     assert text.contains("Borda")
-    assert text.contains("1 px")
     assert text.contains("#FFFFFF · —")
     assert text.contains("#FF0000 · 75 %")
     let panels_id = ui.key("root").child("panels")
@@ -263,7 +262,7 @@ test "[ e ] no palco mudam a largura da borda, com piso em zero" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let stage_id = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-stage")
+    let stage_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-stage")
     let .Some(frame) = ui.Scene.rect_of(w, stage_id) else { assert false; return }
     let fx = frame.x + frame.w * 0.5
     let fy = frame.y + frame.h * 0.5

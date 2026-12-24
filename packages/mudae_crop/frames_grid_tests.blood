@@ -279,7 +279,7 @@ test "grade aberta desenha botões e células; com 1000 quadros só a janela apa
     assert text.contains("Duração")
     assert text.contains("100 ms")
     // Estruturalmente: a célula 23 existe e a 24 não (1000 quadros, janela 24).
-    let cells = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("frames-grid").child("frames-grid-stack").child("frames-grid-cells")
+    let cells = ui.key("root").child("stage-all").child("frames-overlay").child("frames-center").child("frames-card").child("frames-grid").child("frames-grid-stack").child("frames-grid-cells")
     assert ui.Scene.rect_of(w, cells.child("frames-grid-row-0").child("fg-cell-0")) is .Some(_)
     assert ui.Scene.rect_of(w, cells.child("frames-grid-row-3").child("fg-cell-23")) is .Some(_)
     assert ui.Scene.rect_of(w, cells.child("frames-grid-row-4")) is .None

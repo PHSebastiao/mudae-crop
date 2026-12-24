@@ -136,7 +136,7 @@ priv fn a11y_rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
 priv fn a11y_tile_child(s: mudae_crop.app.State, index: u64, name: str) -> ui.Id {
     // A chave do bloco é o id estável (issue #55, FLIP): tile-<id>, não o índice.
     let id: u64 = if index < s.tiles.len() { s.tiles[index].id } else { 0u64 }
-    ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}").child(name)
+    ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}").child(name)
 }
 
 priv fn a11y_assert_target_28(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) {
@@ -314,7 +314,7 @@ test "alvos de clique de pelo menos 28x28 nas telas principais" {
     a11y_assert_target_28(w, topbar.child("top-fit"))
     a11y_assert_target_28(w, topbar.child("top-shortcuts"))
     a11y_assert_target_28(w, topbar.child("top-settings"))
-    let left = ui.key("root").child("stage").child("left-panel")
+    let left = ui.key("root").child("stage-all").child("stage").child("left-panel")
     a11y_assert_target_28(w, left.child("left-adjust-btn"))
     a11y_assert_target_28(w, left.child("left-rotate-btn"))
     a11y_assert_target_28(w, left.child("left-eyedropper-btn"))
@@ -335,9 +335,9 @@ test "alvos de clique de pelo menos 28x28 nas telas principais" {
     a11y_assert_target_28(w, panels.child("border-width-up"))
     a11y_assert_target_28(w, panels.child("border-width"))
     a11y_assert_target_28(w, ui.key("root").child("panels").child("border-bar").child("palette-row").child("palette-recalc"))
-    let export_row = ui.key("root").child("stage").child("output-panel").child("tile-export").child("tile-export-row")
+    let export_row = ui.key("root").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions").child("tile-export-row")
     a11y_assert_target_28(w, export_row.child("tile-export-btn"))
-    a11y_assert_target_28(w, ui.key("root").child("stage").child("output-panel").child("tile-export").child("tile-export-all-row").child("tile-export-all-btn"))
+    a11y_assert_target_28(w, ui.key("root").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions").child("tile-export-all-row").child("tile-export-all-btn"))
 }
 
 // --- números que não tremem ---
@@ -347,7 +347,7 @@ test "leitura de velocidade tem largura fixa: trocar o valor não move os vizinh
     let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
     w.prefer(.Instant)
     a11y_step(mut w, s)
-    let speed_id = ui.key("root").child("timeline-fixed").child("timeline").child("timeline-tools").child("timeline-speed")
+    let speed_id = ui.key("root").child("timeline-fixed").child("timeline").child("timeline-main").child("timeline-speed")
     let before = a11y_rect(w, speed_id)
     mudae_crop.app.anim_step_speed(mut s, true, 0u64)
     mudae_crop.app.anim_step_speed(mut s, true, 0u64)
@@ -420,7 +420,7 @@ test "100% e 150%: tela vazia dentro da janela em ru e ja" {
             a11y_assert_inside(w, topbar.child("top-settings"), vw, vh)
             a11y_assert_inside(
                 w,
-                ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open"),
+                ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open"),
                 vw,
                 vh,
             )
@@ -443,7 +443,7 @@ test "100% e 150%: configurações dentro da janela em ru e ja" {
             let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
             w.prefer(.Instant)
             a11y_step(mut w, s)
-            let settings = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("settings-panel")
+            let settings = ui.key("root").child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel")
             a11y_assert_inside(w, settings, vw, vh)
             a11y_assert_inside(w, settings.child("settings-head").child("settings-close"), vw, vh)
             a11y_assert_inside(w, settings.child("settings-motion-toggle"), vw, vh)
@@ -472,7 +472,7 @@ test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
             let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
             w.prefer(.Instant)
             a11y_step(mut w, s)
-            let shortcuts = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("shortcuts-panel")
+            let shortcuts = ui.key("root").child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel")
             a11y_assert_inside(w, shortcuts, vw, vh)
             a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-close"), vw, vh)
             a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-replay-tour"), vw, vh)
@@ -483,7 +483,7 @@ test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
             let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
             w2.prefer(.Instant)
             a11y_step(mut w2, s2)
-            let tour = ui.key("root").child("tour-card")
+            let tour = ui.key("root").child("stage-all").child("tour-overlay").child("tour-card")
             a11y_assert_inside(w2, tour, vw, vh)
             a11y_assert_inside(w2, tour.child("tour-actions").child("tour-skip"), vw, vh)
             a11y_assert_inside(w2, tour.child("tour-actions").child("tour-back"), vw, vh)
@@ -506,7 +506,7 @@ test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam"
         a11y_step(mut w, s)
         let on_word = s.i18n.text(.RailOn)
         let off_word = s.i18n.text(.RailOff)
-        let dialog = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("applyall-dialog")
+        let dialog = ui.key("root").child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog")
         let words: [mudae_crop.i18n.Key; 5] = [
             .ApplyAllFrame,
             .ApplyAllFill,
@@ -531,7 +531,7 @@ test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam"
         }
         a11y_assert_label_fits(
             w,
-            ui.key("root").child("stage").child("left-panel").child("left-applyall-btn"),
+            ui.key("root").child("stage-all").child("stage").child("left-panel").child("left-applyall-btn"),
             s.i18n.text(.ApplyAllTitle),
         )
         li += 1u64
