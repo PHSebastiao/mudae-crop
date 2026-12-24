@@ -86,6 +86,69 @@ O retorno de cada bench continua determinístico pela regra do projeto
 iteração): os `ck` do caminho paralelo são os mesmos nos dois lados da
 comparação e iguais aos do caminho serial no mesmo fixture.
 
+## Portão de regressão e a banda de confirmação (issue #75)
+
+A regra da spec §15 não mudou: piora >10% reprova. O que mudou é **como
+`ci/bench-compare.sh` acusa** uma piora de `median_ns` (parede) sem
+contadores — a métrica que ele julga quando o runner não oferece `insts`
+(ou nas linhas do driver paralelo, que não medem PMU). A matemática vive
+em `ci/bench-gate.py`, separada do shell para poder ser testada com
+arquivos sintéticos (`python3 ci/bench-gate.py [--final] BASE CURRENT...`).
+
+Três zonas por bench, sobre o par (baseline da revisão anterior, atual)
+medido lado a lado no mesmo job:
+
+| Zona | Métrica | Veredito |
+| --- | --- | --- |
+| Piso de ruído | `median_ns` da baseline < 100 µs | ignorada (de sempre: nanobenchmarks oscilam ±50%) |
+| Dura | `insts` > +10%, ou `median_ns` > +20% | reprova no primeiro par, sem confirmar |
+| Marginal | `median_ns` em (+10%, +20%] | **não acusa ainda**: mede pares novos até `BENCH_CONFIRM_ATTEMPTS` pares no total (padrão 3) e reprova só se a **mediana das razões entre pares** passar de +10% |
+
+Por que pares repetidos, e não as outras opções do ticket:
+
+- **O p95 dentro de uma execução não enxerga o problema.** No incidente do
+  preview (abaixo), o p95 ficou a +1,41% da mediana na baseline
+  (5.753.759 ns contra 5.673.730 ns) e a +0,49% na atual — banda de 1–2%,
+  incapaz de absorver uma oscilação de 11,5% *entre* execuções. A variância
+  do runner compartilhado (vizinho, turbo, carga do host) é entre processos,
+  não entre amostras; quem a cancela é repetir o par no tempo, não alargar
+  a banda dentro de um par.
+- **Repetir só a atual não basta**: um baseline medido rápido demais
+  (outlier para baixo) condena qualquer repetição da atual. O par novo
+  remede os dois lados lado a lado; a mediana de 3 razões tolera um par
+  ruim em qualquer direção.
+- **Só avisar em `median_ns` pura abriria mão do portão** onde ele mais
+  importa hoje (runner sem PMU e driver paralelo). A banda marginal mantém
+  o sinal: regressão real persiste nos três pares e reprova (ver prova
+  sintética no relatório da issue).
+- **Tolerância por escala** (ms vs µs) foi preterida pelo piso de 100 µs já
+  existente: abaixo dele o sinal é ruído declarado; acima, a confirmação
+  por pares trata a oscilação sem afrouxar o limite de 10%.
+
+Os dois incidentes que motivaram a mudança, ambos com código idêntico dos
+dois lados: `bench_skeleton_loop` a +47,67% em dezenas de ns (run
+51463932350 — resolvido com o piso de ruído) e
+`bench_render_preview_half_mp` a +11,54% em milissegundos no merge da #55
+(que não toca em `pixels`; o re-run da mesma revisão, run 51531741625,
+passou com −6,0%: 5.335.510 ns contra 5.673.730 ns). O segundo é
+exatamente a banda marginal: com a confirmação, ele se resolve dentro do
+próprio job, sem re-run manual.
+
+Custo: no caminho normal, **zero** — um par só, como antes. A banda
+marginal é rara (oscilação de runner) e cada par extra custa uma rodada
+completa de bench dos dois lados mais o driver paralelo; no log do run
+51531741625 o passo inteiro levou ~2 min 37 s (baseline ~57 s, atual
+~47 s, drivers ~40 s), então dois pares extras cabem folgadamente no
+timeout de 25 min do job `bench`.
+
+O `blood bench --compare` interno continua valendo, com uma costura:
+o rc dele não derruba mais o script na hora (ele roda antes das linhas
+paralelas existirem). Se o gate de `insts`/`median_ns` passa mas o
+interno reprovou no primeiro par, reprova junto (alocações/cópias/RSS
+seguem cobertos por ele, como antes); na adjudicação final, interna
+reprovando **em todos os pares** também reprova — oscilação de parede
+passa em pelo menos um par e se resolve pela mediana das razões.
+
 ## Verificação do CLI
 
 `node bench/verify-corpus.mjs ./mudae_crop[.exe]` roda o CLI `mudae_crop render` sobre o
