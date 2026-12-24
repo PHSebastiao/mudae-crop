@@ -740,5 +740,17 @@ priv fn ja(key: Key) -> str {
         .ShortcutsResize => "フレームサイズを変更（調整中）",
         .ShortcutsGridKey => "←/→/↑/↓",
         .ShortcutsGrid => "フレームの選択を移動（Shiftで拡張）",
+        // --- enviar todos e histórico (issue #63) ---
+        .SendAllProgress => "{total} 中 {done} 件を送信済み（{percent}%）",
+        .SendAllOnePost => "1件の投稿のみ",
+        .SendAllPerBlock => "タイルごとに1件",
+        .HistoryCopyLink => "リンクをコピー",
+        .HistoryOpenLink => "リンクを開く",
+        .HistoryReveal => "フォルダーに表示",
+        .HistoryClear => "履歴を消去",
+        .HistoryClearConfirm => "本当に消去しますか？{count} 件が削除されます。",
+        .HistoryUploadTag => "送信",
+        .HistoryExportTag => "書き出し",
+        .HistoryNoPreview => "プレビューなし",
     }
 }

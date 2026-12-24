@@ -1,0 +1,287 @@
+/// Testes do Enviar todos e do histórico de saídas (issue #63, E6/E7) no
+/// estado do app, sem janela: escolha uma publicação/uma por bloco,
+/// falha isolada no meio do lote, cancelar mantendo os enviados, não
+/// confirmado que nunca reenvia, links unidos por `$` copiados ao fim e
+/// o histórico com copiar/abrir/mostrar na pasta/limpar confirmado.
+namespace mudae_crop.sendall_tests
+
+priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w: 800u32,
+        src_h: 1000u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(800u64 * 1000u64 * 4u64, 200u8),
+    }
+}
+
+priv fn paths3() -> Vec<str> {
+    let paths: Vec<str> = []
+    paths.push("/fotos/a.png")
+    paths.push("/fotos/b.png")
+    paths.push("/fotos/c.png")
+    paths
+}
+
+/// Três blocos prontos, na ordem da prancheta. Devolve o estado e as gerações.
+priv fn ready3() -> (mudae_crop.app.State, Vec<u64>) {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
+    for gen in gens.view_of() {
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    }
+    (s, gens)
+}
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+/// Põe o bloco `index` em voo como o despacho do laço faz.
+priv fn mark_sending_at(mut s: mudae_crop.app.State, index: u64) {
+    assert index < s.tiles.len()
+    s.tiles[index].up_seq += 1u64
+    let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut s.tiles[index].up_block)
+    let _ = mudae_crop.chest.UploadBlock.begin_send(mut s.tiles[index].up_block)
+}
+
+priv fn upload_result(gen: u64, ok: bool, link: str, error: Option<mudae_crop.chest.ChestError>) -> mudae_crop.app.UploadOutcome {
+    mudae_crop.app.UploadOutcome {
+        generation: gen,
+        seq: 1u64,
+        is_check: false,
+        ok,
+        post_id: if ok { "POST63X" } else { "" },
+        images: if ok {
+            [mudae_crop.chest.UploadedImage { image_id: "IMG63X", link: link.clone() }]
+        } else {
+            []
+        },
+        described: false,
+        demoted: false,
+        error,
+    }
+}
+
+priv fn block_at(s: mudae_crop.app.State, index: u64) -> mudae_crop.chest.UploadBlock {
+    match mudae_crop.app.tile_at(s, index) {
+        .Some(tile) => tile.up_block.clone(),
+        .None => {
+            assert false
+            mudae_crop.chest.UploadBlock.new("")
+        },
+    }
+}
+
+test "Enviar todos monta o lote na ordem da prancheta; o padrão é uma publicação só" {
+    let (s, gens) = ready3()
+    assert s.sendall_one_post
+    assert mudae_crop.app.sendall_eligible_generations(s.clone()) == gens
+    send(mut s, .UploadAll)
+    assert s.sendall_requested
+    assert s.sendall.mode is mudae_crop.chest.SendMode.OnePost
+    assert s.sendall.generations == gens
+    assert mudae_crop.chest.SendAllBatch.len(s.sendall.clone()) == 3u64
+    // Com o lote montado, um segundo pedido não remonta nada.
+    assert !mudae_crop.app.begin_sendall(mut s)
+    assert s.sendall.generations == gens
+}
+
+test "modo uma por bloco troca pelo botão e vale para o lote seguinte" {
+    let (s, _) = ready3()
+    send(mut s, .UploadAllModeToggle)
+    assert !s.sendall_one_post
+    send(mut s, .UploadAll)
+    assert s.sendall.mode is mudae_crop.chest.SendMode.PerBlock
+    send(mut s, .UploadAllModeToggle)
+    assert s.sendall_one_post
+    // O lote em andamento guarda o modo com que nasceu.
+    assert s.sendall.mode is mudae_crop.chest.SendMode.PerBlock
+}
+
+test "elegíveis excluem enviado e não confirmado: não confirmado nunca reenvia" {
+    let (s, gens) = ready3()
+    s.tiles[1u64].up_block.state = .Unconfirmed
+    s.tiles[2u64].up_block.state = .Uploaded
+    let eligible: Vec<u64> = mudae_crop.app.sendall_eligible_generations(s.clone())
+    assert eligible.len() == 1u64
+    assert eligible[0u64] == gens[0u64]
+    send(mut s, .UploadAll)
+    assert s.sendall.generations.len() == 1u64
+    assert s.sendall.generations[0u64] == gens[0u64]
+}
+
+test "lote completo: links unidos por $ na ordem da prancheta, copiados ao fim, histórico gravado" {
+    let (s, gens) = ready3()
+    s.now_ms = 5000u64
+    send(mut s, .UploadAllModeToggle)
+    send(mut s, .UploadAll)
+    let links: [str; 3] = [
+        "https://i.imgchest.com/a.png",
+        "https://i.imgchest.com/b.png",
+        "https://i.imgchest.com/c.png",
+    ]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        mark_sending_at(mut s, i)
+        assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[i], true, links[i].clone(), .None))
+        i += 1u64
+    }
+    assert block_at(s.clone(), 0u64).state is .Uploaded
+    assert block_at(s.clone(), 1u64).state is .Uploaded
+    assert block_at(s.clone(), 2u64).state is .Uploaded
+    // A cópia sai uma vez só, ao fim, com os três links unidos por $.
+    assert s.upload_copy_link == "https://i.imgchest.com/a.png$$https://i.imgchest.com/b.png$$https://i.imgchest.com/c.png"
+    assert !s.sendall_requested
+    // Histórico: um item por envio, o mais recente primeiro.
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 3u64
+    assert s.out_history_save_requested
+    match mudae_crop.core.OutputHistory.at(s.out_history.clone(), 0u64) {
+        .Some(item) => {
+            assert item.kind is .Upload
+            assert item.link == "https://i.imgchest.com/c.png"
+            assert item.post_id == "POST63X"
+            assert item.at_ms == 5000u64
+        },
+        .None => assert false,
+    }
+    match mudae_crop.app.tile_badge(s.clone(), 0u64) {
+        .Some(badge) => assert badge is mudae_crop.board.Badge.Uploaded,
+        .None => assert false,
+    }
+}
+
+test "falha no bloco do meio não perde os vizinhos nem os links deles" {
+    let (s, gens) = ready3()
+    send(mut s, .UploadAllModeToggle)
+    send(mut s, .UploadAll)
+    mark_sending_at(mut s, 0u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[0u64], true, "https://i.imgchest.com/a.png", .None))
+    mark_sending_at(mut s, 1u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[1u64], false, "", .Some(.Offline)))
+    mark_sending_at(mut s, 2u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[2u64], true, "https://i.imgchest.com/c.png", .None))
+    assert block_at(s.clone(), 0u64).state is .Uploaded
+    assert block_at(s.clone(), 1u64).state is .Failed
+    assert block_at(s.clone(), 2u64).state is .Uploaded
+    assert s.upload_copy_link == "https://i.imgchest.com/a.png$$https://i.imgchest.com/c.png"
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 2u64
+    let prog: mudae_crop.chest.SendAllProgress = mudae_crop.chest.sendall_progress(s.sendall.clone())
+    assert prog.uploaded == 2u64 && prog.failed == 1u64 && prog.total == 3u64 && prog.percent == 100u64
+}
+
+test "cancelar no meio mantém o enviado e cancela os que faltam" {
+    let (s, gens) = ready3()
+    send(mut s, .UploadAllModeToggle)
+    send(mut s, .UploadAll)
+    mark_sending_at(mut s, 0u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[0u64], true, "https://i.imgchest.com/a.png", .None))
+    send(mut s, .UploadAllCancel)
+    assert s.sendall_cancel_requested
+    assert s.sendall.cancelled
+    assert block_at(s.clone(), 0u64).state is .Uploaded
+    assert mudae_crop.app.finish_sendall_if_done(mut s)
+    assert s.upload_copy_link == "https://i.imgchest.com/a.png"
+    assert !s.sendall_requested
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 1u64
+}
+
+test "queda no meio do lote vira não confirmado só naquele bloco; os vizinhos sobem" {
+    let (s, gens) = ready3()
+    send(mut s, .UploadAllModeToggle)
+    send(mut s, .UploadAll)
+    mark_sending_at(mut s, 0u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[0u64], false, "", .Some(.Unconfirmed)))
+    match mudae_crop.chest.SendAllBatch.block_at(s.sendall.clone(), 0u64) {
+        .Some(block) => {
+            assert block.state is .Unconfirmed
+            assert !mudae_crop.chest.UploadBlock.can_retry(block.clone())
+        },
+        .None => assert false,
+    }
+    mark_sending_at(mut s, 1u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[1u64], true, "https://i.imgchest.com/b.png", .None))
+    mark_sending_at(mut s, 2u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[2u64], true, "https://i.imgchest.com/c.png", .None))
+    assert s.upload_copy_link == "https://i.imgchest.com/b.png$$https://i.imgchest.com/c.png"
+    // E um novo Enviar todos exclui o não confirmado (nunca reenvia sozinho).
+    assert mudae_crop.app.sendall_eligible_generations(s.clone()).len() == 0u64
+}
+
+test "exportação entra no histórico com o arquivo como prévia; copiar/abrir/revelar pedem pela costura" {
+    let (s, gens) = ready3()
+    let outcome: mudae_crop.app.ExportOutcome = mudae_crop.app.ExportOutcome {
+        generation: gens[0u64],
+        seq: 1u64,
+        is_file: true,
+        ok: true,
+        path: "/exp/a-carta.png",
+        width: 450u32,
+        height: 700u32,
+        est_kind: 0u8,
+        est_bytes: 0u64,
+        error: .None,
+        is_preview: false,
+        preview_pixels: [],
+        is_batch: false,
+    }
+    assert mudae_crop.app.apply_export_outcome(mut s, outcome)
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 1u64
+    match mudae_crop.core.OutputHistory.at(s.out_history.clone(), 0u64) {
+        .Some(item) => {
+            assert item.kind is .Export
+            assert item.path == "/exp/a-carta.png"
+            assert item.thumb_path == "/exp/a-carta.png"
+        },
+        .None => assert false,
+    }
+    // Copiar a exportação copia o caminho; abrir e revelar pedem o arquivo.
+    mudae_crop.app.history_copy_at(mut s, 0u64)
+    assert s.history_copy_link == "/exp/a-carta.png"
+    mudae_crop.app.history_open_at(mut s, 0u64)
+    assert s.history_open_link == "/exp/a-carta.png"
+    mudae_crop.app.history_reveal_at(mut s, 0u64)
+    assert s.history_reveal_path == "/exp/a-carta.png"
+    // Item fora da lista não pede nada.
+    mudae_crop.app.history_copy_at(mut s, 9u64)
+    assert s.history_copy_link.len() == 0u64 || s.history_copy_link == "/exp/a-carta.png"
+}
+
+test "histórico: abrir/fechar o painel e limpar só com confirmação" {
+    let (s, _) = ready3()
+    mudae_crop.app.record_upload_history(mut s, "a.png", "https://i.imgchest.com/a.png", "POST1", "")
+    mudae_crop.app.record_export_history(mut s, "b.png", "/exp/b.png")
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 2u64
+    send(mut s, .OpenHistory)
+    assert s.history_open
+    assert !s.history_clear_confirm
+    // Pedir limpar não apaga: só marca a confirmação.
+    send(mut s, .HistoryClearAsk)
+    assert s.history_clear_confirm
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 2u64
+    // Cancelar volta atrás sem apagar.
+    send(mut s, .HistoryClearCancel)
+    assert !s.history_clear_confirm
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 2u64
+    // Confirmar limpa e pede a gravação.
+    send(mut s, .HistoryClearAsk)
+    send(mut s, .HistoryClearConfirm)
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 0u64
+    assert !s.history_clear_confirm
+    assert s.out_history_save_requested
+    send(mut s, .CloseHistory)
+    assert !s.history_open
+}
+
+test "histórico do app guarda no máximo 50 itens" {
+    let (s, _) = ready3()
+    let i: u64 = 0u64
+    while i < 55u64 {
+        mudae_crop.app.record_upload_history(mut s, "t$i", "https://i.imgchest.com/t$i.png", "", "")
+        i += 1u64
+    }
+    assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 50u64
+}

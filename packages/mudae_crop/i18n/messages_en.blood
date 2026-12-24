@@ -740,5 +740,17 @@ priv fn en(key: Key) -> str {
         .ShortcutsResize => "Resize the crop (in Adjust)",
         .ShortcutsGridKey => "←/→/↑/↓",
         .ShortcutsGrid => "Move the frame selection (Shift extends)",
+        // --- enviar todos e histórico (issue #63) ---
+        .SendAllProgress => "{done} of {total} uploaded ({percent}%)",
+        .SendAllOnePost => "One post only",
+        .SendAllPerBlock => "One per tile",
+        .HistoryCopyLink => "Copy link",
+        .HistoryOpenLink => "Open link",
+        .HistoryReveal => "Show in folder",
+        .HistoryClear => "Clear history",
+        .HistoryClearConfirm => "Clear really? The {count} items are removed.",
+        .HistoryUploadTag => "Upload",
+        .HistoryExportTag => "Export",
+        .HistoryNoPreview => "no preview",
     }
 }

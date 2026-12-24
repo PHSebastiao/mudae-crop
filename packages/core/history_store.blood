@@ -1,0 +1,272 @@
+/// Histórico de saídas dos últimos 50 itens (spec §3 E7, issue #63).
+///
+/// Guarda envio ao Image Chest e exportação na mesma lista, do mais
+/// recente ao mais antigo, com teto de 50 itens: registrar o quinquagésimo
+/// primeiro descarta o mais antigo. É dado do app, não passo do
+/// desfazer/refazer — `history.blood` não tem método de registro de
+/// exportação/envio e este módulo também não entra nele.
+///
+/// A persistência é o mesmo molde das `Settings` (`settings.blood`): JSON
+/// versionado (`OUTPUT_HISTORY_VERSION = 1`), leitura leniente item a item
+/// (JSON quebrado, raiz que não é objeto ou item sem `kind` válido nunca
+/// derruba os demais; campo inválido vira o vazio/zero) e gravação atômica
+/// por temporário irmão + renomeio, pela costura `SettingsIo` injetada —
+/// o núcleo não toca em disco. Em produção o laço da janela lê/grava o
+/// `history.json` ao lado do `settings.json` (`history_file_path` /
+/// `persist_output_history_file` no pacote do app e em `help.blood`); nos
+/// testes, `MemorySettingsIo`.
+///
+/// A prévia (`thumb_path`) é o caminho da miniatura PNG do item: na
+/// exportação é o próprio arquivo gravado; no envio, o arquivo exportado
+/// do bloco quando ele existe (compartilhado entre os itens do mesmo
+/// lote), senão vazio. O relógio também é injetado: quem chama passa
+/// `at_ms`; o núcleo nunca lê hora nenhuma.
+namespace mudae_crop.core
+
+/// Versão atual do esquema de `history.json`.
+pub const OUTPUT_HISTORY_VERSION: u64 = 1u64
+
+/// Teto de itens guardados (spec §3 E7).
+pub const MAX_OUTPUT_ITEMS: u64 = 50u64
+
+/// De onde veio a saída: envio ao Image Chest ou exportação para disco.
+@derive(Copy, Eq, Show)
+pub enum OutputKind {
+    Upload
+    Export
+}
+
+pub fn OutputKind.tag(value: OutputKind) -> str {
+    match value {
+        .Upload => "upload",
+        .Export => "export",
+    }
+}
+
+pub fn OutputKind.parse(raw: str) -> Option<OutputKind> {
+    let s = raw.trim()
+    if std.text.eq_ignore_ascii_case(s, "upload") { .Some(.Upload) }
+    else if std.text.eq_ignore_ascii_case(s, "export") { .Some(.Export) }
+    else { .None }
+}
+
+/// Um item do histórico. `link` é o link direto (envio) ou vazio;
+/// `path` é o arquivo gravado (exportação) ou vazio; `post_id` é a
+/// publicação do envio, quando há.
+@derive(Eq, Show)
+pub struct OutputItem {
+    pub kind: OutputKind
+    pub title: str
+    pub link: str
+    pub path: str
+    pub post_id: str
+    pub thumb_path: str
+    pub at_ms: u64
+}
+
+pub fn OutputItem.new(kind: OutputKind, title: str, link: str, path: str, post_id: str, thumb_path: str, at_ms: u64) -> OutputItem {
+    OutputItem {
+        kind,
+        title: title.clone(),
+        link: link.clone(),
+        path: path.clone(),
+        post_id: post_id.clone(),
+        thumb_path: thumb_path.clone(),
+        at_ms,
+    }
+}
+
+/// A lista dos últimos 50 itens, do mais recente ao mais antigo.
+@derive(Eq, Show)
+pub struct OutputHistory {
+    priv items: Vec<OutputItem>
+}
+
+pub fn OutputHistory.new() -> OutputHistory {
+    OutputHistory { items: [] }
+}
+
+pub fn OutputHistory.len(history: OutputHistory) -> u64 {
+    history.items.len()
+}
+
+pub fn OutputHistory.is_empty(history: OutputHistory) -> bool {
+    history.items.len() == 0u64
+}
+
+/// Todos os itens, do mais recente ao mais antigo (cópia).
+pub fn OutputHistory.items(history: OutputHistory) -> Vec<OutputItem> {
+    let out: Vec<OutputItem> = []
+    for item in history.items.view_of() {
+        out.push(item.clone())
+    }
+    out
+}
+
+/// O item na posição `index` (0 = mais recente), se houver.
+pub fn OutputHistory.at(history: OutputHistory, index: u64) -> Option<OutputItem> {
+    if index >= history.items.len() {
+        return .None
+    }
+    .Some(history.items[index].clone())
+}
+
+/// Registra um item no topo e descarta os mais antigos além do teto.
+pub fn OutputHistory.record(mut history: OutputHistory, item: OutputItem) {
+    let kept: Vec<OutputItem> = []
+    kept.push(item.clone())
+    for old in history.items.view_of() {
+        if kept.len() < MAX_OUTPUT_ITEMS {
+            kept.push(old.clone())
+        }
+    }
+    history.items = kept
+}
+
+/// Esvazia o histórico. Quem chama confirma com o usuário antes (E7).
+pub fn OutputHistory.clear(mut history: OutputHistory) {
+    history.items = []
+}
+
+priv fn read_str_field(root: std.json.Value, key: str) -> str {
+    let out: str = match root.get_view(key) {
+        .Some(value) => match value.as_str_view() {
+            .Some(text) => {
+                let owned: str = text.to_owned()
+                owned
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+    out
+}
+
+priv fn read_at_ms(root: std.json.Value) -> u64 {
+    match root.get_view("atMs") {
+        .Some(value) => match value.as_f64() {
+            .Some(n) => {
+                if !std.f64.is_finite(n) || n <= 0.0 {
+                    0u64
+                } else if n >= std.u64.MAX.to_f64() {
+                    std.u64.MAX
+                } else {
+                    n.to_u64()
+                }
+            },
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+}
+
+/// Lê um item do JSON. `None` quando não é objeto ou o `kind` não é
+/// `upload`/`export` — o item ruim é pulado sem derrubar os demais.
+priv fn parse_output_item(raw: std.json.Value) -> Option<OutputItem> {
+    if !raw.is_object() {
+        return .None
+    }
+    let kind: OutputKind = match OutputKind.parse(read_str_field(raw.clone(), "kind")) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    .Some(OutputItem {
+        kind,
+        title: read_str_field(raw.clone(), "title"),
+        link: read_str_field(raw.clone(), "link"),
+        path: read_str_field(raw.clone(), "path"),
+        post_id: read_str_field(raw.clone(), "postId"),
+        thumb_path: read_str_field(raw.clone(), "thumbPath"),
+        at_ms: read_at_ms(raw.clone()),
+    })
+}
+
+/// Lê o JSON do histórico sem nunca falhar: texto vazio, JSON quebrado ou
+/// raiz que não seja objeto devolvem o histórico vazio; com objeto, cada
+/// item é validado sozinho e o teto de 50 é aplicado na ordem guardada
+/// (os primeiros são os mais recentes).
+pub fn parse_output_history(raw: str) -> OutputHistory {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return OutputHistory.new(),
+    }
+    if !parsed.is_object() {
+        return OutputHistory.new()
+    }
+    let items: Vec<OutputItem> = []
+    match parsed.get_view("items") {
+        .Some(list) => match list.to_owned() {
+            std.json.Value.List { items: raw_items } => {
+                for raw_item in raw_items.view_of() {
+                    if items.len() < MAX_OUTPUT_ITEMS {
+                        match parse_output_item(raw_item.clone()) {
+                            .Some(item) => items.push(item),
+                            .None => {}
+                        }
+                    }
+                }
+            },
+            _ => {}
+        },
+        .None => {}
+    }
+    OutputHistory { items }
+}
+
+priv fn item_json(item: OutputItem) -> std.json.Value {
+    let out = std.json.object()
+    out.push("kind", .Str { value: item.kind.tag() })
+    out.push("title", .Str { value: item.title.clone() })
+    out.push("link", .Str { value: item.link.clone() })
+    out.push("path", .Str { value: item.path.clone() })
+    out.push("postId", .Str { value: item.post_id.clone() })
+    out.push("thumbPath", .Str { value: item.thumb_path.clone() })
+    out.push("atMs", std.json.Value.from_u64(item.at_ms))
+    out.finish()
+}
+
+/// Monta o JSON compacto com `version` na frente e os itens guardados,
+/// do mais recente ao mais antigo.
+pub fn encode_output_history(history: OutputHistory) -> str {
+    let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for item in history.items.view_of() {
+        vals.push(item_json(item.clone()))
+    }
+    let list: std.json.Value = std.json.Value.List { items: vals }
+    let out = std.json.object()
+    out.push("version", std.json.Value.from_u64(OUTPUT_HISTORY_VERSION))
+    out.push("items", list)
+    let text: str = std.json.encode(out.finish())
+    text.push("\n")
+    text
+}
+
+/// Lê o histórico pelo caminho. Arquivo ausente ou ilegível devolve o
+/// histórico vazio; conteúdo quebrado é reparado item a item.
+pub fn load_output_history<D: SettingsIo>(mut io: D, path: str) -> OutputHistory {
+    match io.io_read_text(path) {
+        .Some(text) => parse_output_history(text),
+        .None => OutputHistory.new(),
+    }
+}
+
+/// Grava sempre por temporário irmão + renomeio, no mesmo molde de
+/// `save_settings`: falha na escrita ou no renomeio remove o temporário e
+/// deixa o destino como estava.
+pub fn save_output_history<D: SettingsIo>(
+    mut io: D,
+    path: str,
+    history: OutputHistory,
+) -> () fails { SettingsSaveError } {
+    let temp: str = settings_temp_path(path)
+    let text: str = encode_output_history(history)
+    if !io.io_write_text(temp, text) {
+        let _ = io.io_remove_path(temp)
+        fail SettingsSaveError.Write
+    }
+    if !io.io_rename_path(temp, path) {
+        let _ = io.io_remove_path(temp)
+        fail SettingsSaveError.Rename
+    }
+}

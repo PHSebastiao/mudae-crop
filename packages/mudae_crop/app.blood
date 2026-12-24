@@ -154,6 +154,19 @@ pub enum Msg {
     UploadPrivacyCycle
     UploadSamePostToggle
     UploadCreditToggle
+    /// Enviar todos (issue #63): botão/Ctrl+Shift+Enter, modo e cancelar.
+    UploadAll
+    UploadAllModeToggle
+    UploadAllCancel
+    /// Histórico de saídas (issue #63): abrir/fechar, ações por item e limpar.
+    OpenHistory
+    CloseHistory
+    HistoryCopy(u64)
+    HistoryOpen(u64)
+    HistoryReveal(u64)
+    HistoryClearAsk
+    HistoryClearConfirm
+    HistoryClearCancel
     /// Configurações, atalhos e tour (issue #65): abrir/fechar os painéis,
     /// trocar o idioma ao vivo, o movimento reduzido e o passo do tour.
     OpenSettings
@@ -610,6 +623,25 @@ pub struct State {
     pub upload_same_post: bool
     pub upload_session_post_id: str
     pub upload_copy_link: str
+    /// Enviar todos (issue #63): pedido do botão/atalho, modo corrente
+    /// (uma publicação só ou uma por bloco), cancelar e a máquina pura
+    /// do lote espelhando os blocos pela geração.
+    pub sendall_one_post: bool
+    pub sendall_requested: bool
+    pub sendall_cancel_requested: bool
+    pub sendall: mudae_crop.chest.SendAllBatch
+    /// Histórico de saídas (issue #63): os últimos 50 itens (envio e
+    /// exportação) espelhados no estado, o painel aberto, a confirmação
+    /// de limpar e os pedidos de copiar/abrir/mostrar na pasta que o
+    /// laço executa pela Clip/Shelf.
+    pub out_history: mudae_crop.core.OutputHistory
+    pub out_history_path: str
+    pub out_history_save_requested: bool
+    pub history_open: bool
+    pub history_clear_confirm: bool
+    pub history_copy_link: str
+    pub history_open_link: str
+    pub history_reveal_path: str
     /// Configurações, atalhos e tour (issue #65): painéis abertos, passo do
     /// tour, movimento reduzido vigente e as `Settings` do core espelhadas
     /// no estado — toda mudança nelas marca `settings_save_requested` para o
@@ -706,6 +738,18 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         upload_same_post: false,
         upload_session_post_id: "",
         upload_copy_link: "",
+        sendall_one_post: true,
+        sendall_requested: false,
+        sendall_cancel_requested: false,
+        sendall: mudae_crop.chest.SendAllBatch.empty(),
+        out_history: mudae_crop.core.OutputHistory.new(),
+        out_history_path: "",
+        out_history_save_requested: false,
+        history_open: false,
+        history_clear_confirm: false,
+        history_copy_link: "",
+        history_open_link: "",
+        history_reveal_path: "",
         settings_open: false,
         shortcuts_open: false,
         tour_open: false,
@@ -1078,6 +1122,32 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .UploadCreditToggle => {
             s.upload_credit = !s.upload_credit
+        },
+        .UploadAll => {
+            let _ = begin_sendall(mut s)
+        },
+        .UploadAllModeToggle => {
+            s.sendall_one_post = !s.sendall_one_post
+        },
+        .UploadAllCancel => {
+            cancel_sendall(mut s)
+        },
+        .OpenHistory => open_history(mut s),
+        .CloseHistory => {
+            s.history_open = false
+            s.history_clear_confirm = false
+        },
+        .HistoryCopy(index) => history_copy_at(mut s, index),
+        .HistoryOpen(index) => history_open_at(mut s, index),
+        .HistoryReveal(index) => history_reveal_at(mut s, index),
+        .HistoryClearAsk => {
+            if !mudae_crop.core.OutputHistory.is_empty(s.out_history.clone()) {
+                s.history_clear_confirm = true
+            }
+        },
+        .HistoryClearConfirm => clear_output_history(mut s),
+        .HistoryClearCancel => {
+            s.history_clear_confirm = false
         },
         .UploadSamePostToggle => {
             s.upload_same_post = !s.upload_same_post
@@ -5133,6 +5203,36 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
             v.button_box("tile-upload-credit", credit_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCreditToggle)
             v.button_box("tile-upload-samepost", same_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadSamePostToggle)
         }
+        // Enviar todos (issue #63): botão do lote com o modo (uma
+        // publicação só ou uma por bloco), o progresso e o cancelar.
+        v.row("tile-upload-all-row", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            let all_label = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportUploadAll).uint("count", s.tiles.len()),
+            )
+            v.button_box("tile-upload-all-btn", all_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadAll)
+            let mode_label = if s.sendall_one_post {
+                s.i18n.text(.SendAllOnePost)
+            } else {
+                s.i18n.text(.SendAllPerBlock)
+            }
+            v.button_box("tile-upload-all-mode", mode_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadAllModeToggle)
+            if mudae_crop.chest.SendAllBatch.is_active(s.sendall.clone()) {
+                let prog = mudae_crop.chest.sendall_progress(s.sendall.clone())
+                let prog_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.SendAllProgress)
+                        .uint("done", prog.uploaded + prog.failed + prog.unconfirmed + prog.cancelled)
+                        .uint("total", prog.total)
+                        .uint("percent", prog.percent),
+                )
+                v.text("tile-upload-all-progress", prog_text, meta_style)
+                v.button_box("tile-upload-all-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadAllCancel)
+            }
+        }
         match tile.up_block.state {
             .Queued | .Cancelled => {
                 v.row("tile-upload-row", ui.Box {
@@ -5969,6 +6069,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
         v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .ExportAll)
         v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .UploadAll)
         v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .UndoBoard)
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .RedoBoard)
@@ -6006,6 +6107,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.button_box("top-fit", s.i18n.text(.BoardFitLabel), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .FitBoard)
             v.button_box("top-shortcuts", s.i18n.text(.ShortcutsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenShortcuts)
             v.button_box("top-settings", s.i18n.text(.SettingsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenSettings)
+            v.button_box("top-history", s.i18n.text(.ExportHistory), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenHistory)
         }
         v.row("stage", ui.Box {
             w: .Fill
@@ -6053,6 +6155,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.shortcuts_open {
             draw_shortcuts_panel(s, mut v)
+        }
+        if s.history_open {
+            draw_history_panel(s, mut v)
         }
         if s.tour_open {
             draw_tour_card(s, mut v)
@@ -7546,6 +7651,7 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                         tile.exp_w = outcome.width
                         tile.exp_h = outcome.height
                         tile.exp_error = .None
+                        record_export_history(mut s, tile.name.clone(), outcome.path.clone())
                     } else {
                         tile.exp_status = 3u8
                         tile.exp_error = outcome.error
@@ -7819,7 +7925,11 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                         let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), false)
                         s.upload_session_post_id = outcome.post_id.clone()
                         if outcome.images.len() > 0u64 {
-                            s.upload_copy_link = outcome.images[0u64].link.clone()
+let hist_thumb: str = if tile.exp_status == 2u8 { tile.exp_path.clone() } else { "" }
+                            record_upload_history(mut s, tile.name.clone(), outcome.images[0u64].link.clone(), outcome.post_id.clone(), hist_thumb)
+                            if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
+                                s.upload_copy_link = outcome.images[0u64].link.clone()
+                            }
                         }
                     } else if outcome.error is .None {
                         tile.up_check_empty = true
@@ -7830,7 +7940,11 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                         let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), outcome.described)
                         s.upload_session_post_id = outcome.post_id.clone()
                         if outcome.images.len() > 0u64 {
-                            s.upload_copy_link = outcome.images[0u64].link.clone()
+let hist_thumb: str = if tile.exp_status == 2u8 { tile.exp_path.clone() } else { "" }
+                            record_upload_history(mut s, tile.name.clone(), outcome.images[0u64].link.clone(), outcome.post_id.clone(), hist_thumb)
+                            if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
+                                s.upload_copy_link = outcome.images[0u64].link.clone()
+                            }
                         }
                     } else {
                         match outcome.error {
@@ -7842,6 +7956,10 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                     }
                 }
             }
+            if same {
+                sync_sendall_outcome(mut s, outcome.generation, outcome.ok, outcome.post_id.clone(), outcome.images.clone(), outcome.described, outcome.demoted, outcome.error)
+                let _ = finish_sendall_if_done(mut s)
+            }
             put_at(mut s, idx, move tile)
             s.queue.finish(outcome.generation)
             same
@@ -7851,6 +7969,196 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
             false
         },
     }
+}
+
+/// Gerações elegíveis ao Enviar todos, na ordem da prancheta: bloco
+/// pronto que ainda não subiu e não está não confirmado. Um não
+/// confirmado nunca é reenviado sozinho (regra de ouro da #62) e um já
+/// enviado não sobe de novo.
+pub fn sendall_eligible_generations(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for tile in s.tiles.view_of() {
+        if tile_ready(tile.clone()) {
+            match tile.up_block.state {
+                .Queued | .Failed | .Cancelled => out.push(tile.generation),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Monta a máquina do lote a partir dos elegíveis e marca o pedido.
+/// `false` (sem pedido) com um lote em andamento ou sem bloco elegível.
+pub fn begin_sendall(mut s: State) -> bool {
+    if mudae_crop.chest.SendAllBatch.is_active(s.sendall.clone()) {
+        return false
+    }
+    let generations: Vec<u64> = sendall_eligible_generations(s)
+    if generations.len() == 0u64 {
+        return false
+    }
+    let mode: mudae_crop.chest.SendMode = if s.sendall_one_post { .OnePost } else { .PerBlock }
+    s.sendall = mudae_crop.chest.SendAllBatch.new(mode, generations)
+    s.sendall_requested = true
+    true
+}
+
+/// Cancela o lote: a máquina marca os que faltam como cancelados (os já
+/// enviados ficam) e o pedido de cancelamento sobe a flag que o laço
+/// entrega ao transporte do envio em voo.
+pub fn cancel_sendall(mut s: State) {
+    s.sendall_cancel_requested = true
+    mudae_crop.chest.SendAllBatch.cancel(mut s.sendall)
+}
+
+/// Se o lote terminou, copia os links unidos por `$` (na ordem da
+/// prancheta) ao fim e encerra o pedido. Devolve se concluiu.
+pub fn finish_sendall_if_done(mut s: State) -> bool {
+    if !s.sendall_requested {
+        return false
+    }
+    if !mudae_crop.chest.SendAllBatch.is_finished(s.sendall.clone()) {
+        return false
+    }
+    let joined: str = mudae_crop.chest.sendall_joined_links(s.sendall.clone()).clone()
+    if joined.len() > 0u64 {
+        s.upload_copy_link = joined
+    }
+    s.sendall_requested = false
+    true
+}
+
+/// Espelha um resultado de envio na máquina do lote, pela geração.
+/// Fora do lote é não-op.
+pub fn sync_sendall_outcome(mut s: State, generation: u64, ok: bool, post_id: str, images: Vec<mudae_crop.chest.UploadedImage>, described: bool, demoted: bool, error: Option<mudae_crop.chest.ChestError>) {
+    match mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), generation) {
+        .Some(index) => {
+            match mudae_crop.chest.SendAllBatch.block_at(s.sendall.clone(), index) {
+                .Some(block) => {
+                    if block.state is .Queued {
+                        let _ = mudae_crop.chest.SendAllBatch.begin_at(mut s.sendall, index)
+                    }
+                    let result: Result<mudae_crop.chest.UploadOutcome, mudae_crop.chest.ChestError> = if ok {
+                        .Ok(mudae_crop.chest.UploadOutcome {
+                            post_id: post_id.clone(),
+                            images: images.clone(),
+                            known_images: [],
+                            described,
+                            demoted,
+                        })
+                    } else {
+                        match error {
+                            .Some(code) => .Err(code),
+                            .None => .Err(.Failed),
+                        }
+                    }
+                    match result {
+                        .Ok(done) => {
+                            // Uma publicação só: a imagem deste bloco é a
+                            // dele na ordem do pedido; uma por bloco: o
+                            // resultado já é só dele. Nos dois casos a
+                            // primeira imagem é a deste bloco no despacho
+                            // sequencial do laço.
+                            if s.sendall.mode is .OnePost && done.images.len() > 0u64 {
+                                let _ = mudae_crop.chest.SendAllBatch.apply_image_at(mut s.sendall, index, done.post_id.clone(), done.images[0u64].clone())
+                            } else {
+                                let _ = mudae_crop.chest.SendAllBatch.apply_at(mut s.sendall, index, .Ok(done))
+                            }
+                        },
+                        .Err(code) => {
+                            let _ = mudae_crop.chest.SendAllBatch.apply_at(mut s.sendall, index, .Err(code))
+                        },
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Registra um envio bem-sucedido no histórico de saídas e pede a gravação.
+pub fn record_upload_history(mut s: State, title: str, link: str, post_id: str, thumb_path: str) {
+    if link.len() == 0u64 {
+        return
+    }
+    let item: mudae_crop.core.OutputItem = mudae_crop.core.OutputItem.new(
+        .Upload, title.clone(), link.clone(), "", post_id.clone(), thumb_path.clone(), s.now_ms,
+    )
+    mudae_crop.core.OutputHistory.record(mut s.out_history, item.clone())
+    s.out_history_save_requested = true
+}
+
+/// Registra uma exportação bem-sucedida no histórico de saídas (a prévia
+/// é o próprio arquivo gravado) e pede a gravação.
+pub fn record_export_history(mut s: State, title: str, path: str) {
+    if path.len() == 0u64 {
+        return
+    }
+    let item: mudae_crop.core.OutputItem = mudae_crop.core.OutputItem.new(
+        .Export, title.clone(), "", path.clone(), "", path.clone(), s.now_ms,
+    )
+    mudae_crop.core.OutputHistory.record(mut s.out_history, item.clone())
+    s.out_history_save_requested = true
+}
+
+/// Abre o painel do histórico, fechando os demais painéis.
+pub fn open_history(mut s: State) {
+    s.history_open = true
+    s.history_clear_confirm = false
+    s.settings_open = false
+    s.shortcuts_open = false
+}
+
+/// Pede a cópia do item `index` (o link no envio, o caminho na exportação).
+pub fn history_copy_at(mut s: State, index: u64) {
+    match mudae_crop.core.OutputHistory.at(s.out_history.clone(), index) {
+        .Some(item) => {
+            if item.link.len() > 0u64 {
+                s.history_copy_link = item.link.clone()
+            } else if item.path.len() > 0u64 {
+                s.history_copy_link = item.path.clone()
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Pede abrir o item `index` (o link no envio; o arquivo na exportação).
+pub fn history_open_at(mut s: State, index: u64) {
+    match mudae_crop.core.OutputHistory.at(s.out_history.clone(), index) {
+        .Some(item) => {
+            if item.link.len() > 0u64 {
+                s.history_open_link = item.link.clone()
+            } else if item.path.len() > 0u64 {
+                s.history_open_link = item.path.clone()
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Pede mostrar na pasta o arquivo do item `index` (o gravado na
+/// exportação; a miniatura exportada do bloco no envio, quando há).
+pub fn history_reveal_at(mut s: State, index: u64) {
+    match mudae_crop.core.OutputHistory.at(s.out_history.clone(), index) {
+        .Some(item) => {
+            if item.path.len() > 0u64 {
+                s.history_reveal_path = item.path.clone()
+            } else if item.thumb_path.len() > 0u64 {
+                s.history_reveal_path = item.thumb_path.clone()
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Limpa o histórico (só depois da confirmação na tela) e pede a gravação.
+pub fn clear_output_history(mut s: State) {
+    mudae_crop.core.OutputHistory.clear(mut s.out_history)
+    s.history_clear_confirm = false
+    s.out_history_save_requested = true
 }
 
 /// A base do nome do arquivo/título do envio: o nome da origem sem a
@@ -8004,6 +8312,16 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let w = ui.Scene.open<Msg>(64u64, WINDOW_W, WINDOW_H)
     let state = State.new(locale)
     state.settings_path = settings_path.clone()
+    // Histórico de saídas (issue #63): ao lado das configurações, no
+    // mesmo molde leniente — ausente ou quebrado começa vazio.
+    let history_path = output_history_file_path()
+    state.out_history_path = history_path.clone()
+    match read_settings_file(history_path.clone()) {
+        .Some(text) => {
+            state.out_history = mudae_crop.core.parse_output_history(text.clone())
+        },
+        .None => {}
+    }
     apply_startup_settings(mut state, loaded_settings)
     if saved_locale is .None {
         // Primeira abertura: grava a escolha detectada uma única vez (molde
@@ -8221,6 +8539,13 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 })
                 changed = true
             }
+            if state.sendall_cancel_requested {
+                state.sendall_cancel_requested = false
+                std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
+                    a.store(1u64, std.sync.Ordering.Release)
+                })
+                changed = true
+            }
             if state.export_requested {
                 state.export_requested = false
                 let export_ready_now = match active_tile(state) {
@@ -8283,6 +8608,15 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 state.settings_save_requested = false
                 if state.settings_path.len() > 0u64 {
                     let _ = persist_settings_file(state.settings_path.clone(), state.core_settings.clone())
+                }
+                changed = true
+            }
+            // Histórico de saídas (issue #63): grava o history.json quando
+            // um envio/exportação entra ou ele é limpo.
+            if state.out_history_save_requested {
+                state.out_history_save_requested = false
+                if state.out_history_path.len() > 0u64 {
+                    let _ = persist_output_history_file(state.out_history_path.clone(), state.out_history.clone())
                 }
                 changed = true
             }
@@ -8583,6 +8917,41 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     true
                 } catch {
                     mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => false,
+                }
+                ui.Scene.invalidate(mut w)
+            }
+            // Ações do histórico (issue #63): copiar, abrir e mostrar na
+            // pasta pedidas pelos botões do painel, pela Clip/Shelf.
+            if state.history_copy_link.len() > 0u64 {
+                let copy_now: str = state.history_copy_link.clone()
+                state.history_copy_link = ""
+                let _ = try {
+                    mudae_crop.os.Clip.write_text(copy_now)?
+                    true
+                } catch {
+                    mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => false,
+                }
+                ui.Scene.invalidate(mut w)
+            }
+            if state.history_open_link.len() > 0u64 {
+                let open_now: str = state.history_open_link.clone()
+                state.history_open_link = ""
+                let _ = try {
+                    mudae_crop.os.Shelf.open_link(open_now)?
+                    true
+                } catch {
+                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
+                }
+                ui.Scene.invalidate(mut w)
+            }
+            if state.history_reveal_path.len() > 0u64 {
+                let reveal_now: str = state.history_reveal_path.clone()
+                state.history_reveal_path = ""
+                let _ = try {
+                    mudae_crop.os.Shelf.reveal(reveal_now)?
+                    true
+                } catch {
+                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
                 }
                 ui.Scene.invalidate(mut w)
             }
@@ -9439,6 +9808,122 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                             .None => {}
                         }
                         ui.Scene.invalidate(mut w)
+                    },
+                }
+            }
+
+            // Despacha o Enviar todos (issue #63): um bloco por vez pela
+            // fila única e pelo trabalhador de envio da #62, na ordem da
+            // prancheta. No modo uma publicação só, o primeiro bloco cria
+            // a publicação e os seguintes somam a ela (/add à sessão);
+            // uma por bloco cria a sua. O POST com N imagens de uma vez
+            // é o motor puro do pacote chest. Falha ou cancelamento num
+            // bloco não perde os já enviados (máquina do lote).
+            if state.sendall_requested {
+                match mudae_crop.chest.SendAllBatch.next_pending(state.sendall.clone()) {
+                    .Some(batch_index) => {
+                        let batch_gen: u64 = state.sendall.generations[batch_index]
+                        match find_generation(state, batch_gen) {
+                            .Some(tile_index) => {
+                                let token_b: Option<str> = try {
+                                    mudae_crop.os.Secrets.load("imgchest-token", token_path)?
+                                } catch {
+                                    mudae_crop.os.SecretError.Unsupported | mudae_crop.os.SecretError.Invalid | mudae_crop.os.SecretError.Failed => .None,
+                                }
+                                let ticket_b = mudae_crop.queue.Ticket { generation: batch_gen, priority: 4u32 }
+                                match token_b {
+                                    .Some(token_b) => {
+                                        if state.queue.can_dispatch() && state.queue.mark_started(ticket_b) {
+                                            if mudae_crop.chest.SendAllBatch.begin_at(mut state.sendall, batch_index) {
+                                                let taken_b: Option<Tile> = take_at(mut state, tile_index)
+                                                match taken_b {
+                                                    .Some(tile) => {
+                                                        let tile = tile
+                                                        tile.up_seq += 1u64
+                                                        tile.up_check_empty = false
+                                                        let stem_b: str = upload_stem(tile.name.clone())
+                                                        let (out_w_b, out_h_b) = tile.doc.output_size()
+                                                        let one_post_b: bool = state.sendall.mode is .OnePost
+                                                        let appending_b: bool = one_post_b && state.upload_session_post_id.len() > 0u64
+                                                        let target_b: str = if appending_b { state.upload_session_post_id.clone() } else { "" }
+                                                        let credit_b: bool = state.upload_credit && target_b.len() == 0u64
+                                                        let opts_b = mudae_crop.chest.UploadOptions {
+                                                            title: "$stem_b · ${out_w_b}×${out_h_b}".clone(),
+                                                            privacy: state.upload_privacy,
+                                                            sensitive: state.upload_sensitive,
+                                                            description: if credit_b { mudae_crop.chest.UPLOAD_CREDIT.clone() } else { "" },
+                                                            post_id: target_b.clone(),
+                                                            known_images: tile.up_block.known_images.clone(),
+                                                        }
+                                                        let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+                                                        let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+                                                        if target_b.len() > 0u64 {
+                                                            tile.up_block.post_id = target_b.clone()
+                                                        }
+                                                        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
+                                                            a.store(0u64, std.sync.Ordering.Release)
+                                                        })
+                                                        let b_job = UploadJob {
+                                                            generation: batch_gen,
+                                                            seq: tile.up_seq,
+                                                            is_check: false,
+                                                            token: token_b.clone(),
+                                                            curl_program: curl_program.clone(),
+                                                            temp_dir: temp_dir.clone(),
+                                                            opts: opts_b,
+                                                            known_images: tile.up_block.known_images.clone(),
+                                                            file_name: "$stem_b.png".clone(),
+                                                            pixels: tile.source_pixels.clone(),
+                                                            src_w: tile.src_w,
+                                                            src_h: tile.src_h,
+                                                            doc: tile.doc.clone(),
+                                                        }
+                                                        put_at(mut state, tile_index, move tile)
+                                                        diag_log(diag, "sendall dispatched gen=$batch_gen idx=$batch_index one_post=$one_post_b")
+                                                        let queued_b = std.sync.Channel.send(upload_jobs, move b_job)
+                                                        match queued_b {
+                                                            .Ok(()) => {}
+                                                            .Err(_) => {}
+                                                        }
+                                                        ui.Scene.invalidate(mut w)
+                                                    },
+                                                    .None => {
+                                                        state.queue.finish(batch_gen)
+                                                    },
+                                                }
+                                            } else {
+                                                state.queue.finish(batch_gen)
+                                            }
+                                        }
+                                    },
+                                    .None => {
+                                        if mudae_crop.chest.SendAllBatch.begin_at(mut state.sendall, batch_index) {
+                                            let taken_nb: Option<Tile> = take_at(mut state, tile_index)
+                                            match taken_nb {
+                                                .Some(tile) => {
+                                                    let tile = tile
+                                                    let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+                                                    let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+                                                    let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, .NoToken)
+                                                    put_at(mut state, tile_index, move tile)
+                                                },
+                                                .None => {}
+                                            }
+                                            sync_sendall_outcome(mut state, batch_gen, false, "", [], false, false, .Some(.NoToken))
+                                            let _ = finish_sendall_if_done(mut state)
+                                        }
+                                    },
+                                }
+                            },
+                            .None => {
+                                if mudae_crop.chest.SendAllBatch.begin_at(mut state.sendall, batch_index) {
+                                    let _ = mudae_crop.chest.SendAllBatch.apply_at(mut state.sendall, batch_index, .Err(.Cancelled))
+                                }
+                            },
+                        }
+                    },
+                    .None => {
+                        let _ = finish_sendall_if_done(mut state)
                     },
                 }
             }

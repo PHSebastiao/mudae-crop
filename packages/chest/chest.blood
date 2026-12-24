@@ -1178,3 +1178,336 @@ pub fn confirm_post(
     if fresh.len() == 0u64 { return .None }
     .Some(PostInfo { post_id: info.post_id.clone(), images: fresh })
 }
+
+// --- Enviar todos (issue #63, spec §3 E6) -----------------------------------
+
+/// Como a prancheta inteira vira publicação(ões).
+@derive(Copy, Eq, Show)
+pub enum SendMode {
+    /// Uma publicação só: um `POST /v1/post` com N imagens (ou `/add` à
+    /// publicação da sessão quando já há uma).
+    OnePost
+    /// Uma publicação por bloco.
+    PerBlock
+}
+
+/// O lote do "Enviar todos": um `UploadBlock` por bloco, na ordem da
+/// prancheta, com a identidade de cada um. A máquina é total e pura:
+/// falha num bloco nunca apaga o desfecho dos vizinhos, cancelar mantém
+/// os que já subiram e um bloco não confirmado nunca volta a
+/// preparando/enviando por aqui.
+@derive(Eq, Show)
+pub struct SendAllBatch {
+    pub mode: SendMode
+    pub blocks: Vec<UploadBlock>
+    pub generations: Vec<u64>
+    pub cancelled: bool
+}
+
+pub fn SendAllBatch.new(mode: SendMode, generations: Vec<u64>) -> SendAllBatch {
+    let blocks: Vec<UploadBlock> = []
+    for generation in generations.view_of() {
+        let _ = generation
+        blocks.push(UploadBlock.new(""))
+    }
+    SendAllBatch { mode, blocks, generations: generations.clone(), cancelled: false }
+}
+
+pub fn SendAllBatch.empty() -> SendAllBatch {
+    SendAllBatch { mode: .OnePost, blocks: [], generations: [], cancelled: false }
+}
+
+pub fn SendAllBatch.len(batch: SendAllBatch) -> u64 {
+    batch.blocks.len()
+}
+
+/// Posição do bloco de `generation` no lote, se ele está nele.
+pub fn SendAllBatch.index_of_generation(batch: SendAllBatch, generation: u64) -> Option<u64> {
+    for i in 0..batch.generations.len() {
+        if batch.generations[i] == generation {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// O bloco da posição `index` (cópia), se houver.
+pub fn SendAllBatch.block_at(batch: SendAllBatch, index: u64) -> Option<UploadBlock> {
+    if index >= batch.blocks.len() {
+        return .None
+    }
+    .Some(batch.blocks[index].clone())
+}
+
+/// Há bloco em andamento (na fila, preparando ou enviando)?
+pub fn SendAllBatch.is_active(batch: SendAllBatch) -> bool {
+    for block in batch.blocks.view_of() {
+        match block.state {
+            .Queued | .Preparing | .Sending => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Todos os blocos já têm desfecho (ou o lote está vazio)?
+pub fn SendAllBatch.is_finished(batch: SendAllBatch) -> bool {
+    !SendAllBatch.is_active(batch)
+}
+
+/// Índice do próximo bloco ainda não despachado. `None` se o lote foi
+/// cancelado, está vazio ou não há bloco na fila.
+pub fn SendAllBatch.next_pending(batch: SendAllBatch) -> Option<u64> {
+    if batch.cancelled {
+        return .None
+    }
+    for i in 0..batch.blocks.len() {
+        if batch.blocks[i].state is .Queued {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Marca o bloco da posição como despachado (preparando → enviando pela
+/// máquina do bloco). `false` fora da fila, já resolvido ou após o
+/// cancelamento — um não confirmado jamais é reenviado por aqui.
+pub fn SendAllBatch.begin_at(mut batch: SendAllBatch, index: u64) -> bool {
+    if batch.cancelled {
+        return false
+    }
+    if index >= batch.blocks.len() {
+        return false
+    }
+    let block: UploadBlock = std.mem.replace(mut batch.blocks[index], UploadBlock.new(""))
+    let prepared: bool = UploadBlock.begin_prepare(mut block)
+    let sent: bool = prepared && UploadBlock.begin_send(mut block)
+    batch.blocks[index] = block
+    sent
+}
+
+/// Aplica o desfecho de UM bloco pela máquina dele, sem tocar nos
+/// vizinhos: um falho não perde os que já subiram.
+pub fn SendAllBatch.apply_at(mut batch: SendAllBatch, index: u64, outcome: Result<UploadOutcome, ChestError>) -> bool {
+    if index >= batch.blocks.len() {
+        return false
+    }
+    let block: UploadBlock = std.mem.replace(mut batch.blocks[index], UploadBlock.new(""))
+    let applied: bool = UploadBlock.apply_result(mut block, outcome)
+    batch.blocks[index] = block
+    applied
+}
+
+/// Aplica UM resultado de publicação única ao bloco da posição: a imagem
+/// dele (na ordem do pedido) sobe para a publicação `post_id`. É o
+/// pedaço do POST com N imagens que cabe a este bloco.
+pub fn SendAllBatch.apply_image_at(mut batch: SendAllBatch, index: u64, post_id: str, image: UploadedImage) -> bool {
+    if index >= batch.blocks.len() {
+        return false
+    }
+    let block: UploadBlock = std.mem.replace(mut batch.blocks[index], UploadBlock.new(""))
+    let applied: bool = UploadBlock.mark_uploaded(mut block, post_id.clone(), [image.clone()], false)
+    batch.blocks[index] = block
+    applied
+}
+
+/// Cancela o lote: os blocos que ainda não subiram viram cancelados e os
+/// que já subiram ficam como estão. Idempotente.
+pub fn SendAllBatch.cancel(mut batch: SendAllBatch) {
+    batch.cancelled = true
+    let i: u64 = 0u64
+    while i < batch.blocks.len() {
+        let block: UploadBlock = std.mem.replace(mut batch.blocks[i], UploadBlock.new(""))
+        match block.state {
+            .Queued | .Preparing => {
+                let _ = UploadBlock.mark_cancelled(mut block)
+            },
+            _ => {}
+        }
+        batch.blocks[i] = block
+        i += 1u64
+    }
+}
+
+/// Contadores do progresso do lote (por bloco e total).
+@derive(Copy, Eq, Show)
+pub struct SendAllProgress {
+    pub total: u64
+    pub uploaded: u64
+    pub failed: u64
+    pub unconfirmed: u64
+    pub cancelled: u64
+    pub pending: u64
+    /// Percentual de blocos resolvidos sobre o total.
+    pub percent: u64
+}
+
+pub fn sendall_progress(batch: SendAllBatch) -> SendAllProgress {
+    let uploaded: u64 = 0u64
+    let failed: u64 = 0u64
+    let unconfirmed: u64 = 0u64
+    let cancelled: u64 = 0u64
+    let pending: u64 = 0u64
+    for block in batch.blocks.view_of() {
+        match block.state {
+            .Uploaded => { uploaded += 1u64 },
+            .Failed => { failed += 1u64 },
+            .Unconfirmed => { unconfirmed += 1u64 },
+            .Cancelled => { cancelled += 1u64 },
+            _ => { pending += 1u64 },
+        }
+    }
+    let total: u64 = batch.blocks.len()
+    let resolved: u64 = uploaded + failed + unconfirmed + cancelled
+    let percent: u64 = if total == 0u64 { 0u64 } else { resolved * 100u64 / total }
+    SendAllProgress { total, uploaded, failed, unconfirmed, cancelled, pending, percent }
+}
+
+/// Os links de todos os blocos já enviados, na ordem da prancheta.
+pub fn sendall_links(batch: SendAllBatch) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in batch.blocks.view_of() {
+        if block.state is .Uploaded {
+            for img in block.images.view_of() {
+                out.push(img.link.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Os links unidos por `$`, na ordem da prancheta (spec E6): é o texto
+/// que vai para a área de transferência quando o lote termina.
+pub fn sendall_joined_links(batch: SendAllBatch) -> str {
+    let out: str = ""
+    for link in sendall_links(batch).view_of() {
+        if out.len() > 0u64 {
+            out.push("$")
+        }
+        out.push(link.clone())
+    }
+    out
+}
+
+/// O desfecho do motor do lote: a máquina final, as publicações tocadas
+/// (na ordem em que foram criadas/tocadas) e os sinais de crédito/rebaixamento.
+@derive(Eq, Show)
+pub struct SendAllOutcome {
+    pub batch: SendAllBatch
+    pub post_ids: Vec<str>
+    pub described: bool
+    pub demoted: bool
+}
+
+/// Executa o lote sobre o serviço `Http`.
+///
+/// `OnePost`: UM `upload_files` com os N arquivos — o primeiro pedaço é
+/// `POST /v1/post` (ou `/add` à publicação da sessão quando `opts.post_id`
+/// vem preenchido) e os pedaços seguintes somam a ela, com o teto de
+/// 200/20 e o rebaixamento da #62 dentro de `upload_files`. As imagens
+/// voltam na ordem do pedido e são distribuídas uma a uma aos blocos.
+///
+/// `PerBlock`: um `upload_files` de um arquivo por bloco, cada um com a
+/// sua publicação. A falha de um bloco é registrada só nele e o lote
+/// continua; um não confirmado também não derruba os vizinhos (cada
+/// bloco tem a sua publicação para conferir depois). Cancelamento pelo
+/// token mantém os já enviados e cancela os que faltam.
+///
+/// `files` e `generations` caminham juntos, na ordem da prancheta.
+pub fn run_send_all(
+    token: str,
+    files: Vec<UploadFile>,
+    generations: Vec<u64>,
+    mode: SendMode,
+    opts: UploadOptions,
+    gold: Option<bool>,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> SendAllOutcome needs { mudae_crop.net.Http } {
+    let batch: SendAllBatch = SendAllBatch.new(mode, generations.clone())
+    let post_ids: Vec<str> = []
+    let described: bool = false
+    let demoted: bool = false
+    let count: u64 = if files.len() < generations.len() { files.len() } else { generations.len() }
+    match mode {
+        .OnePost => {
+            let i: u64 = 0u64
+            while i < count {
+                let _ = SendAllBatch.begin_at(mut batch, i)
+                i += 1u64
+            }
+            if count > 0u64 {
+                let outcome: Result<UploadOutcome, ChestError> = try {
+                    .Ok(upload_files(token.clone(), files.clone(), opts.clone(), gold, curl_program.clone(), temp_dir.clone(), progress, stop)?)
+                } catch {
+                    e => .Err(e),
+                }
+                match outcome {
+                    .Ok(done) => {
+                        post_ids.push(done.post_id.clone())
+                        described = done.described
+                        demoted = done.demoted
+                        let assigned: u64 = if done.images.len() < count { done.images.len() } else { count }
+                        let done_post: str = done.post_id.clone()
+                        let j: u64 = 0u64
+                        while j < assigned {
+                            let _ = SendAllBatch.apply_image_at(mut batch, j, done_post, done.images[j].clone())
+                            j += 1u64
+                        }
+                        let k: u64 = assigned
+                        while k < count {
+                            let _ = SendAllBatch.apply_at(mut batch, k, .Err(.MalformedPost))
+                            k += 1u64
+                        }
+                    },
+                    .Err(error) => {
+                        let i2: u64 = 0u64
+                        while i2 < count {
+                            let _ = SendAllBatch.apply_at(mut batch, i2, .Err(error))
+                            i2 += 1u64
+                        }
+                    },
+                }
+            }
+        },
+        .PerBlock => {
+            let base_opts: UploadOptions = UploadOptions {
+                title: opts.title.clone(),
+                privacy: opts.privacy,
+                sensitive: opts.sensitive,
+                description: opts.description.clone(),
+                post_id: "",
+                known_images: [],
+            }
+            let i: u64 = 0u64
+            while i < count {
+                if mudae_crop.net.CancelToken.is_cancelled(stop) {
+                    SendAllBatch.cancel(mut batch)
+                    break
+                }
+                if SendAllBatch.begin_at(mut batch, i) {
+                    let outcome: Result<UploadOutcome, ChestError> = try {
+                        .Ok(upload_files(token, [files[i].clone()], base_opts, gold, curl_program, temp_dir, progress, stop)?)
+                    } catch {
+                        e => .Err(e),
+                    }
+                    match outcome.clone() {
+                        .Ok(done) => {
+                            if !contains_str(post_ids.clone(), done.post_id.clone()) {
+                                post_ids.push(done.post_id.clone())
+                            }
+                            if done.described { described = true }
+                            if done.demoted { demoted = true }
+                        },
+                        .Err(_) => {}
+                    }
+                    let _ = SendAllBatch.apply_at(mut batch, i, outcome)
+                }
+                i += 1u64
+            }
+        },
+    }
+    SendAllOutcome { batch, post_ids, described, demoted }
+}

@@ -1,0 +1,186 @@
+/// Testes do histórico de saídas (issue #63, E7): teto de 50 com o mais
+/// recente primeiro, JSON versionado e leniente item a item, gravação
+/// atômica pela costura injetada e limpar.
+namespace mudae_crop.core.tests
+
+priv fn upload_item(n: u64) -> mudae_crop.core.OutputItem {
+    mudae_crop.core.OutputItem.new(
+        .Upload,
+        "carta$n".clone(),
+        "https://i.imgchest.com/c$n.png".clone(),
+        "",
+        "POST$n".clone(),
+        "/mini/c$n.png".clone(),
+        1000u64 + n,
+    )
+}
+
+priv fn export_item(name: str) -> mudae_crop.core.OutputItem {
+    mudae_crop.core.OutputItem.new(
+        .Export,
+        name.clone(),
+        "",
+        "/exp/$name".clone(),
+        "",
+        "/exp/$name".clone(),
+        2000u64,
+    )
+}
+
+test "registro guarda o mais recente primeiro e descarta além de 50" {
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    assert mudae_crop.core.OutputHistory.is_empty(history.clone())
+    let i: u64 = 0u64
+    while i < 55u64 {
+        mudae_crop.core.OutputHistory.record(mut history, upload_item(i))
+        i += 1u64
+    }
+    assert mudae_crop.core.OutputHistory.len(history.clone()) == 50u64
+    match mudae_crop.core.OutputHistory.at(history.clone(), 0u64) {
+        .Some(first) => {
+            assert first.title == "carta54"
+            assert first.kind is .Upload
+            assert first.link == "https://i.imgchest.com/c54.png"
+            assert first.post_id == "POST54"
+            assert first.at_ms == 1054u64
+        },
+        .None => assert false,
+    }
+    // O mais antigo guardado é o quinto registrado (54..5): os cinco
+    // primeiros foram descartados pelo teto.
+    match mudae_crop.core.OutputHistory.at(history.clone(), 49u64) {
+        .Some(last) => assert last.title == "carta5",
+        .None => assert false,
+    }
+    assert mudae_crop.core.OutputHistory.at(history.clone(), 50u64) is .None
+}
+
+test "envio e exportação dividem a mesma lista" {
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut history, export_item("a.png"))
+    mudae_crop.core.OutputHistory.record(mut history, upload_item(7u64))
+    assert mudae_crop.core.OutputHistory.len(history.clone()) == 2u64
+    match mudae_crop.core.OutputHistory.at(history.clone(), 1u64) {
+        .Some(second) => {
+            assert second.kind is .Export
+            assert second.path == "/exp/a.png"
+            assert second.thumb_path == "/exp/a.png"
+            assert second.link.len() == 0u64
+        },
+        .None => assert false,
+    }
+}
+
+test "limpar esvazia a lista" {
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut history, upload_item(1u64))
+    mudae_crop.core.OutputHistory.clear(mut history)
+    assert mudae_crop.core.OutputHistory.is_empty(history.clone())
+    assert mudae_crop.core.OutputHistory.len(history.clone()) == 0u64
+}
+
+test "JSON: ida e volta preservam versão e campos" {
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut history, export_item("b.png"))
+    mudae_crop.core.OutputHistory.record(mut history, upload_item(3u64))
+    let text: str = mudae_crop.core.encode_output_history(history.clone())
+    assert text.contains("\"version\":1")
+    assert text.contains("\"kind\":\"upload\"")
+    assert text.contains("\"kind\":\"export\"")
+    assert text.contains("\"postId\":\"POST3\"")
+    assert text.contains("\"thumbPath\":\"/mini/c3.png\"")
+    let back: mudae_crop.core.OutputHistory = mudae_crop.core.parse_output_history(text.clone())
+    assert back == history
+}
+
+test "leitura leniente: quebrado, não-objeto e item ruim não derrubam os demais" {
+    assert mudae_crop.core.OutputHistory.is_empty(mudae_crop.core.parse_output_history(""))
+    assert mudae_crop.core.OutputHistory.is_empty(mudae_crop.core.parse_output_history("não é json"))
+    assert mudae_crop.core.OutputHistory.is_empty(mudae_crop.core.parse_output_history("[1,2,3]"))
+    assert mudae_crop.core.OutputHistory.is_empty(mudae_crop.core.parse_output_history("{}"))
+    let mixed: str = "{\"version\":1,\"items\":["
+    mixed.push("{\"kind\":\"upload\",\"title\":\"bom\",\"link\":\"https://i.imgchest.com/x.png\",\"postId\":\"P1\",\"thumbPath\":\"/t.png\",\"atMs\":42},")
+    mixed.push("{\"kind\":\"desconhecido\",\"title\":\"ruim\"},")
+    mixed.push("\"nem-objeto\",")
+    mixed.push("{\"kind\":\"export\",\"title\":\"exp\",\"path\":\"/exp/e.png\"},")
+    mixed.push("{\"title\":\"sem-kind\"}")
+    mixed.push("]}")
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.parse_output_history(mixed.clone())
+    assert mudae_crop.core.OutputHistory.len(history.clone()) == 2u64
+    match mudae_crop.core.OutputHistory.at(history.clone(), 0u64) {
+        .Some(first) => {
+            assert first.title == "bom"
+            assert first.at_ms == 42u64
+        },
+        .None => assert false,
+    }
+    match mudae_crop.core.OutputHistory.at(history.clone(), 1u64) {
+        .Some(second) => {
+            assert second.kind is .Export
+            assert second.path == "/exp/e.png"
+            assert second.at_ms == 0u64
+            assert second.link.len() == 0u64
+        },
+        .None => assert false,
+    }
+}
+
+test "leitura aplica o teto de 50 na ordem guardada" {
+    let inner: str = ""
+    let i: u64 = 0u64
+    while i < 60u64 {
+        if i > 0u64 { inner.push(",") }
+        inner.push("{\"kind\":\"upload\",\"title\":\"t$i\"}")
+        i += 1u64
+    }
+    let text: str = "{\"version\":1,\"items\":[$inner]}"
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.parse_output_history(text.clone())
+    assert mudae_crop.core.OutputHistory.len(history.clone()) == 50u64
+    match mudae_crop.core.OutputHistory.at(history.clone(), 0u64) {
+        .Some(first) => assert first.title == "t0",
+        .None => assert false,
+    }
+}
+
+priv fn save_history_ok(mut io: mudae_crop.core.MemorySettingsIo, path: str, history: mudae_crop.core.OutputHistory) -> bool {
+    try {
+        mudae_crop.core.save_output_history(mut io, path, history)?
+        true
+    } catch {
+        mudae_crop.core.SettingsSaveError.Write => false,
+        mudae_crop.core.SettingsSaveError.Rename => false,
+    }
+}
+
+test "persistência: grava por temporário e renomeio, relê igual" {
+    let path: str = "/config/history.json"
+    let temp: str = mudae_crop.core.settings_temp_path(path.clone())
+    let io: mudae_crop.core.MemorySettingsIo = mudae_crop.core.MemorySettingsIo.new()
+    let history: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut history, upload_item(9u64))
+    assert save_history_ok(mut io, path.clone(), history.clone())
+    assert mudae_crop.core.MemorySettingsIo.contains(io.clone(), path.clone())
+    assert !mudae_crop.core.MemorySettingsIo.contains(io.clone(), temp.clone())
+    let ops: Vec<mudae_crop.core.SettingsIoOp> = mudae_crop.core.MemorySettingsIo.ops(io.clone())
+    assert ops[0] == mudae_crop.core.SettingsIoOp.Write { path: temp.clone() }
+    assert ops[1] == mudae_crop.core.SettingsIoOp.Rename { from: temp.clone(), to: path.clone() }
+    let back: mudae_crop.core.OutputHistory = mudae_crop.core.load_output_history(mut io.clone(), path.clone())
+    assert back == history
+    let missing: mudae_crop.core.OutputHistory = mudae_crop.core.load_output_history(mut io.clone(), "/config/outra.json")
+    assert mudae_crop.core.OutputHistory.is_empty(missing)
+}
+
+test "persistência: falha na escrita não toca o destino" {
+    let path: str = "/config/history.json"
+    let io: mudae_crop.core.MemorySettingsIo = mudae_crop.core.MemorySettingsIo.new()
+    let old: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut old, upload_item(1u64))
+    assert save_history_ok(mut io, path.clone(), old.clone())
+    mudae_crop.core.MemorySettingsIo.fail_next_write(mut io)
+    let fresh: mudae_crop.core.OutputHistory = mudae_crop.core.OutputHistory.new()
+    mudae_crop.core.OutputHistory.record(mut fresh, upload_item(2u64))
+    assert !save_history_ok(mut io, path.clone(), fresh.clone())
+    let back: mudae_crop.core.OutputHistory = mudae_crop.core.load_output_history(mut io.clone(), path.clone())
+    assert back == old
+    assert !mudae_crop.core.MemorySettingsIo.contains(io.clone(), mudae_crop.core.settings_temp_path(path.clone()))
+}
