@@ -1,0 +1,109 @@
+/// Driver dos benches paralelos (issue #73, spec §15).
+///
+/// Espelha, à mão, o driver que o `blood bench` gera: um `Bencher` por
+/// função, o retorno consumido via `black_box`, e cada `BenchReport`
+/// emitido como uma linha `__BLOOD_BENCH_JSON__<json>` na saída padrão.
+/// A diferença é o `provide` do entry: aqui o `PoolTasks` entra junto, o
+/// que destrava as funções `bench_*` com `needs { std.tasks.Tasks }` que
+/// a descoberta do harness ignora (`bench_check_fn_sig` rejeita `needs`,
+/// e um `provide` de layer fora de `main`/`test` exige o `needs` — as
+/// duas regras juntas fecham o caminho dentro do harness).
+///
+/// A largura do pool é a do runtime: `BLOOD_THREADS` se definida, senão o
+/// número de núcleos. O CI fixa `BLOOD_THREADS=8` em
+/// `ci/bench-compare.sh` (as metas da spec §15 são "com 8 threads") e
+/// `BENCH_SAMPLES` com o mesmo valor dado ao `blood bench`. Cada função
+/// chamada devolve um hash determinístico do resultado final (nunca um
+/// acumulador por iteração), então o `checksum` é estável entre
+/// execuções, como no harness.
+namespace bench_tasks
+
+/// Número de amostras por bench: `BENCH_SAMPLES` do ambiente (o CI passa
+/// o mesmo `--samples` dado ao `blood bench`), com piso de 1 e teto no
+/// padrão do harness quando a variável não vem.
+priv fn bench_samples() -> u64 needs { std.sys.Env } {
+    let n: u64 = (std.sys.Env.var("BENCH_SAMPLES") ?? "").parse_u64() ?? 5u64
+    if n == 0u64 { 1u64 } else { n }
+}
+
+/// Emite um relatório no mesmo formato do driver do `blood bench`, para o
+/// `ci/bench-compare.sh` fundir as linhas no envelope `rows` de sempre.
+priv fn bench_emit(r: std.perf.BenchReport) -> bool needs { std.sys.Stdio } {
+    let line: str = "__BLOOD_BENCH_JSON__"
+    line.push(r.to_json())
+    line.push("\n")
+    let raw: Vec<u8> = std.bytes.of_str(line)
+    try { std.sys.Stdio.write_out(raw.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Configuração do `Bencher`: os mesmos defaults do harness quando o CI
+/// só passa `--samples` (lote-alvo de 5 ms, 3 aquecimentos). Para os
+/// benches lentos daqui a calibração fixa o lote em 1 iteração.
+priv fn bench_config(samples: u64) -> std.perf.BenchConfig {
+    std.perf.BenchConfig {
+        target_batch_ns: 5_000_000u64,
+        warmup_batches: 3u64,
+        samples,
+        max_batch_iters: 16_777_216u64,
+        fixed_batch_iters: Option<u64>.None,
+        bytes_per_iter: Option<u64>.None,
+    }
+}
+
+/// Meta formal da spec §15 sem alvo: GIF de 100 quadros 450×700 ≤ 1,0 s
+/// com 8 threads. É o bench que o ticket #73 pede guardado no CI.
+priv fn run_gif_encode(cfg: std.perf.BenchConfig) -> bool needs { std.tasks.Tasks, std.sys.Stdio } {
+    let b: std.perf.Bencher = std.perf.Bencher.with_config("mudae_crop.gif.bench_gif_encode_100f_450x700_parallel", cfg)
+    let ck: u64 = mudae_crop.gif.bench_gif_encode_100f_450x700_parallel(mut b).black_box()
+    let r: std.perf.BenchReport = b.finish()
+    r.checksum = ck
+    bench_emit(r)
+}
+
+/// Busca pelo alvo em paralelo na fixture pequena (20 quadros 128×96);
+/// a formal de 4 s com alvo é a de 100 quadros 450×700, pesada demais
+/// para virar bench (ver `packages/gif/bench.blood`).
+priv fn run_gif_optimize(cfg: std.perf.BenchConfig) -> bool needs { std.tasks.Tasks, std.sys.Stdio } {
+    let b: std.perf.Bencher = std.perf.Bencher.with_config("mudae_crop.gif.bench_gif_optimize_target_parallel", cfg)
+    let ck: u64 = mudae_crop.gif.bench_gif_optimize_target_parallel(mut b).black_box()
+    let r: std.perf.BenchReport = b.finish()
+    r.checksum = ck
+    bench_emit(r)
+}
+
+/// `render_frame` paralelo por faixas no card 450×700.
+priv fn run_render(cfg: std.perf.BenchConfig) -> bool needs { std.tasks.Tasks, std.sys.Stdio } {
+    let b: std.perf.Bencher = std.perf.Bencher.with_config("mudae_crop.pixels.bench_render_final_card_450x700_parallel", cfg)
+    let ck: u64 = mudae_crop.pixels.bench_render_final_card_450x700_parallel(mut b).black_box()
+    let r: std.perf.BenchReport = b.finish()
+    r.checksum = ck
+    bench_emit(r)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemStdio,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let cfg = bench_config(bench_samples())
+        // Sem argumento roda os três (o uso do CI); com um índice
+        // (0=gif encode, 1=gif optimize, 2=render) roda só aquele bench,
+        // como o driver do harness faz por processo isolado — é o modo
+        // para medir um caminho com outra largura (`BLOOD_THREADS`).
+        let pick: u64 = match std.sys.Env.arg(0u64) {
+            Option.Some { value: raw } => raw.parse_u64() ?? 99u64,
+            Option.None => 99u64,
+        }
+        if pick == 99u64 || pick == 0u64 {
+            if !run_gif_encode(cfg) { return 1u8 }
+        }
+        if pick == 99u64 || pick == 1u64 {
+            if !run_gif_optimize(cfg) { return 1u8 }
+        }
+        if pick == 99u64 || pick == 2u64 {
+            if !run_render(cfg) { return 1u8 }
+        }
+        0u8
+    }
+}
