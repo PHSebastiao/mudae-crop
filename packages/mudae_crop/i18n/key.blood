@@ -666,6 +666,12 @@ pub enum Key {
     PanelsSwatchShare,
     PanelsSwatchShareWhite,
     PanelsUnavailable,
+    // --- waifu2x e ver o resultado (issue #64) ---
+    WaifuPreviewButton,
+    WaifuPreviewRunning,
+    WaifuPreviewDone,
+    WaifuOpacityLost,
+    WaifuHelperMissing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1331,5 +1337,11 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.PanelsSwatchShare)
     keys.push(Key.PanelsSwatchShareWhite)
     keys.push(Key.PanelsUnavailable)
+    // --- waifu2x e ver o resultado (issue #64) ---
+    keys.push(Key.WaifuPreviewButton)
+    keys.push(Key.WaifuPreviewRunning)
+    keys.push(Key.WaifuPreviewDone)
+    keys.push(Key.WaifuOpacityLost)
+    keys.push(Key.WaifuHelperMissing)
     keys
 }

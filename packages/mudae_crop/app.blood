@@ -74,6 +74,16 @@ pub enum Msg {
     ToggleCustomLock
     CustomWidthChanged(str)
     CustomHeightChanged(str)
+    /// waifu2x e ver o resultado (issue #64): liga/desliga, escala, ruído,
+    /// gerar a prévia processada e cancelar a geração em andamento.
+    WaifuToggle
+    WaifuScale1
+    WaifuScale2
+    WaifuScale4
+    WaifuDenoiseDown
+    WaifuDenoiseUp
+    WaifuPreview
+    WaifuPreviewCancel
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -192,6 +202,16 @@ pub struct Tile {
     pub exp_w: u32
     pub exp_h: u32
     pub exp_error: Option<mudae_crop.export_png.ExportError>
+    /// "Ver o resultado" waifu2x (issue #64): estado da prévia processada
+    /// (`waifu_prev_status`: 0 nenhuma, 1 gerando, 2 pronta, 3 falha), o
+    /// quadro pronto para virar textura e os bilhetes da geração.
+    pub waifu_prev_status: u8
+    pub waifu_prev_w: u32
+    pub waifu_prev_h: u32
+    pub waifu_prev_pixels: Vec<u8>
+    pub waifu_prev_error: Option<mudae_crop.export_png.ExportError>
+    pub waifu_prev_seq: u64
+    pub waifu_prev_applied_seq: u64
     /// Textos vivos dos campos de tamanho personalizado.
     pub custom_w_text: str
     pub custom_h_text: str
@@ -265,6 +285,13 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         exp_w: 0u32,
         exp_h: 0u32,
         exp_error: .None,
+        waifu_prev_status: 0u8,
+        waifu_prev_w: 0u32,
+        waifu_prev_h: 0u32,
+        waifu_prev_pixels: [],
+        waifu_prev_error: .None,
+        waifu_prev_seq: 0u64,
+        waifu_prev_applied_seq: 0u64,
         custom_w_text: "",
         custom_h_text: "",
     }
@@ -350,6 +377,15 @@ pub struct State {
     pub copy_pending_hex: str
     pub copy_pending: bool
     pub copied_hex: str
+    /// Sonda única do waifu2x (issue #64): o cache da sessão e o pedido de
+    /// sondar, consumido no laço. Candidatas e pasta temporária vêm do
+    /// `run()` (ambiente da janela); em teste ficam vazias até o teste ligar.
+    pub waifu_probe: mudae_crop.os.ProbeCache
+    pub waifu_probe_requested: bool
+    pub waifu_programs: Vec<str>
+    pub waifu_work_dir: str
+    /// Pedido de "ver o resultado", consumido no laço como os da #48.
+    pub waifu_preview_requested: bool
 }
 
 pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
@@ -384,6 +420,11 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         copy_pending_hex: "",
         copy_pending: false,
         copied_hex: "",
+        waifu_probe: mudae_crop.os.ProbeCache.new(),
+        waifu_probe_requested: false,
+        waifu_programs: [],
+        waifu_work_dir: "",
+        waifu_preview_requested: false,
     }
 }
 
@@ -496,7 +537,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             match taken_cust {
                 .Some(tile) => {
                     let tile = tile
-                    if tile_ready(tile) {
+                    if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                         let source = tile_source(tile)
                         let (cur_w, cur_h) = tile.doc.output_size()
                         tile.doc = mudae_crop.export_png.with_out_size(
@@ -513,13 +554,26 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ToggleCustomLock => toggle_tile_custom_lock(mut s),
         .CustomWidthChanged(text) => custom_width_changed(mut s, text),
         .CustomHeightChanged(text) => custom_height_changed(mut s, text),
+        .WaifuToggle => waifu_toggle(mut s),
+        .WaifuScale1 => waifu_set_scale(mut s, 1u8),
+        .WaifuScale2 => waifu_set_scale(mut s, 2u8),
+        .WaifuScale4 => waifu_set_scale(mut s, 4u8),
+        .WaifuDenoiseDown => waifu_step_denoise(mut s, -1i64),
+        .WaifuDenoiseUp => waifu_step_denoise(mut s, 1i64),
+        .WaifuPreview => waifu_request_preview(mut s),
+        .WaifuPreviewCancel => waifu_cancel_preview(mut s),
     }
     cmds
 }
 
 /// Textos dos campos de tamanho a partir das dimensões correntes da saída.
 pub fn sync_custom_texts(mut tile: Tile) {
-    let (w, h) = tile.doc.output_size()
+    let (w, h) = if mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
+        let (_, _, fw, fh) = tile.doc.waifu_sizes()
+        (fw, fh)
+    } else {
+        tile.doc.output_size()
+    }
     tile.custom_w_text = "$w"
     tile.custom_h_text = "$h"
 }
@@ -529,7 +583,7 @@ priv fn set_tile_out(mut s: State, out: mudae_crop.core.OutSize) {
     match taken {
         .Some(tile) => {
             let tile = tile
-            if tile_ready(tile) {
+            if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 let source = tile_source(tile)
                 tile.doc = mudae_crop.export_png.with_out_size(tile.doc, source, out)
                 sync_custom_texts(mut tile)
@@ -546,7 +600,7 @@ priv fn toggle_tile_custom_lock(mut s: State) {
     match taken {
         .Some(tile) => {
             let tile = tile
-            if tile_ready(tile) {
+            if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 let source = tile_source(tile)
                 tile.doc = mudae_crop.export_png.toggle_custom_lock(tile.doc, source)
                 sync_custom_texts(mut tile)
@@ -577,7 +631,7 @@ priv fn custom_width_changed(mut s: State, text: str) {
         .Some(tile) => {
             let tile = tile
             tile.custom_w_text = text.clone()
-            if tile_ready(tile) {
+            if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 match parse_custom_side(text) {
                     .Some(width) => {
                         let source = tile_source(tile)
@@ -613,7 +667,7 @@ priv fn custom_height_changed(mut s: State, text: str) {
         .Some(tile) => {
             let tile = tile
             tile.custom_h_text = text.clone()
-            if tile_ready(tile) {
+            if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 match parse_custom_side(text) {
                     .Some(height) => {
                         let source = tile_source(tile)
@@ -634,6 +688,168 @@ priv fn custom_height_changed(mut s: State, text: str) {
                     },
                     .None => {}
                 }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+
+/// Pasta do executável (`argv[0]`), para procurar o auxiliar ao lado do
+/// app antes do PATH (spec §13). Sem `argv[0]` legível, só o PATH vale.
+pub fn waifu_app_dir() -> str needs { std.sys.Env } {
+    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    if args.len() == 0u64 { return "" }
+    let exe: str = args[0].clone()
+    let parent: Option<str> = try {
+        .Some(std.path.parent(exe)?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+    match parent {
+        .Some(dir) => dir,
+        .None => "",
+    }
+}
+
+/// Pede a sonda única do waifu2x, uma vez por sessão (spec §11): se o cache
+/// já tem estado, ou um pedido já está em voo, não pede de novo. Quem chama
+/// é o primeiro toque nos controles da seção; o laço executa e guarda.
+pub fn ensure_waifu_probe_requested(mut s: State) -> bool {
+    match s.waifu_probe.state {
+        .Some(_) => false,
+        .None => {
+            if s.waifu_probe_requested { return false }
+            s.waifu_probe_requested = true
+            true
+        },
+    }
+}
+
+/// Aplica um `Doc` novo do waifu2x ao bloco, marcando a estimativa suja e
+/// limpando a prévia processada anterior (o quadro velho não vale mais).
+priv fn waifu_apply_doc(mut s: State, move new_doc: mudae_crop.core.Doc) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                tile.doc = new_doc
+                sync_custom_texts(mut tile)
+                tile.est_dirty = true
+                tile.waifu_prev_status = 0u8
+                tile.waifu_prev_pixels = []
+                tile.waifu_prev_w = 0u32
+                tile.waifu_prev_h = 0u32
+                tile.waifu_prev_error = .None
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn waifu_tile_doc(s: State) -> Option<mudae_crop.core.Doc> {
+    match s.tile {
+        .Some(tile) => {
+            if tile_ready(tile) { .Some(tile.doc.clone()) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+pub fn waifu_toggle(mut s: State) {
+    if waifu_tile_doc(s) is .None { return }
+    let _ = ensure_waifu_probe_requested(mut s)
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let source = tile_source(tile)
+            let new_doc = mudae_crop.export_waifu.toggle_waifu(tile.doc.clone(), source)
+            s.tile = .Some(tile)
+            waifu_apply_doc(mut s, move new_doc)
+        },
+        .None => {}
+    }
+}
+
+pub fn waifu_set_scale(mut s: State, scale: u8) {
+    if waifu_tile_doc(s) is .None { return }
+    let _ = ensure_waifu_probe_requested(mut s)
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let source = tile_source(tile)
+            let new_doc = mudae_crop.export_waifu.with_waifu_scale(tile.doc.clone(), source, scale)
+            s.tile = .Some(tile)
+            waifu_apply_doc(mut s, move new_doc)
+        },
+        .None => {}
+    }
+}
+
+pub fn waifu_step_denoise(mut s: State, step: i64) {
+    let doc_found = match waifu_tile_doc(s) {
+        .Some(found) => found,
+        .None => return,
+    }
+    let _ = doc_found
+    let _ = ensure_waifu_probe_requested(mut s)
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let src = tile_source(tile)
+            let cur: i64 = tile.doc.normalize(src).upscale.denoise.to_i64()
+            let next: i64 = if cur + step < 0i64 {
+                0i64
+            } else if cur + step > 3i64 {
+                3i64
+            } else {
+                cur + step
+            }
+            let new_doc = mudae_crop.export_waifu.with_waifu_denoise(tile.doc.clone(), src, next.to_u32().to_u8())
+            s.tile = .Some(tile)
+            waifu_apply_doc(mut s, move new_doc)
+        },
+        .None => {}
+    }
+}
+
+/// "Ver o resultado" (issue #64): pede a geração da prévia com waifu2x no
+/// trabalhador, desligando a sonda antes. Só para bloco parado pronto
+/// (animação processa a pasta inteira na exportação, spec §11).
+pub fn waifu_request_preview(mut s: State) {
+    let _ = ensure_waifu_probe_requested(mut s)
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) && tile.anim is .None && tile.waifu_prev_status != 1u8 {
+                tile.waifu_prev_status = 1u8
+                tile.waifu_prev_error = .None
+                s.waifu_preview_requested = true
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Cancela a geração em andamento: o estado volta ao anterior e o resultado
+/// tardio é descartado pelo bilhete (a sequência avança no cancelamento).
+pub fn waifu_cancel_preview(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile.waifu_prev_status == 1u8 {
+                tile.waifu_prev_status = 0u8
+                tile.waifu_prev_seq += 1u64
+                s.waifu_preview_requested = false
             }
             s.tile = .Some(tile)
         },
@@ -2252,7 +2468,12 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         color: .Some(mudae_crop.theme.danger())
     })
     let source = tile_source(tile)
-    let (out_w, out_h) = tile.doc.output_size()
+    let (out_w, out_h) = if tile.doc.upscale.enabled {
+        let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
+        (fw, fh)
+    } else {
+        tile.doc.output_size()
+    }
     let size_text = s.i18n.text(.ExportSizeHeading)
     v.col("tile-export", ui.Box {
         w: .Fixed { pt: TILE_META_W }
@@ -2302,6 +2523,97 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 ui.FieldSpec { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: OPEN_BUTTON_H }, style: field_style },
                 |move text: str| -> Msg { .CustomHeightChanged(text) },
             )
+        }
+        // waifu2x (issue #64): liga/desliga, escala e ruído só valem na
+        // exportação e no ver-o-resultado; 2x/4x trava Carta/personalizado.
+        let waifu_on = tile.doc.upscale.enabled
+        let waifu_locked = mudae_crop.export_waifu.waifu_size_locked(tile.doc)
+        let toggle_label = if waifu_on {
+            s.i18n.text(.RailWaifu2xDisable)
+        } else {
+            s.i18n.text(.RailWaifu2xEnable)
+        }
+        v.row("tile-export-waifu-row", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.button_box("tile-export-waifu-toggle", toggle_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuToggle)
+            v.button_box("tile-export-waifu-scale1", "1x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuScale1)
+            v.button_box("tile-export-waifu-scale2", "2x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuScale2)
+            v.button_box("tile-export-waifu-scale4", "4x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuScale4)
+        }
+        if waifu_on {
+            let denoise_now = tile.doc.upscale.denoise
+            let denoise_label: str = "${denoise_now}"
+            v.row("tile-export-waifu-denoise-row", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 6.0
+            }) { mut v =>
+                v.text("tile-export-waifu-denoise-label", s.i18n.text(.RailDenoiseLabel), meta_style)
+                v.button_box("tile-export-waifu-denoise-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseDown)
+                v.text("tile-export-waifu-denoise-value", denoise_label.clone(), meta_style)
+                v.button_box("tile-export-waifu-denoise-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseUp)
+            }
+            if waifu_locked {
+                let (base_w, base_h, _, _) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
+                let locked_hint = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportWaifuLockedHint)
+                        .uint("scale", tile.doc.upscale.scale.to_u64())
+                        .uint("width", base_w.to_u64())
+                        .uint("height", base_h.to_u64()),
+                )
+                v.text("tile-export-waifu-locked", locked_hint, warn_style)
+            }
+            match s.waifu_probe.state {
+                .Some(.Missing) => {
+                    v.text("tile-export-waifu-missing", s.i18n.text(.WaifuHelperMissing), warn_style)
+                },
+                .Some(.Failed { .. }) => {
+                    v.text("tile-export-waifu-unavailable", s.i18n.text(.RailWaifu2xUnavailable), warn_style)
+                },
+                .Some(.Available) | .None => {}
+            }
+            // Ver o resultado: gera o quadro com waifu2x no trabalhador e
+            // mostra no palco; cancelar devolve o estado anterior.
+            if tile.waifu_prev_status == 1u8 {
+                v.row("tile-export-waifu-preview-row", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 6.0
+                }) { mut v =>
+                    v.text("tile-export-waifu-preview-running", s.i18n.text(.WaifuPreviewRunning), meta_style)
+                    v.button_box("tile-export-waifu-preview-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuPreviewCancel)
+                }
+            } else {
+                v.button_box("tile-export-waifu-preview-btn", s.i18n.text(.WaifuPreviewButton), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuPreview)
+                if tile.waifu_prev_status == 2u8 {
+                    let done_text = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.WaifuPreviewDone)
+                            .uint("width", tile.waifu_prev_w.to_u64())
+                            .uint("height", tile.waifu_prev_h.to_u64()),
+                    )
+                    v.text("tile-export-waifu-preview-done", done_text, ok_style)
+                }
+                if tile.waifu_prev_status == 3u8 {
+                    match tile.waifu_prev_error {
+                        .Some(error) => {
+                            let reason = s.i18n.render(
+                                mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
+                                    .text("detail", "waifu2x")
+                                    .text("name", tile.name.clone())
+                                    .text("reason", tile.name.clone()),
+                            )
+                            v.text("tile-export-waifu-preview-error", reason, error_style)
+                        },
+                        .None => {}
+                    }
+                }
+            }
         }
         let warnings = mudae_crop.export_png.export_warnings(tile.doc.clone(), source)
         for warning in warnings.view_of() {
@@ -3473,6 +3785,13 @@ pub struct ExportJob {
     pub pixels: Vec<u8>
     pub src_w: u32
     pub src_h: u32
+    /// Pedido de "ver o resultado" waifu2x (issue #64): o trabalhador devolve
+    /// os pixels do quadro processado em vez de gravar arquivo.
+    pub is_preview: bool
+    /// Candidatas ao auxiliar e pasta temporária, resolvidas no laço (o
+    /// trabalhador não lê ambiente).
+    pub waifu_programs: Vec<str>
+    pub waifu_work_dir: str
 }
 
 /// Resultado de um pedido de exportação, entregue pelo canal com o acorde.
@@ -3487,6 +3806,8 @@ pub struct ExportOutcome {
     pub est_kind: u8
     pub est_bytes: u64
     pub error: Option<mudae_crop.export_png.ExportError>
+    pub is_preview: bool
+    pub preview_pixels: Vec<u8>
 }
 
 /// Instante local para o nome do arquivo, via relógio do sistema; a zona
@@ -3512,7 +3833,7 @@ priv fn export_worker(
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { HostPostSys, std.sys.Fs, std.sys.Clock } {
+) needs { HostPostSys, std.sys.Fs, std.sys.Clock, mudae_crop.os.Upscaler } {
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
         let job: ExportJob = match got_job {
@@ -3541,8 +3862,32 @@ priv fn export_worker(
             est_kind: 0u8,
             est_bytes: 0u64,
             error: .None,
+            is_preview: false,
+            preview_pixels: [],
         }
-        if job.is_file {
+        outcome.is_preview = job.is_preview
+        if job.is_preview {
+            let preview: Option<mudae_crop.os.UpscaledFrame> = try {
+                .Some(mudae_crop.export_waifu.render_waifu_preview_live(
+                    job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
+                    job.waifu_programs.clone(), job.waifu_work_dir.clone(),
+                )?)
+            } catch {
+                e => {
+                    outcome.error = .Some(e)
+                    .None
+                },
+            }
+            match preview {
+                .Some(frame) => {
+                    outcome.ok = true
+                    outcome.width = frame.w
+                    outcome.height = frame.h
+                    outcome.preview_pixels = frame.pixels.clone()
+                },
+                .None => {}
+            }
+        } else if job.is_file {
             // A listagem da pasta veio da thread da janela pela costura
             // `Shelf.list_names` (a camada viva depende do `Native`, que não
             // é shareable e não pode ser alcançado deste trabalhador); o
@@ -3553,9 +3898,10 @@ priv fn export_worker(
             }
             let stamp = local_export_stamp()
             let saved: Option<mudae_crop.core.ExportTarget> = try {
-                .Some(mudae_crop.export_png.export_png_to_folder_fs(
+                .Some(mudae_crop.export_waifu.export_png_to_folder_waifu_live(
                     job.folder.clone(), existing, job.source_path.clone(), job.source_name.clone(),
                     stamp, job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
+                    job.waifu_programs.clone(), job.waifu_work_dir.clone(),
                 )?)
             } catch {
                 e => {
@@ -3567,7 +3913,8 @@ priv fn export_worker(
                 .Some(target) => {
                     outcome.ok = true
                     outcome.path = target.path
-                    let (fw, fh) = job.doc.output_size()
+                    let src_info = mudae_crop.core.SourceInfo.still(job.src_w, job.src_h)
+                    let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(job.doc.clone(), src_info)
                     outcome.width = fw
                     outcome.height = fh
                 },
@@ -3575,7 +3922,7 @@ priv fn export_worker(
             }
         } else {
             let estimate: Option<mudae_crop.export_png.PngEstimate> = try {
-                .Some(mudae_crop.export_png.estimate_png_size(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone())?)
+                .Some(mudae_crop.export_waifu.estimate_png_size_waifu_live(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(), job.waifu_programs.clone(), job.waifu_work_dir.clone())?)
             } catch {
                 e => {
                     outcome.error = .Some(e)
@@ -3620,7 +3967,31 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
         .Some(tile) => {
             let tile = tile
             let same = tile.generation == outcome.generation
-            if outcome.is_file {
+            if outcome.is_preview {
+                // Bilhete exato: cancelar avança a sequência (issue #64), e o
+                // resultado tardio cai aqui sem tocar o estado anterior.
+                if same && outcome.seq == tile.waifu_prev_seq && tile.waifu_prev_status == 1u8 {
+                    tile.waifu_prev_applied_seq = outcome.seq
+                    if outcome.ok {
+                        tile.waifu_prev_status = 2u8
+                        tile.waifu_prev_w = outcome.width
+                        tile.waifu_prev_h = outcome.height
+                        tile.waifu_prev_pixels = outcome.preview_pixels.clone()
+                        tile.waifu_prev_error = .None
+                        // O palco mostra o resultado: a prévia guardada vira o
+                        // quadro processado e o sentinela de quadro força o
+                        // reenvio da textura (o gesto seguinte re-renderiza
+                        // a prévia normal por cima, do `source_pixels`).
+                        tile.preview_pixels = outcome.preview_pixels.clone()
+                        tile.preview_w = outcome.width
+                        tile.preview_h = outcome.height
+                        tile.preview_frame = 4000000000u32
+                    } else {
+                        tile.waifu_prev_status = 3u8
+                        tile.waifu_prev_error = outcome.error
+                    }
+                }
+            } else if outcome.is_file {
                 if same && outcome.seq >= tile.exp_applied_seq {
                     tile.exp_applied_seq = outcome.seq
                     if outcome.ok {
@@ -3707,7 +4078,7 @@ pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs 
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.Upscaler, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -3755,6 +4126,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
         .None => "",
     }
     let temp_dir: str = mudae_crop.os.system_temp_dir()
+    state.waifu_work_dir = temp_dir.clone()
+    state.waifu_programs = mudae_crop.os.waifu2x_candidates(waifu_app_dir())
     let dispatch_ns: u64 = 0u64
 
     let first_kind = w.step_host_with(state, mut sh, draw)
@@ -3875,6 +4248,17 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 if export_ready_now {
                     let _ = choose_export_folder(mut state)
                 }
+                changed = true
+            }
+            // Sonda única do waifu2x (issue #64): executa uma vez por sessão
+            // e o cache guarda até a ausência do auxiliar.
+            if state.waifu_probe_requested {
+                state.waifu_probe_requested = false
+                let probe_programs: Vec<str> = state.waifu_programs.clone()
+                let probe_dir: str = state.waifu_work_dir.clone()
+                let current_cache = std.mem.replace(mut state.waifu_probe, mudae_crop.os.ProbeCache.new())
+                let (stored_cache, _) = mudae_crop.os.run_probe_once(move current_cache, probe_programs.view_of(), probe_dir)
+                state.waifu_probe = stored_cache
                 changed = true
             }
             // Linha do tempo (issue #49): os pedidos são executados aqui com
@@ -4023,7 +4407,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             while drain_e_i < drained_e.len() {
                 let outcome_e: ExportOutcome = std.mem.replace(
                     mut drained_e[drain_e_i],
-                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None },
+                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None, is_preview: false, preview_pixels: [] },
                 )
                 drain_e_i += 1u64
                 let gen_e = outcome_e.generation
@@ -4445,11 +4829,62 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                                 pixels: tile.source_pixels.clone(),
                                 src_w: tile.src_w,
                                 src_h: tile.src_h,
+                                is_preview: false,
+                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_work_dir: state.waifu_work_dir.clone(),
                             }
                             state.tile = .Some(tile)
                             diag_log(diag, "estimate dispatched gen=$e_gen seq=${e_job.seq}")
                             let queued_e = std.sync.Channel.send(export_jobs, move e_job)
                             match queued_e {
+                                .Ok(()) => {}
+                                .Err(_) => {}
+                            }
+                            ui.Scene.invalidate(mut w)
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            // "Ver o resultado" waifu2x (issue #64): um pedido por vez, com
+            // o bilhete da sequência que o cancelamento avança.
+            let prev_ready = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.waifu_prev_status == 1u8 && state.waifu_preview_requested,
+                .None => false,
+            }
+            if prev_ready && state.queue.can_dispatch() {
+                let p_gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let ticket_p = mudae_crop.queue.Ticket { generation: p_gen, priority: 2u32 }
+                if state.queue.mark_started(ticket_p) {
+                    let taken_p: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                    match taken_p {
+                        .Some(tile) => {
+                            let tile = tile
+                            tile.waifu_prev_seq += 1u64
+                            let p_job = ExportJob {
+                                generation: p_gen,
+                                seq: tile.waifu_prev_seq,
+                                is_file: false,
+                                folder: "",
+                                existing: [],
+                                source_name: tile.name.clone(),
+                                source_path: tile.source_path.clone(),
+                                doc: tile.doc.clone(),
+                                pixels: tile.source_pixels.clone(),
+                                src_w: tile.src_w,
+                                src_h: tile.src_h,
+                                is_preview: true,
+                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_work_dir: state.waifu_work_dir.clone(),
+                            }
+                            state.waifu_preview_requested = false
+                            state.tile = .Some(tile)
+                            diag_log(diag, "waifu preview dispatched gen=$p_gen seq=${p_job.seq}")
+                            let queued_p = std.sync.Channel.send(export_jobs, move p_job)
+                            match queued_p {
                                 .Ok(()) => {}
                                 .Err(_) => {}
                             }
@@ -4510,6 +4945,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                                 pixels: tile.source_pixels.clone(),
                                 src_w: tile.src_w,
                                 src_h: tile.src_h,
+                                is_preview: false,
+                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_work_dir: state.waifu_work_dir.clone(),
                             }
                             state.has_export_folder = false
                             state.tile = .Some(tile)

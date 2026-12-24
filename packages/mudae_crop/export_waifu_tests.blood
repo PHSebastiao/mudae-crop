@@ -1,0 +1,197 @@
+/// Testes do estágio waifu2x (issue #64) sem janela nem GPU: tamanhos com
+/// escala travando Carta/personalizado e teto de 4096 sobre a saída final,
+/// ordem dos estágios (amostra → waifu2x → nitidez → borda), guarda de
+/// opacidade como erro nomeado, caminho desligado idêntico ao da #48 e os
+/// quadros de animação pela costura.
+namespace mudae_crop.export_waifu_tests
+
+priv fn gradient_pixels(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let r: u8 = if w > 1u32 { ((x * 255u32) / (w - 1u32)).to_u8() } else { 0u8 }
+            let g: u8 = if h > 1u32 { ((y * 255u32) / (w - 1u32)).to_u8() } else { 0u8 }
+            pixels.push(r)
+            pixels.push(g)
+            pixels.push(128u8)
+            pixels.push(alpha)
+        }
+    }
+    pixels
+}
+
+priv fn square_doc(w: u32, h: u32) -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default().normalize(mudae_crop.core.SourceInfo.still(w, h))
+    let out = doc.clone()
+    out.ratio = mudae_crop.core.Ratio.Square
+    out.normalize(mudae_crop.core.SourceInfo.still(w, h))
+}
+
+priv fn with_waifu(doc: mudae_crop.core.Doc, w: u32, h: u32, denoise: u8, scale: u8) -> mudae_crop.core.Doc {
+    mudae_crop.export_waifu.with_upscale(doc, mudae_crop.core.SourceInfo.still(w, h), mudae_crop.core.Upscale { enabled: true, denoise, scale })
+}
+
+test "escala 2x/4x define o tamanho final e trava Carta/personalizado" {
+    let info = mudae_crop.core.SourceInfo.still(100, 80)
+    let base = square_doc(100, 80)
+    let (nat_w, nat_h) = mudae_crop.core.native_size(base.crop.rect)
+
+    let escala2 = with_waifu(base.clone(), 100, 80, 1u8, 2u8)
+    assert mudae_crop.export_waifu.waifu_size_locked(escala2)
+    let (bw, bh, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(escala2.clone(), info)
+    assert (bw, bh) == (nat_w, nat_h)
+    assert (fw, fh) == (nat_w * 2u32, nat_h * 2u32)
+
+    // A saída escolhida (Carta) não vale com o cadeado ligado.
+    let carta = mudae_crop.export_png.with_out_size(escala2.clone(), info, .Card { scale: 1u8 })
+    let (_, _, fw2, fh2) = mudae_crop.export_waifu.waifu_export_sizes(carta, info)
+    assert (fw2, fh2) == (fw, fh)
+
+    // Em 1x a trava solta e volta a valer a saída escolhida.
+    let escala1 = with_waifu(base.clone(), 100, 80, 1u8, 1u8)
+    assert !mudae_crop.export_waifu.waifu_size_locked(escala1)
+    let (bw1, bh1, fw1, fh1) = mudae_crop.export_waifu.waifu_export_sizes(escala1, info)
+    assert (bw1, bh1, fw1, fh1) == (nat_w, nat_h, nat_w, nat_h)
+
+    // Desligado, idem.
+    let off = mudae_crop.export_waifu.toggle_waifu(escala2.clone(), info)
+    assert !off.upscale.enabled
+    assert !mudae_crop.export_waifu.waifu_size_locked(off)
+}
+
+test "o teto de 4096 continua valendo sobre a saída final em 4x" {
+    let info = mudae_crop.core.SourceInfo.still(3000, 3000)
+    let big = with_waifu(square_doc(3000, 3000), 3000, 3000, 0u8, 4u8)
+    let (bw, bh, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(big, info)
+    assert fw <= 4096u32 && fh <= 4096u32
+    assert fw == bw * 4u32 && fh == bh * 4u32
+    assert bw < 3000u32
+    assert mudae_crop.export_png.check_export_dimensions(fw, fh) is .None
+}
+
+test "ordem dos estágios: waifu2x amplia, nitidez atua, borda fecha exata" {
+    let (w, h) = (24u32, 18u32)
+    let doc = square_doc(w, h)
+    doc.border = mudae_crop.core.Border { color: mudae_crop.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }, width: 2u32 }
+    doc.sharpness = 80u8
+    let waifu = with_waifu(doc.clone(), w, h, 2u8, 2u8)
+    let info = mudae_crop.core.SourceInfo.still(w, h)
+    let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(waifu.clone(), info)
+
+    let up = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let encoded = mudae_crop.export_waifu.render_export_png_waifu(mut up, gradient_pixels(w, h, 255u8), w, h, waifu.clone())?
+    assert encoded.width == fw && encoded.height == fh
+    let decoded = image.decode(encoded.bytes.view_of(), image.Caps.default())?
+    assert decoded.w == fw && decoded.h == fh
+    // Borda por último: o canto é a cor exata pedida, sem ter passado pelo waifu2x.
+    assert decoded.pixels[0] == 10u8 && decoded.pixels[1] == 20u8 && decoded.pixels[2] == 30u8 && decoded.pixels[3] == 255u8
+    let corner: u64 = ((fh - 1u32).to_u64() * fw.to_u64()) * 4u64
+    assert decoded.pixels[corner] == 10u8 && decoded.pixels[corner + 2u64] == 30u8
+
+    // Nitidez depois do waifu2x: o miolo difere do mesmo quadro sem nitidez.
+    let sem_nitidez = waifu.clone()
+    sem_nitidez.sharpness = 0u8
+    let up2 = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let encoded2 = mudae_crop.export_waifu.render_export_png_waifu(mut up2, gradient_pixels(w, h, 255u8), w, h, sem_nitidez)?
+    let decoded2 = image.decode(encoded2.bytes.view_of(), image.Caps.default())?
+    assert mudae_crop.export_png.max_channel_diff(decoded.pixels.view_of(), decoded2.pixels.view_of()) > 0u32
+}
+
+/// Up­scaler falso que devolve transparência: a guarda tem de virar erro.
+pub struct TransparentUpscaler {
+}
+
+impl mudae_crop.export_waifu.FrameUpscaler for TransparentUpscaler {
+    fn waifu_apply(mut up: Self, move frame: mudae_crop.os.UpscaledFrame, denoise: u8, scale: u8) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError } {
+        let _ = up
+        let _ = denoise
+        let factor: u32 = mudae_crop.os.waifu_normalized_scale(scale).to_u32()
+        let out_w = frame.w * factor
+        let out_h = frame.h * factor
+        let solid: Vec<u8> = Vec.filled(out_w.to_u64() * out_h.to_u64() * 4u64, 0u8)
+        mudae_crop.os.UpscaledFrame { w: out_w, h: out_h, pixels: solid }
+    }
+}
+
+/// Up­scaler falso que devolve o tamanho errado: falha, nunca arquivo torto.
+pub struct WrongSizeUpscaler {
+}
+
+impl mudae_crop.export_waifu.FrameUpscaler for WrongSizeUpscaler {
+    fn waifu_apply(mut up: Self, move frame: mudae_crop.os.UpscaledFrame, denoise: u8, scale: u8) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError } {
+        let _ = up
+        let _ = denoise
+        let _ = scale
+        frame
+    }
+}
+
+test "guarda de opacidade: saída transparente vira WaifuOpacityLost, não arquivo" {
+    let doc = with_waifu(square_doc(20, 16), 20, 16, 0u8, 2u8)
+    let transparent: Option<mudae_crop.export_png.ExportError> = try {
+        let _ = mudae_crop.export_waifu.render_export_png_waifu(mut TransparentUpscaler {}, gradient_pixels(20, 16, 255u8), 20, 16, doc.clone())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert transparent == .Some(.WaifuOpacityLost)
+
+    let wrong: Option<mudae_crop.export_png.ExportError> = try {
+        let _ = mudae_crop.export_waifu.render_export_png_waifu(mut WrongSizeUpscaler {}, gradient_pixels(20, 16, 255u8), 20, 16, doc.clone())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert wrong == .Some(.WaifuFailed)
+
+    // Entrada já transparente não dispara a guarda: o alfa passa.
+    let alpha_doc = with_waifu(square_doc(20, 16), 20, 16, 0u8, 1u8)
+    let near = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let encoded = mudae_crop.export_waifu.render_export_png_waifu(mut near, gradient_pixels(20, 16, 128u8), 20, 16, alpha_doc)?
+    assert encoded.width > 0u32
+}
+
+test "desligado, a exportação é a da #48 pixel a pixel" {
+    let doc = square_doc(32, 24)
+    doc.sharpness = 40u8
+    doc.border.width = 1u32
+    let plain = mudae_crop.export_png.render_export_png(gradient_pixels(32, 24, 255u8), 32, 24, doc.clone())?
+    let near = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let waifu_off = mudae_crop.export_waifu.render_export_png_waifu(mut near, gradient_pixels(32, 24, 255u8), 32, 24, doc)?
+    assert waifu_off.width == plain.width && waifu_off.height == plain.height
+    let a = image.decode(plain.bytes.view_of(), image.Caps.default())?
+    let b = image.decode(waifu_off.bytes.view_of(), image.Caps.default())?
+    assert mudae_crop.export_png.max_channel_diff(a.pixels.view_of(), b.pixels.view_of()) == 0u32
+}
+
+test "1x com ruído mantém dimensões e aplica o estágio" {
+    let doc = with_waifu(square_doc(18, 14), 18, 14, 3u8, 1u8)
+    let near = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let frame = mudae_crop.export_waifu.render_waifu_preview(mut near, gradient_pixels(18, 14, 255u8), 18, 14, doc.clone())?
+    let (bw, bh, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(doc, mudae_crop.core.SourceInfo.still(18, 14))
+    assert (frame.w, frame.h) == (fw, fh)
+    assert (bw, bh) == (fw, fh)
+}
+
+test "animação pela costura: quadros na ordem, cada um ampliado" {
+    let f0 = mudae_crop.os.UpscaledFrame { w: 2u32, h: 1u32, pixels: [255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8].to_vec() }
+    let f1 = mudae_crop.os.UpscaledFrame { w: 2u32, h: 1u32, pixels: [0u8, 0u8, 255u8, 255u8, 0u8, 255u8, 0u8, 255u8].to_vec() }
+    let frames: Vec<mudae_crop.os.UpscaledFrame> = []
+    frames.push(move f0)
+    frames.push(move f1)
+    let near = mudae_crop.export_waifu.NearestFrameUpscaler.new()
+    let out = mudae_crop.export_waifu.waifu_animation_frames(mut near, frames, 0u8, 2u8)?
+    assert out.len() == 2u64
+    assert out[0].w == 4u32 && out[0].pixels[0] == 255u8 && out[0].pixels[1] == 0u8
+    assert out[1].w == 4u32 && out[1].pixels[0] == 0u8 && out[1].pixels[2] == 255u8
+}
+
+test "erros do os viram códigos do app e mapeiam para chaves existentes" {
+    assert mudae_crop.export_waifu.waifu_error_of(.Missing) == .WaifuUnavailable
+    assert mudae_crop.export_waifu.waifu_error_of(.OpacityLost) == .WaifuOpacityLost
+    assert mudae_crop.export_waifu.waifu_error_of(.Invalid) == .WaifuFailed
+    assert mudae_crop.export_waifu.waifu_error_of(.Failed { message: "x" }) == .WaifuFailed
+    assert mudae_crop.i18n.export_error_key(.WaifuUnavailable) == .WaifuHelperMissing
+    assert mudae_crop.i18n.export_error_key(.WaifuOpacityLost) == .WaifuOpacityLost
+    assert mudae_crop.i18n.export_error_key(.WaifuFailed) == .Waifu2xFailed
+}

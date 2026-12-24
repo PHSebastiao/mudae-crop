@@ -209,7 +209,10 @@ priv fn save_ok(
         | mudae_crop.export_png.ExportError.RenameFailed
         | mudae_crop.export_png.ExportError.AlreadyExists
         | mudae_crop.export_png.ExportError.InvalidSource
-        | mudae_crop.export_png.ExportError.FolderUnavailable => .None,
+        | mudae_crop.export_png.ExportError.FolderUnavailable
+        | mudae_crop.export_png.ExportError.WaifuUnavailable
+        | mudae_crop.export_png.ExportError.WaifuFailed
+        | mudae_crop.export_png.ExportError.WaifuOpacityLost => .None,
     }
 }
 

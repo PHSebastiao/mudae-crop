@@ -662,5 +662,11 @@ priv fn es(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Con una imagen lista, el borde y la paleta estarán aquí.",
+        // --- waifu2x y vista previa del resultado (issue #64) ---
+        .WaifuPreviewButton => "Ver el resultado",
+        .WaifuPreviewRunning => "Generando el resultado con waifu2x…",
+        .WaifuPreviewDone => "Resultado waifu2x: {width}×{height}",
+        .WaifuOpacityLost => "La salida de waifu2x introdujo transparencia en una imagen opaca. Intenta exportar de nuevo.",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan no se encontró en la carpeta de la app ni en el PATH. Instala waifu2x para este sistema o desactívalo; el resto del editor sigue funcionando.",
     }
 }

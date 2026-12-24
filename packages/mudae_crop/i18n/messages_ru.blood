@@ -662,5 +662,11 @@ priv fn ru(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Когда изображение будет готово, здесь появятся рамка и палитра.",
+        // --- waifu2x и предпросмотр результата (issue #64) ---
+        .WaifuPreviewButton => "Показать результат",
+        .WaifuPreviewRunning => "Создание результата waifu2x…",
+        .WaifuPreviewDone => "Результат waifu2x: {width}×{height}",
+        .WaifuOpacityLost => "Результат waifu2x добавил прозрачность непрозрачному изображению. Попробуйте экспортировать ещё раз.",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan не найден ни в папке приложения, ни в PATH. Установите waifu2x для этой системы или выключите его; остальной редактор продолжит работу.",
     }
 }

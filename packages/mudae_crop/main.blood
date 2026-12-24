@@ -419,6 +419,7 @@ pub fn main() -> u8 {
             mudae_crop.os.Shelf.Live,
             std.sys.Clock.Live,
             mudae_crop.os.Http.Live,
+            mudae_crop.os.Upscaler.Live,
             mudae_crop.app.HostPostSys,
             std.tasks.Tasks = std.tasks.PoolTasks,
         } {

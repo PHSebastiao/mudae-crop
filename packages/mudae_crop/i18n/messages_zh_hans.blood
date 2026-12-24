@@ -662,5 +662,11 @@ priv fn zh_hans(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "图像就绪后，边框和调色板将显示在这里。",
+        // --- waifu2x 与预览结果（issue #64）---
+        .WaifuPreviewButton => "预览结果",
+        .WaifuPreviewRunning => "正在用 waifu2x 生成结果…",
+        .WaifuPreviewDone => "waifu2x 结果：{width}×{height}",
+        .WaifuOpacityLost => "waifu2x 的输出给不透明图像引入了透明度。请重新导出。",
+        .WaifuHelperMissing => "在应用文件夹和 PATH 中都没有找到 waifu2x-ncnn-vulkan。请为此系统安装 waifu2x 或将其关闭；编辑器的其他功能仍可使用。",
     }
 }

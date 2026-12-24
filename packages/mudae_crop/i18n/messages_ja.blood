@@ -662,5 +662,11 @@ priv fn ja(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "画像の準備ができると、境界線とパレットがここに表示されます。",
+        // --- waifu2x と結果のプレビュー (issue #64) ---
+        .WaifuPreviewButton => "結果を見る",
+        .WaifuPreviewRunning => "waifu2x で結果を生成中…",
+        .WaifuPreviewDone => "waifu2x の結果: {width}×{height}",
+        .WaifuOpacityLost => "waifu2x の出力が不透明な画像に透明度を加えました。もう一度エクスポートしてください。",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan がアプリのフォルダにも PATH にも見つかりません。このシステム用の waifu2x をインストールするか、オフにしてください。エディターの他の機能は動作し続けます。",
     }
 }

@@ -1,0 +1,554 @@
+/// `Upscaler` (spec §4/§11/§13, issue #64): o waifu2x atrás de um serviço,
+/// no molde das costuras do pacote (`Runner`/`NativeDialogs`/`Http`).
+///
+/// - Programa auxiliar opcional `waifu2x-ncnn-vulkan` (versões Windows e
+///   Linux; conferido na 20250915), procurado na pasta do app e depois no
+///   PATH. Ausente, o serviço responde `Missing` e o resto do app segue;
+///   quem chama mostra a explicação de instalação (chave de i18n do app).
+/// - Bloco fixo de 128 px (`-t 128`): o automático deixa áreas transparentes.
+/// - Escala 1×/2×/4× e ruído 0..3, normalizados aqui (a fonte da verdade dos
+///   campos é o `Doc` do núcleo, issue #35).
+/// - Sonda de 32×32 (`probe`, uma vez — o cache mora em `ProbeCache` e quem
+///   chama o guarda) antes do primeiro uso de verdade.
+/// - Guarda de opacidade: entrada opaca cuja saída ganha transparência é
+///   `OpacityLost`, nunca um quadro em branco silencioso.
+/// - Animações: `upscale_folder` manda os quadros em pasta numa execução só.
+///
+/// Camada de teste (`Upscaler.Test`): vizinho mais próximo sobre os pixels e
+/// a sonda sempre disponível — cobre a semântica sem GPU nem binário.
+/// Camada viva (`Upscaler.Live`): escreve PNGs temporários, chama o auxiliar
+/// pelo `Runner` e decodifica a saída conferindo dimensões e opacidade.
+namespace mudae_crop.os
+
+/// Nome do programa auxiliar (spec §11), sem extensão: no Windows a
+/// candidata local ganha `.exe` (ver `waifu2x_candidates`).
+pub const WAIFU2X_PROGRAM: str = "waifu2x-ncnn-vulkan"
+
+/// Lado do bloco de processamento, fixo em 128 px (spec §11).
+pub const WAIFU2X_BLOCK: u32 = 128u32
+
+/// Lado da imagem da sonda única de 32×32 (spec §11).
+pub const PROBE_SIDE: u32 = 32u32
+
+/// Quadro RGBA8 para o serviço: dimensões e pixels retos, sem estado.
+pub struct UpscaledFrame {
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+/// Resultado da sonda do auxiliar, cacheável por `ProbeCache`.
+@derive(Eq, Show)
+pub enum ProbeState {
+    /// O auxiliar rodou a sonda de 32×32 e devolveu um quadro são.
+    Available
+    /// Nem a candidata local nem o PATH têm o programa.
+    Missing
+    /// O programa existe mas a sonda falhou (sem GPU Vulkan, por exemplo).
+    Failed { message: str }
+}
+
+/// Erro do `Upscaler`, como código pequeno: o app traduz cada variante.
+@derive(Eq, Show)
+pub enum UpscaleError {
+    /// O auxiliar não foi encontrado (pasta do app nem PATH).
+    Missing
+    /// A saída introduziu transparência numa entrada opaca.
+    OpacityLost
+    /// O auxiliar rodou e falhou, ou a saída não é o quadro esperado.
+    Failed { message: str }
+    /// Dimensões ou pixels inválidos para processar.
+    Invalid
+}
+
+/// O waifu2x como serviço do sistema (spec §4). `programs` são as candidatas
+/// em ordem (pasta do app, depois PATH); a camada viva tenta cada uma até o
+/// programa de fato começar. `work_dir` é a pasta temporária dos PNGs de
+/// ida/volta da camada viva (a de teste a ignora).
+pub service Upscaler {
+    fn probe(programs: [str], work_dir: str) -> ProbeState
+    fn upscale_frame(move frame: UpscaledFrame, denoise: u8, scale: u8, programs: [str], work_dir: str) -> UpscaledFrame fails { UpscaleError }
+    fn upscale_folder(in_dir: str, out_dir: str, denoise: u8, scale: u8, programs: [str]) -> () fails { UpscaleError }
+}
+
+/// Escala normalizada nos degraus do waifu2x: 1, 2 ou 4.
+pub fn waifu_normalized_scale(scale: u8) -> u8 {
+    if scale <= 1u8 { 1u8 } else if scale <= 2u8 { 2u8 } else { 4u8 }
+}
+
+/// Ruído normalizado em 0..=3.
+pub fn waifu_normalized_denoise(denoise: u8) -> u8 {
+    if denoise > 3u8 { 3u8 } else { denoise }
+}
+
+/// Candidatas ao auxiliar, na ordem da spec §13: pasta do app (`.exe` no
+/// Windows vem junto, inofensivo no Linux onde esse arquivo não existe) e
+/// por fim o nome puro, resolvido pelo PATH pelo `Runner`.
+pub fn waifu2x_candidates(app_dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if app_dir.len() > 0u64 {
+        let base: str = if app_dir.ends_with("/") || app_dir.ends_with("\\") {
+            app_dir.clone()
+        } else {
+            "$app_dir/".clone()
+        }
+        out.push("${base}waifu2x-ncnn-vulkan")
+        out.push("${base}waifu2x-ncnn-vulkan.exe")
+    }
+    out.push(WAIFU2X_PROGRAM.clone())
+    out
+}
+
+/// Pasta de modelos (`-m`) para uma candidata achada na pasta do app: os
+/// pacotes oficiais trazem `models/` ao lado do executável. Candidata do
+/// PATH não ganha `-m` (vale o padrão do programa, `"models"` relativo ao
+/// executável dele).
+pub fn waifu2x_model_dir(program: str, app_dir: str) -> str {
+    if app_dir.len() == 0u64 { return "" }
+    let local: str = "${app_dir}/waifu2x-ncnn-vulkan".clone()
+    let local_exe: str = "${app_dir}/waifu2x-ncnn-vulkan.exe".clone()
+    let local_bs: str = "${app_dir}\\waifu2x-ncnn-vulkan".clone()
+    if program == local || program == local_exe || program == local_bs {
+        return "${app_dir}/models".clone()
+    }
+    ""
+}
+
+/// Argumentos de um quadro: modelo (pasta `-m`, quando há), escala, ruído e
+/// o bloco fixo de 128 px. A ordem é a do programa oficial.
+pub fn waifu2x_args(
+    input_path: str,
+    output_path: str,
+    denoise: u8,
+    scale: u8,
+    model_dir: str,
+) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("-i")
+    args.push(input_path.clone())
+    args.push("-o")
+    args.push(output_path.clone())
+    args.push("-n")
+    args.push("${waifu_normalized_denoise(denoise)}")
+    args.push("-s")
+    args.push("${waifu_normalized_scale(scale)}")
+    args.push("-t")
+    args.push("${WAIFU2X_BLOCK}")
+    if model_dir.len() > 0u64 {
+        args.push("-m")
+        args.push(model_dir.clone())
+    }
+    args
+}
+
+/// Argumentos da pasta de quadros de uma animação: os mesmos, com pastas em
+/// `-i`/`-o` — uma execução só para todos os quadros (spec §11).
+pub fn waifu2x_folder_args(
+    in_dir: str,
+    out_dir: str,
+    denoise: u8,
+    scale: u8,
+    model_dir: str,
+) -> Vec<str> {
+    waifu2x_args(in_dir, out_dir, denoise, scale, model_dir)
+}
+
+/// `true` quando todo pixel é opaco (alfa 255). Comprimento quebrado não é
+/// opaco: a guarda nunca aprova um raster inválido por acidente.
+pub fn frame_is_opaque(pixels: [u8]) -> bool {
+    if pixels.len() % 4u64 != 0u64 { return false }
+    let i: u64 = 3u64
+    while i < pixels.len() {
+        if pixels[i] != 255u8 { return false }
+        i += 4u64
+    }
+    true
+}
+
+/// A guarda da spec §11: `true` quando a saída perdeu a opacidade que a
+/// entrada tinha. Entrada já transparente não dispara a guarda.
+pub fn opacity_lost(input_opaque: bool, output: [u8]) -> bool {
+    input_opaque && !frame_is_opaque(output)
+}
+
+/// Ampliação por vizinho mais próximo (a camada de teste do serviço):
+/// escala 1 devolve uma cópia fiel; 2×/4× repetem cada pixel num bloco.
+pub fn nearest_expand(w: u32, h: u32, pixels: [u8], scale: u8) -> Option<UpscaledFrame> {
+    if w == 0u32 || h == 0u32 { return .None }
+    if pixels.len() != w.to_u64() * h.to_u64() * 4u64 { return .None }
+    let factor: u32 = waifu_normalized_scale(scale).to_u32()
+    let out_w = w * factor
+    let out_h = h * factor
+    let out: Vec<u8> = []
+    let oy: u32 = 0u32
+    while oy < out_h {
+        let sy: u32 = oy / factor
+        let ox: u32 = 0u32
+        while ox < out_w {
+            let sx: u32 = ox / factor
+            let at: u64 = (sy.to_u64() * w.to_u64() + sx.to_u64()) * 4u64
+            out.push(pixels[at])
+            out.push(pixels[at + 1u64])
+            out.push(pixels[at + 2u64])
+            out.push(pixels[at + 3u64])
+            ox += 1u32
+        }
+        oy += 1u32
+    }
+    .Some(UpscaledFrame { w: out_w, h: out_h, pixels: out })
+}
+
+/// Aplica a camada de teste a um quadro, com a guarda de opacidade da spec:
+/// entrada opaca e saída transparente viram `OpacityLost`, nunca silêncio.
+pub fn upscale_frame_test(move frame: UpscaledFrame, scale: u8) -> UpscaledFrame fails { UpscaleError } {
+    let input_opaque = frame_is_opaque(frame.pixels.view_of())
+    let (w, h) = (frame.w, frame.h)
+    match nearest_expand(w, h, frame.pixels.view_of(), scale) {
+        .Some(out) => {
+            if opacity_lost(input_opaque, out.pixels.view_of()) {
+                fail .OpacityLost
+            }
+            out
+        },
+        .None => fail .Invalid,
+    }
+}
+
+/// Cache da sonda única: a spec sonda uma vez, na primeira abertura da
+/// seção, e não a cada boot nem a cada uso. Quem chama guarda este valor
+/// no estado da sessão e só roda a sonda quando `cached` é `None`.
+pub struct ProbeCache {
+    pub state: Option<ProbeState>
+}
+
+pub fn ProbeCache.new() -> ProbeCache {
+    ProbeCache { state: .None }
+}
+
+/// Sonda uma vez: devolve o cache sem chamar o serviço quando já sondado;
+/// na primeira vez chama `Upscaler.probe` e guarda o resultado para sempre
+/// (inclusive uma ausência — re-sondar a cada abertura era o defeito do
+/// original que a spec §11 manda não repetir).
+pub fn run_probe_once(move cache: ProbeCache, programs: [str], work_dir: str) -> (ProbeCache, ProbeState) needs { Upscaler } {
+    match cache.state {
+        .Some(state) => {
+            let kept = state.clone()
+            (ProbeCache { state: .Some(kept) }, state)
+        },
+        .None => {
+            let state = Upscaler.probe(programs.clone(), work_dir.clone())
+            (ProbeCache { state: .Some(state.clone()) }, state)
+        },
+    }
+}
+
+/// Camada de teste do `Upscaler`: vizinho mais próximo, sonda disponível.
+/// É a semântica que os testes do app exercitam sem GPU nem binário.
+pub layer Upscaler.Test: Upscaler needs { std.sys.Fs } {
+    fn probe(programs: [str], work_dir: str) -> ProbeState {
+        let _ = programs
+        let _ = work_dir
+        .Available
+    }
+
+    fn upscale_frame(move frame: UpscaledFrame, denoise: u8, scale: u8, programs: [str], work_dir: str) -> UpscaledFrame fails { UpscaleError } {
+        let _ = denoise
+        let _ = programs
+        let _ = work_dir
+        upscale_frame_test(move frame, scale)?
+    }
+
+    fn upscale_folder(in_dir: str, out_dir: str, denoise: u8, scale: u8, programs: [str]) -> () fails { UpscaleError } {
+        let _ = denoise
+        let _ = programs
+        let created: bool = try {
+            std.sys.Fs.make_dir_all(out_dir.clone())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !created {
+            fail .Failed { message: "could not create output folder: $out_dir" }
+        }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(in_dir.clone())?
+        } catch {
+            std.sys.IoError { .. } => fail .Failed { message: "could not list frames folder: $in_dir" },
+        }
+        for entry in entries.view_of() {
+            if entry.kind is .Dir { continue }
+            let in_path: str = "$in_dir/${entry.name}".clone()
+            let bytes: Vec<u8> = try {
+                std.sys.Fs.read(in_path)?
+            } catch {
+                std.sys.IoError { .. } => fail .Failed { message: "could not read frame: $in_path" },
+            }
+            let decoded: Option<image.Image> = try {
+                .Some(image.decode(bytes.view_of(), image.Caps.default())?)
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+            }
+            match decoded {
+                .Some(img) => {
+                    let frame = UpscaledFrame { w: img.w, h: img.h, pixels: img.pixels }
+                    let up = upscale_frame_test(move frame, scale)?
+                    let encoded: Vec<u8> = try {
+                        image.png_encode(image.Image { w: up.w, h: up.h, pixels: up.pixels })?
+                    } catch {
+                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail .Failed { message: "could not encode enlarged frame" },
+                    }
+                    let out_path: str = "$out_dir/${entry.name}".clone()
+                    let wrote: bool = try {
+                        std.sys.Fs.write(out_path, encoded)?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                    if !wrote {
+                        fail .Failed { message: "could not write enlarged frame" }
+                    }
+                },
+                .None => fail .Failed { message: "unreadable frame in folder: $in_path" },
+            }
+        }
+    }
+}
+
+priv fn waifu_temp_paths(work_dir: str, tag: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    let pid: str = "${std.sys.Process.pid()}"
+    let dir: str = if work_dir.len() > 0u64 { work_dir.clone() } else { "." }
+    let base: str = if dir.ends_with("/") { dir.clone() } else { "$dir/".clone() }
+    let i: u64 = 0u64
+    loop {
+        let in_path: str = "${base}mudae-waifu-$tag-$pid-$i-in.png".clone()
+        let out_path: str = "${base}mudae-waifu-$tag-$pid-$i-out.png".clone()
+        let taken: bool = try {
+            std.sys.Fs.exists(in_path.clone())?
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        if !taken { return (in_path, out_path) }
+        i += 1u64
+        if i > 1000u64 { return (in_path, out_path) }
+    }
+}
+
+priv fn waifu_remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn waifu_encode_png(move frame: UpscaledFrame) -> Option<Vec<u8>> {
+    try {
+        .Some(image.png_encode(image.Image { w: frame.w, h: frame.h, pixels: frame.pixels })?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+    }
+}
+
+priv fn waifu_decode_png(bytes: [u8]) -> Option<UpscaledFrame> {
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(bytes, image.Caps.default())?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+    }
+    match decoded {
+        .Some(img) => .Some(UpscaledFrame { w: img.w, h: img.h, pixels: img.pixels }),
+        .None => .None,
+    }
+}
+
+priv fn waifu_write_frame(path: str, move frame: UpscaledFrame) -> bool needs { std.sys.Fs } {
+    match waifu_encode_png(move frame) {
+        .Some(bytes) => try {
+            std.sys.Fs.write(path, bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        },
+        .None => false,
+    }
+}
+
+priv fn waifu_read_frame(path: str) -> Option<UpscaledFrame> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match bytes {
+        .Some(data) => waifu_decode_png(data.view_of()),
+        .None => .None,
+    }
+}
+
+/// Mensagem curta de um `CmdOutcome` que não produziu saída.
+priv fn waifu_outcome_message(program: str, outcome: CmdOutcome) -> str {
+    let detail: Option<str> = try {
+        .Some(std.text.from_utf8(outcome.stderr)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match detail {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.len() > 0u64 {
+                return "$program failed with code ${outcome.code}: $trimmed".clone()
+            }
+            "$program failed with code ${outcome.code}".clone()
+        },
+        .None => "$program failed with code ${outcome.code}".clone(),
+    }
+}
+
+/// Camada viva do `Upscaler`: PNGs temporários + o auxiliar pelo `Runner`.
+/// A primeira candidata que de fato começa e termina bem vence; todas sem
+/// começar são `Missing`, término ruim é `Failed` com a saída do programa.
+pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } {
+    fn probe(programs: [str], work_dir: str) -> ProbeState {
+        let probe_pixels: Vec<u8> = []
+        let y: u32 = 0u32
+        while y < PROBE_SIDE {
+            let x: u32 = 0u32
+            while x < PROBE_SIDE {
+                probe_pixels.push((x * 8u32).to_u8())
+                probe_pixels.push((y * 8u32).to_u8())
+                probe_pixels.push(128u8)
+                probe_pixels.push(255u8)
+                x += 1u32
+            }
+            y += 1u32
+        }
+        let frame = UpscaledFrame { w: PROBE_SIDE, h: PROBE_SIDE, pixels: probe_pixels }
+        let (in_path, out_path) = waifu_temp_paths(work_dir.clone(), "probe")
+        if !waifu_write_frame(in_path, frame) {
+            return .Failed { message: "could not write the waifu2x probe image" }
+        }
+        let any_spawned = false
+        let last_message: str = ""
+        let state: ProbeState = .Missing
+        let program_list: Vec<str> = programs.to_vec()
+        for program in program_list.view_of() {
+            let args = waifu2x_args(in_path, out_path, 0u8, 1u8, "")
+            let outcome = Runner.run(program, args.view_of())
+            if outcome.spawn_failed { continue }
+            any_spawned = true
+            if outcome.code != 0i64 {
+                last_message = waifu_outcome_message(program, outcome)
+                continue
+            }
+            match waifu_read_frame(out_path) {
+                .Some(got) => {
+                    if got.w == PROBE_SIDE && got.h == PROBE_SIDE && frame_is_opaque(got.pixels.view_of()) {
+                        state = .Available
+                    } else {
+                        last_message = "$program returned an unexpected probe image"
+                    }
+                },
+                .None => {
+                    last_message = "$program produced no readable probe image"
+                },
+            }
+            if state is .Available { break }
+        }
+        waifu_remove_quiet(in_path)
+        waifu_remove_quiet(out_path)
+        if state is .Available { return state }
+        if any_spawned {
+            .Failed { message: last_message }
+        } else {
+            .Missing
+        }
+    }
+
+    fn upscale_frame(move frame: UpscaledFrame, denoise: u8, scale: u8, programs: [str], work_dir: str) -> UpscaledFrame fails { UpscaleError } {
+        let factor: u32 = waifu_normalized_scale(scale).to_u32()
+        if frame.w == 0u32 || frame.h == 0u32
+            || frame.pixels.len() != frame.w.to_u64() * frame.h.to_u64() * 4u64 {
+            fail .Invalid
+        }
+        let input_opaque = frame_is_opaque(frame.pixels.view_of())
+        let expect_w = frame.w * factor
+        let expect_h = frame.h * factor
+        let (in_path, out_path) = waifu_temp_paths(work_dir.clone(), "frame")
+        if !waifu_write_frame(in_path, move frame) {
+            fail .Failed { message: "could not write the image for waifu2x" }
+        }
+        let any_spawned = false
+        let last_message: str = ""
+        let result: Option<UpscaledFrame> = .None
+        let program_list: Vec<str> = programs.to_vec()
+        for program in program_list.view_of() {
+            let args = waifu2x_args(in_path, out_path, denoise, scale, "")
+            let outcome = Runner.run(program, args.view_of())
+            if outcome.spawn_failed { continue }
+            any_spawned = true
+            if outcome.code != 0i64 {
+                last_message = waifu_outcome_message(program, outcome)
+                continue
+            }
+            match waifu_read_frame(out_path) {
+                .Some(got) => {
+                    if got.w != expect_w || got.h != expect_h {
+                        last_message = "$program returned ${got.w}x${got.h}, expected ${expect_w}x${expect_h}"
+                        continue
+                    }
+                    if opacity_lost(input_opaque, got.pixels.view_of()) {
+                        waifu_remove_quiet(in_path)
+                        waifu_remove_quiet(out_path)
+                        fail .OpacityLost
+                    }
+                    result = .Some(got)
+                    break
+                },
+                .None => {
+                    last_message = "$program produced no readable image"
+                },
+            }
+        }
+        waifu_remove_quiet(in_path)
+        waifu_remove_quiet(out_path)
+        match result {
+            .Some(done) => done,
+            .None => {
+                if any_spawned {
+                    fail .Failed { message: last_message }
+                } else {
+                    fail .Missing
+                }
+            },
+        }
+    }
+
+    fn upscale_folder(in_dir: str, out_dir: str, denoise: u8, scale: u8, programs: [str]) -> () fails { UpscaleError } {
+        let created: bool = try {
+            std.sys.Fs.make_dir_all(out_dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !created {
+            fail .Failed { message: "could not create output folder: $out_dir" }
+        }
+        let any_spawned = false
+        let last_message: str = ""
+        let program_list: Vec<str> = programs.to_vec()
+        for program in program_list.view_of() {
+            let args = waifu2x_folder_args(in_dir, out_dir, denoise, scale, "")
+            let outcome = Runner.run(program, args.view_of())
+            if outcome.spawn_failed { continue }
+            any_spawned = true
+            if outcome.code == 0i64 { return }
+            last_message = waifu_outcome_message(program, outcome)
+        }
+        if any_spawned {
+            fail .Failed { message: last_message }
+        } else {
+            fail .Missing
+        }
+    }
+}
