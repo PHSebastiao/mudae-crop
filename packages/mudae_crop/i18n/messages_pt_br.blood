@@ -713,5 +713,25 @@ priv fn pt_br(key: Key) -> str {
         .ExportAllMissing => "Faltaram: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Cancelar importações",
+        // --- settings, shortcuts and tour (issue #65) ---
+        .SettingsReducedMotionLabel => "Movimento reduzido",
+        .SettingsReducedMotionHint => "Aplica na hora: transições de geometria param, sem reiniciar.",
+        .ShortcutsBoardSection => "Prancheta e histórico",
+        .ShortcutsUndoKey => "Ctrl+Z",
+        .ShortcutsUndo => "Desfazer a última mudança",
+        .ShortcutsRedoKey => "Ctrl+Shift+Z / Ctrl+Y",
+        .ShortcutsRedo => "Refazer",
+        .ShortcutsFitKey => "Ctrl+0",
+        .ShortcutsFit => "Enquadrar a prancheta na área visível",
+        .ShortcutsTabsKey => "Ctrl+Tab / Ctrl+Shift+Tab",
+        .ShortcutsTabs => "Trocar o bloco ativo",
+        .ShortcutsRemoveKey => "Delete",
+        .ShortcutsRemove => "Remover o bloco ativo",
+        .TourSkip => "Pular tour",
+        .TourProgress => "Passo {step} de {total}",
+        .TourPathTitle => "Barra de caminho",
+        .TourPathBody => "Cole um link ou digite um caminho local e aperte Abrir — a imagem entra na prancheta. Ctrl+O abre o diálogo e Ctrl+V cola.",
+        .TourBoardTitle => "A prancheta",
+        .TourBoardBody => "Cada imagem aberta vira um bloco. Ctrl+Tab troca entre eles, Ctrl+0 enquadra todos e Delete remove o ativo.",
     }
 }

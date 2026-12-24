@@ -136,6 +136,19 @@ pub enum Msg {
     UploadPrivacyCycle
     UploadSamePostToggle
     UploadCreditToggle
+    /// Configurações, atalhos e tour (issue #65): abrir/fechar os painéis,
+    /// trocar o idioma ao vivo, o movimento reduzido e o passo do tour.
+    OpenSettings
+    CloseSettings
+    OpenShortcuts
+    CloseShortcuts
+    CloseTopOverlay
+    SetLanguage(mudae_crop.i18n.Locale)
+    ReducedMotionToggle
+    OpenTour
+    TourNext
+    TourBack
+    TourSkip
 
 }
 
@@ -549,6 +562,18 @@ pub struct State {
     pub upload_same_post: bool
     pub upload_session_post_id: str
     pub upload_copy_link: str
+    /// Configurações, atalhos e tour (issue #65): painéis abertos, passo do
+    /// tour, movimento reduzido vigente e as `Settings` do core espelhadas
+    /// no estado — toda mudança nelas marca `settings_save_requested` para o
+    /// laço gravar o `settings.json` (a tela não toca em disco).
+    pub settings_open: bool
+    pub shortcuts_open: bool
+    pub tour_open: bool
+    pub tour_step: u64
+    pub reduced_motion: bool
+    pub core_settings: mudae_crop.core.Settings
+    pub settings_path: str
+    pub settings_save_requested: bool
 
 }
 
@@ -623,6 +648,14 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         upload_same_post: false,
         upload_session_post_id: "",
         upload_copy_link: "",
+        settings_open: false,
+        shortcuts_open: false,
+        tour_open: false,
+        tour_step: 0u64,
+        reduced_motion: false,
+        core_settings: mudae_crop.core.Settings.default(),
+        settings_path: "",
+        settings_save_requested: false,
 
     }
 }
@@ -961,6 +994,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 .Secret => .Hidden,
             }
         },
+        .OpenSettings => open_settings(mut s),
+        .CloseSettings => s.settings_open = false,
+        .OpenShortcuts => open_shortcuts(mut s),
+        .CloseShortcuts => s.shortcuts_open = false,
+        .CloseTopOverlay => close_top_overlay(mut s),
+        .SetLanguage(locale) => set_language(mut s, locale),
+        .ReducedMotionToggle => toggle_reduced_motion(mut s),
+        .OpenTour => open_tour(mut s),
+        .TourNext => tour_next(mut s),
+        .TourBack => tour_back(mut s),
+        .TourSkip => tour_skip(mut s),
 
     }
     cmds
@@ -5239,6 +5283,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
         v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
         v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
+        v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
+        v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
+        v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
         v.row("topbar", ui.Box {
             w: .Fill
             h: .Fixed { pt: TOPBAR_H }
@@ -5257,6 +5305,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.button_box("top-undo", "↶", .Hug, .Fixed { pt: TOPBAR_H }, small_style, .UndoBoard)
             v.button_box("top-redo", "↷", .Hug, .Fixed { pt: TOPBAR_H }, small_style, .RedoBoard)
             v.button_box("top-fit", s.i18n.text(.BoardFitLabel), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .FitBoard)
+            v.button_box("top-shortcuts", s.i18n.text(.ShortcutsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenShortcuts)
+            v.button_box("top-settings", s.i18n.text(.SettingsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenSettings)
         }
         v.row("stage", ui.Box {
             w: .Fill
@@ -5285,6 +5335,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         draw_panels(s, mut v)
+        if s.settings_open {
+            draw_settings_panel(s, mut v)
+        }
+        if s.shortcuts_open {
+            draw_shortcuts_panel(s, mut v)
+        }
+        if s.tour_open {
+            draw_tour_card(s, mut v)
+        }
     }
 }
 
@@ -7043,7 +7102,23 @@ pub fn plan_export_all(mut s: State, existing: Vec<str>) -> bool needs { std.sys
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
 pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
-    let locale = startup_locale()
+    let detected_locale = startup_locale()
+    let settings_path = settings_file_path()
+    let raw_settings = read_settings_file(settings_path.clone())
+    let loaded_settings = match raw_settings {
+        .Some(text) => mudae_crop.core.parse_settings(text.clone()),
+        .None => mudae_crop.core.Settings.default(),
+    }
+    let saved_locale = match raw_settings {
+        .Some(text) => mudae_crop.i18n.saved_language(text),
+        .None => Option<mudae_crop.i18n.Locale>.None,
+    }
+    let locale = match saved_locale {
+        .Some(found) => found,
+        .None => detected_locale,
+    }
+    let loaded_settings = loaded_settings
+    loaded_settings.language = mudae_crop.i18n.Locale.tag(locale)
     let start_ns = ui.WindowHost.now_ns()
     let sh = ui.Window.open(
         WINDOW_W,
@@ -7061,6 +7136,14 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
 
     let w = ui.Scene.open<Msg>(64u64, WINDOW_W, WINDOW_H)
     let state = State.new(locale)
+    state.settings_path = settings_path.clone()
+    apply_startup_settings(mut state, loaded_settings)
+    if saved_locale is .None {
+        // Primeira abertura: grava a escolha detectada uma única vez (molde
+        // de `i18n.startup`); nas seguintes, o valor salvo manda sozinho.
+        state.settings_save_requested = true
+    }
+    let motion_reduced_applied = false
     state.drop_supported = mudae_crop.os.supports_file_drop()
     state.show_limitations = mudae_crop.os.is_linux() && mudae_crop.os.wayland_display_present(std.sys.Env.var("WAYLAND_DISPLAY"))
     let width = std.tasks.Tasks.width()
@@ -7278,6 +7361,21 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 if mudae_crop.export_all.is_active(state.expall) {
                     mudae_crop.export_all.cancel(mut state.expall)
                 }
+                changed = true
+            }
+            // Configurações (issue #65): grava o settings.json quando o
+            // estado pediu (idioma, movimento reduzido, tour visto) e aplica
+            // a preferência de movimento à cena na hora em que ela muda.
+            if state.settings_save_requested {
+                state.settings_save_requested = false
+                if state.settings_path.len() > 0u64 {
+                    let _ = persist_settings_file(state.settings_path.clone(), state.core_settings.clone())
+                }
+                changed = true
+            }
+            if state.reduced_motion != motion_reduced_applied {
+                motion_reduced_applied = state.reduced_motion
+                w.prefer(motion_pref(state))
                 changed = true
             }
             // Sonda única do waifu2x (issue #64): executa uma vez por sessão

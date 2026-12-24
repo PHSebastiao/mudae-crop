@@ -1,0 +1,437 @@
+/// Configurações, lista de atalhos e tour de boas-vindas (spec §12/S2,
+/// issue #65).
+///
+/// A tela de Configurações (Ctrl+vírgula) troca o idioma ao vivo pelo framework
+/// de i18n da #42, liga o movimento reduzido (opt-in nos dois sistemas) e
+/// persiste tudo nas `Settings` do core (JSON versionado da #41): o estado
+/// guarda o espelho e marca `settings_save_requested`; o laço da janela
+/// grava o `settings.json` pelo caminho resolvido aqui. A lista de atalhos
+/// (`?`) mostra só o que existe hoje — divergências da tabela antiga da spec
+/// (exportar tudo, enviar tudo, proporções 1/2, duplo clique, Alt+setas)
+/// ficaram de fora por não terem ligação na tela. O tour abre na primeira
+/// abertura (`tour_seen` falso), avança/pula pelos elementos reais da tela
+/// nova e reabre pelo botão "Ver o tour novamente" das Configurações e da
+/// lista de atalhos; pular ou concluir marca o "já viu".
+namespace mudae_crop.app
+
+/// Quantidade de passos do tour de boas-vindas.
+pub const TOUR_STEPS: u64 = 7u64
+
+/// Caminho do `settings.json`: mesmo molde da pasta do token (issue #62) —
+/// `$HOME/.config/mudae-crop/`; sem casa legível, um nome puro na pasta
+/// corrente para nunca falhar a abertura.
+pub fn settings_file_path() -> str needs { std.sys.Env } {
+    let home: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(value) => .Some(value),
+        .None => std.sys.Env.var("USERPROFILE"),
+    }
+    match home {
+        .Some(value) => {
+            if value.len() > 0u64 {
+                "$value/.config/mudae-crop/settings.json"
+            } else {
+                "mudae-crop-settings.json"
+            }
+        },
+        .None => "mudae-crop-settings.json",
+    }
+}
+
+/// Lê o texto do `settings.json`; ausente ou ilegível vira `.None` (os
+/// padrões do core cuidam do resto).
+pub fn read_settings_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+/// Grava as configurações: cria a pasta se faltar e escreve atômica pelo
+/// `Fs.write_atomic` (temporário irmão + renomeio, o molde das prefs da #42).
+pub fn persist_settings_file(path: str, settings: mudae_crop.core.Settings) -> bool needs { std.sys.Fs } {
+    let parent: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    match parent {
+        .Some(dir) => {
+            if dir.len() > 0u64 {
+                let _ = try {
+                    std.sys.Fs.make_dir_all(dir)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+            }
+        },
+        .None => {}
+    }
+    let text: str = mudae_crop.core.encode_settings(settings)
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Aplica as configurações carregadas na abertura: espelha no estado, liga o
+/// movimento reduzido e abre o tour no primeiro lançamento (`tour_seen`
+/// falso), como manda a S2.
+pub fn apply_startup_settings(mut s: State, settings: mudae_crop.core.Settings) {
+    s.reduced_motion = settings.reduced_motion
+    s.core_settings = settings.clone()
+    if !settings.tour_seen {
+        s.tour_open = true
+        s.tour_step = 0u64
+    }
+}
+
+/// A preferência de movimento que a cena segue: reduzido quando o usuário
+/// ligou nas Configurações (as molas de geometria param), completo senão.
+pub fn motion_pref(s: State) -> ui.MotionPref {
+    if s.reduced_motion { .Reduced } else { .Full }
+}
+
+/// Troca o idioma ao vivo: o `Active` resolve os textos no redesenho, e a
+/// escolha fica nas `Settings` pedindo gravação.
+pub fn set_language(mut s: State, locale: mudae_crop.i18n.Locale) {
+    let changed = s.i18n.set_locale(locale)
+    s.core_settings.language = mudae_crop.i18n.Locale.tag(locale)
+    if changed {
+        s.settings_save_requested = true
+    }
+}
+
+/// Liga/desliga o movimento reduzido, aplicando na hora (o laço chama
+/// `Scene.prefer`) e pedindo a gravação.
+pub fn toggle_reduced_motion(mut s: State) {
+    s.reduced_motion = !s.reduced_motion
+    s.core_settings.reduced_motion = s.reduced_motion
+    s.settings_save_requested = true
+}
+
+/// Abre as Configurações (Ctrl+vírgula), fechando a lista de atalhos.
+pub fn open_settings(mut s: State) {
+    s.settings_open = true
+    s.shortcuts_open = false
+}
+
+/// Abre a lista de atalhos (`?`), fechando as Configurações.
+pub fn open_shortcuts(mut s: State) {
+    s.shortcuts_open = true
+    s.settings_open = false
+}
+
+/// Esc fecha o painel de cima: Configurações, depois atalhos, depois o tour
+/// (pular o tour marca o "já viu", como o botão Pular).
+pub fn close_top_overlay(mut s: State) {
+    if s.settings_open {
+        s.settings_open = false
+    } else if s.shortcuts_open {
+        s.shortcuts_open = false
+    } else if s.tour_open {
+        tour_skip(mut s)
+    }
+}
+
+/// (Re)abre o tour do começo, pela ajuda.
+pub fn open_tour(mut s: State) {
+    s.tour_open = true
+    s.tour_step = 0u64
+    s.settings_open = false
+    s.shortcuts_open = false
+}
+
+/// Avança um passo; no último, conclui o tour marcando o "já viu".
+pub fn tour_next(mut s: State) {
+    if !s.tour_open { return }
+    if s.tour_step + 1u64 >= TOUR_STEPS {
+        finish_tour(mut s)
+    } else {
+        s.tour_step += 1u64
+    }
+}
+
+/// Volta um passo (no primeiro, fica).
+pub fn tour_back(mut s: State) {
+    if s.tour_open && s.tour_step > 0u64 {
+        s.tour_step -= 1u64
+    }
+}
+
+/// Pula o tour: fecha e marca o "já viu" para não reabrir sozinho.
+pub fn tour_skip(mut s: State) {
+    finish_tour(mut s)
+}
+
+priv fn finish_tour(mut s: State) {
+    s.tour_open = false
+    s.tour_step = 0u64
+    if !s.core_settings.tour_seen {
+        s.core_settings.tour_seen = true
+        s.settings_save_requested = true
+    }
+}
+
+/// O elemento real que o passo do tour aponta, quando ele está na tela
+/// corrente; `None` pede o cartão centrado (boas-vindas e conclusão).
+pub fn tour_target(s: State) -> Option<str> {
+    if !s.tour_open {
+        return .None
+    }
+    match s.tour_step {
+        1u64 => .Some("path"),
+        2u64 => {
+            if s.tiles.is_empty() {
+                .Some("open")
+            } else {
+                .Some("open-path")
+            }
+        },
+        3u64 => {
+            if s.tiles.is_empty() {
+                .Some("empty-frame")
+            } else {
+                .Some("board")
+            }
+        },
+        4u64 => .Some("top-shortcuts"),
+        5u64 => .Some("top-settings"),
+        _ => .None,
+    }
+}
+
+/// Título do passo corrente do tour.
+pub fn tour_title(s: State) -> str {
+    match s.tour_step {
+        1u64 => s.i18n.text(.TourPathTitle),
+        2u64 => s.i18n.text(.TourSourceTitle),
+        3u64 => s.i18n.text(.TourBoardTitle),
+        4u64 => s.i18n.text(.TourShortcutsTitle),
+        5u64 => s.i18n.text(.TourSettingsTitle),
+        6u64 => s.i18n.text(.TourFinishTitle),
+        _ => s.i18n.text(.TourWelcomeTitle),
+    }
+}
+
+/// Corpo do passo corrente do tour. Boas-vindas e conclusão juntam as duas
+/// metades que o catálogo já trazia separadas.
+pub fn tour_body(s: State) -> str {
+    match s.tour_step {
+        0u64 => {
+            let body: str = s.i18n.text(.TourWelcomeBody)
+            body.push(" ")
+            body.push(s.i18n.text(.TourWelcomeEnd))
+            body
+        },
+        1u64 => s.i18n.text(.TourPathBody),
+        2u64 => s.i18n.text(.TourSourceBody),
+        3u64 => s.i18n.text(.TourBoardBody),
+        4u64 => s.i18n.text(.TourShortcutsBody),
+        5u64 => s.i18n.text(.TourSettingsBody),
+        6u64 => {
+            let body: str = s.i18n.text(.TourFinishBody)
+            body.push(" ")
+            body.push(s.i18n.text(.TourSettingsLink))
+            body.push(".")
+            body
+        },
+        _ => s.i18n.text(.TourWelcomeBody),
+    }
+}
+
+priv fn help_panel_styles(mut v: ui.View<Msg>) -> (ui.StyleId, ui.StyleId, ui.StyleId, ui.StyleId) {
+    let section_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_SECTION, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let body_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text_faint())
+    })
+    let btn_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    (section_style, body_style, meta_style, btn_style)
+}
+
+/// Painel de Configurações (Ctrl+`,`): idioma (os seis, ao vivo), movimento
+/// reduzido e o reabrir do tour. Fica abaixo do palco, como os painéis.
+pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
+    let (section_style, _body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let panel_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+    })
+    let current = s.i18n.locale()
+    let on_word = s.i18n.text(.RailOn)
+    let off_word = s.i18n.text(.RailOff)
+    let motion_word = if s.reduced_motion { on_word } else { off_word }
+    let motion_label = s.i18n.text(.SettingsReducedMotionLabel)
+    v.col("settings-panel", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Start
+        gap: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        style: panel_style
+    }) { mut v =>
+        v.row("settings-head", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.text("settings-title", s.i18n.text(.SettingsTitle), section_style)
+            v.button_box("settings-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseSettings)
+        }
+        v.text("settings-language-title", s.i18n.text(.SettingsSectionLanguage), section_style)
+        v.row("settings-languages", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+            pad: ui.Insets.xy(0.0, 4.0)
+        }) { mut v =>
+            let locales = mudae_crop.i18n.Locale.all()
+            let i: u64 = 0u64
+            while i < locales.len() {
+                let loc = locales[i]
+                let name = mudae_crop.i18n.Locale.endonym(loc)
+                let label = if loc == current { "● $name" } else { name }
+                v.button_box("settings-lang-$i", label, .Hug, .Fixed { pt: 28.0 }, btn_style, .SetLanguage(loc))
+                i += 1u64
+            }
+        }
+        v.text("settings-motion-title", s.i18n.text(.SettingsReducedMotionLabel), section_style)
+        let motion_button = "$motion_label · $motion_word"
+        v.button_box("settings-motion-toggle", motion_button, .Hug, .Fixed { pt: 28.0 }, btn_style, .ReducedMotionToggle)
+        v.text_box("settings-motion-hint", s.i18n.text(.SettingsReducedMotionHint), .Fill, .Hug, meta_style)
+        v.button_box("settings-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
+    }
+}
+
+priv fn shortcut_row(mut v: ui.View<Msg>, name: str, key_word: str, label_word: str, meta_style: ui.StyleId, body_style: ui.StyleId) {
+    v.row("shortcut-$name", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: 12.0
+    }) { mut v =>
+        v.text("shortcut-${name}-key", key_word, meta_style)
+        v.text("shortcut-${name}-label", label_word, body_style)
+    }
+}
+
+/// Lista de atalhos (`?`): só o que está ligado hoje (issue #65) — arquivo e
+/// envio, prancheta e histórico, moldura e animação, mouse e gestos.
+pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
+    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let panel_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+    })
+    v.col("shortcuts-panel", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Start
+        gap: 6.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        style: panel_style
+    }) { mut v =>
+        v.row("shortcuts-head", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.text("shortcuts-title", s.i18n.text(.ShortcutsTitle), section_style)
+            v.button_box("shortcuts-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseShortcuts)
+            v.button_box("shortcuts-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
+        }
+        v.text("shortcuts-file-title", s.i18n.text(.ShortcutsFileSection), section_style)
+        shortcut_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), meta_style, body_style)
+        shortcut_row(mut v, "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), meta_style, body_style)
+        shortcut_row(mut v, "export", s.i18n.text(.ShortcutsExportKey), s.i18n.text(.ShortcutsExportTile), meta_style, body_style)
+        shortcut_row(mut v, "upload", s.i18n.text(.ShortcutsUploadKey), s.i18n.text(.ShortcutsUpload), meta_style, body_style)
+        shortcut_row(mut v, "settings", s.i18n.text(.ShortcutsSettingsKey), s.i18n.text(.ShortcutsSettings), meta_style, body_style)
+        shortcut_row(mut v, "help", s.i18n.text(.ShortcutsHelpKey), s.i18n.text(.ShortcutsHelp), meta_style, body_style)
+        v.text("shortcuts-board-title", s.i18n.text(.ShortcutsBoardSection), section_style)
+        shortcut_row(mut v, "undo", s.i18n.text(.ShortcutsUndoKey), s.i18n.text(.ShortcutsUndo), meta_style, body_style)
+        shortcut_row(mut v, "redo", s.i18n.text(.ShortcutsRedoKey), s.i18n.text(.ShortcutsRedo), meta_style, body_style)
+        shortcut_row(mut v, "fit", s.i18n.text(.ShortcutsFitKey), s.i18n.text(.ShortcutsFit), meta_style, body_style)
+        shortcut_row(mut v, "tabs", s.i18n.text(.ShortcutsTabsKey), s.i18n.text(.ShortcutsTabs), meta_style, body_style)
+        shortcut_row(mut v, "remove", s.i18n.text(.ShortcutsRemoveKey), s.i18n.text(.ShortcutsRemove), meta_style, body_style)
+        v.text("shortcuts-frame-title", s.i18n.text(.ShortcutsFrameSection), section_style)
+        shortcut_row(mut v, "adjust", s.i18n.text(.ShortcutsAdjustFrameKey), s.i18n.text(.ShortcutsAdjustFrame), meta_style, body_style)
+        shortcut_row(mut v, "play", s.i18n.text(.ShortcutsPlayPauseKey), s.i18n.text(.ShortcutsPlayPause), meta_style, body_style)
+        shortcut_row(mut v, "nudge", s.i18n.text(.ShortcutsNudgeKey), s.i18n.text(.ShortcutsNudge), meta_style, body_style)
+        shortcut_row(mut v, "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), meta_style, body_style)
+        shortcut_row(mut v, "zoom", s.i18n.text(.ShortcutsZoomKey), s.i18n.text(.ShortcutsZoom), meta_style, body_style)
+        shortcut_row(mut v, "rotate", s.i18n.text(.ShortcutsRotateKey), s.i18n.text(.ShortcutsRotate), meta_style, body_style)
+        shortcut_row(mut v, "border", s.i18n.text(.ShortcutsBorderKey), s.i18n.text(.ShortcutsBorder), meta_style, body_style)
+        shortcut_row(mut v, "escape", s.i18n.text(.ShortcutsEscapeKey), s.i18n.text(.ShortcutsEscape), meta_style, body_style)
+        v.text("shortcuts-mouse-title", s.i18n.text(.ShortcutsMouseSection), section_style)
+        shortcut_row(mut v, "click", s.i18n.text(.ShortcutsClickKey), s.i18n.text(.ShortcutsClick), meta_style, body_style)
+        shortcut_row(mut v, "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), meta_style, body_style)
+        shortcut_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), meta_style, body_style)
+        shortcut_row(mut v, "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), meta_style, body_style)
+        shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), meta_style, body_style)
+        v.text("shortcuts-hint", s.i18n.text(.ShortcutsHint), meta_style)
+    }
+}
+
+/// Cartão do tour: título e corpo do passo, progresso, Voltar/Avançar (ou
+/// Concluir no último) e Pular. Com alvo na tela, o cartão fica no fim da
+/// tela apontando o passo; sem alvo, é o cartão centrado da boas-vinda.
+pub fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
+    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let panel_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let centered = tour_target(s) is .None
+    let progress = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.TourProgress)
+            .uint("step", s.tour_step + 1u64)
+            .uint("total", TOUR_STEPS),
+    )
+    let next_label = if s.tour_step + 1u64 >= TOUR_STEPS {
+        s.i18n.text(.TourFinish)
+    } else {
+        s.i18n.text(.TourNext)
+    }
+    v.col("tour-card", ui.Box {
+        w: if centered { .Fixed { pt: 520.0 } } else { .Fill }
+        h: .Hug
+        align: .Start
+        gap: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        style: panel_style
+    }) { mut v =>
+        v.text("tour-progress", progress, meta_style)
+        v.text("tour-title", tour_title(s), section_style)
+        v.text_box("tour-body", tour_body(s), .Fill, .Hug, body_style)
+        v.row("tour-actions", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.button_box("tour-skip", s.i18n.text(.TourSkip), .Hug, .Fixed { pt: 28.0 }, btn_style, .TourSkip)
+            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 28.0 }, btn_style, .TourBack)
+            v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 28.0 }, btn_style, .TourNext)
+        }
+    }
+}

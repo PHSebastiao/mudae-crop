@@ -713,5 +713,25 @@ priv fn es(key: Key) -> str {
         .ExportAllMissing => "Faltaron: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Cancelar importaciones",
+        // --- settings, shortcuts and tour (issue #65) ---
+        .SettingsReducedMotionLabel => "Movimiento reducido",
+        .SettingsReducedMotionHint => "Se aplica al instante: las transiciones de geometría se detienen, sin reiniciar.",
+        .ShortcutsBoardSection => "Tablero e historial",
+        .ShortcutsUndoKey => "Ctrl+Z",
+        .ShortcutsUndo => "Deshacer el último cambio",
+        .ShortcutsRedoKey => "Ctrl+Shift+Z / Ctrl+Y",
+        .ShortcutsRedo => "Rehacer",
+        .ShortcutsFitKey => "Ctrl+0",
+        .ShortcutsFit => "Ajustar el tablero al área visible",
+        .ShortcutsTabsKey => "Ctrl+Tab / Ctrl+Shift+Tab",
+        .ShortcutsTabs => "Cambiar la ficha activa",
+        .ShortcutsRemoveKey => "Supr",
+        .ShortcutsRemove => "Quitar la ficha activa",
+        .TourSkip => "Saltar tour",
+        .TourProgress => "Paso {step} de {total}",
+        .TourPathTitle => "Barra de ruta",
+        .TourPathBody => "Pega un enlace o escribe una ruta local y pulsa Abrir: la imagen llega al tablero. Ctrl+O abre el diálogo y Ctrl+V pega.",
+        .TourBoardTitle => "El tablero",
+        .TourBoardBody => "Cada imagen abierta se convierte en una ficha. Ctrl+Tab cambia entre ellas, Ctrl+0 las ajusta todas y Supr quita la activa.",
     }
 }

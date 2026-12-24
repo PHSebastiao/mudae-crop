@@ -713,5 +713,25 @@ priv fn ru(key: Key) -> str {
         .ExportAllMissing => "Не экспортировано: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Отменить импорт",
+        // --- settings, shortcuts and tour (issue #65) ---
+        .SettingsReducedMotionLabel => "Уменьшенное движение",
+        .SettingsReducedMotionHint => "Применяется сразу: переходы геометрии останавливаются, без перезапуска.",
+        .ShortcutsBoardSection => "Доска и история",
+        .ShortcutsUndoKey => "Ctrl+Z",
+        .ShortcutsUndo => "Отменить последнее изменение",
+        .ShortcutsRedoKey => "Ctrl+Shift+Z / Ctrl+Y",
+        .ShortcutsRedo => "Повторить",
+        .ShortcutsFitKey => "Ctrl+0",
+        .ShortcutsFit => "Вписать доску в видимую область",
+        .ShortcutsTabsKey => "Ctrl+Tab / Ctrl+Shift+Tab",
+        .ShortcutsTabs => "Переключить активную плитку",
+        .ShortcutsRemoveKey => "Delete",
+        .ShortcutsRemove => "Убрать активную плитку",
+        .TourSkip => "Пропустить тур",
+        .TourProgress => "Шаг {step} из {total}",
+        .TourPathTitle => "Строка пути",
+        .TourPathBody => "Вставьте ссылку или укажите локальный путь и нажмите «Открыть» — изображение попадёт на доску. Ctrl+O открывает диалог, Ctrl+V вставляет.",
+        .TourBoardTitle => "Доска",
+        .TourBoardBody => "Каждое открытое изображение становится плиткой. Ctrl+Tab переключает их, Ctrl+0 вписывает всё, Delete убирает активную.",
     }
 }

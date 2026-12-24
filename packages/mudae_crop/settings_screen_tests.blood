@@ -1,0 +1,198 @@
+/// Testes de Configurações, atalhos e tour (issue #65) sem janela: abrir e
+/// fechar os painéis, trocar o idioma ao vivo, o movimento reduzido, a
+/// persistência nas Settings do core e o passo do tour de boas-vindas.
+namespace mudae_crop.settings_tests
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn save_ok(mut io: mudae_crop.core.MemorySettingsIo, path: str, settings: mudae_crop.core.Settings) -> bool {
+    try {
+        mudae_crop.core.save_settings(mut io, path, settings)?
+        true
+    } catch {
+        mudae_crop.core.SettingsSaveError.Write => false,
+        mudae_crop.core.SettingsSaveError.Rename => false,
+    }
+}
+
+test "configurações abre e fecha, e alterna com a lista de atalhos" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !s.settings_open
+    assert !s.shortcuts_open
+    send(mut s, .OpenSettings)
+    assert s.settings_open
+    assert !s.shortcuts_open
+    send(mut s, .OpenShortcuts)
+    assert !s.settings_open
+    assert s.shortcuts_open
+    send(mut s, .CloseShortcuts)
+    assert !s.shortcuts_open
+    send(mut s, .OpenSettings)
+    send(mut s, .CloseSettings)
+    assert !s.settings_open
+}
+
+test "Ctrl+vírgula abre configurações e ? abre atalhos; Esc fecha o de cima" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    w.input_with(mut s, .Key { key: .Char { ch: 63u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.shortcuts_open
+    assert !s.settings_open
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.shortcuts_open
+    w.input_with(mut s, .Key { key: .Char { ch: 44u32 }, mods: ui.Mods { cmd: true } }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.settings_open
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.settings_open
+}
+
+test "trocar o idioma nas configurações vale na hora e pede gravação" {
+    let s = mudae_crop.app.State.new(.En)
+    let before = s.i18n.revision()
+    assert s.i18n.text(.SettingsTitle) == "Settings"
+    send(mut s, .SetLanguage(.Es))
+    assert s.i18n.locale() is .Es
+    assert s.i18n.revision() == before + 1u64
+    assert s.i18n.text(.SettingsTitle) == "Configuración"
+    assert s.core_settings.language == "es"
+    assert s.settings_save_requested
+    // Repetir a mesma escolha não pede gravação nova.
+    s.settings_save_requested = false
+    send(mut s, .SetLanguage(.Es))
+    assert !s.settings_save_requested
+}
+
+test "movimento reduzido liga nas configurações e muda a preferência da cena" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !s.reduced_motion
+    assert mudae_crop.app.motion_pref(s) is .Full
+    send(mut s, .ReducedMotionToggle)
+    assert s.reduced_motion
+    assert s.core_settings.reduced_motion
+    assert mudae_crop.app.motion_pref(s) is .Reduced
+    assert s.settings_save_requested
+    send(mut s, .ReducedMotionToggle)
+    assert !s.reduced_motion
+    assert mudae_crop.app.motion_pref(s) is .Full
+}
+
+test "idioma, movimento e tour visto sobrevivem ao settings.json" {
+    let s = mudae_crop.app.State.new(.En)
+    send(mut s, .SetLanguage(.Ja))
+    send(mut s, .ReducedMotionToggle)
+    send(mut s, .OpenTour)
+    send(mut s, .TourSkip)
+    assert s.core_settings.tour_seen
+    let io = mudae_crop.core.MemorySettingsIo.new()
+    assert save_ok(mut io, "/config/settings.json", s.core_settings.clone())
+    let raw = mudae_crop.core.MemorySettingsIo.file(io, "/config/settings.json")
+    let .Some(text) = raw else {
+        assert false
+        return
+    }
+    let parsed = mudae_crop.core.parse_settings(text)
+    assert parsed.language == "ja"
+    assert parsed.reduced_motion
+    assert parsed.tour_seen
+}
+
+test "primeiro lançamento abre o tour; quem já viu não recebe de novo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !s.tour_open
+    mudae_crop.app.apply_startup_settings(mut s, mudae_crop.core.Settings.default())
+    assert s.tour_open
+    assert s.tour_step == 0u64
+    // Boas-vindas não tem alvo: cartão centrado.
+    assert mudae_crop.app.tour_target(s) is .None
+    assert mudae_crop.app.tour_title(s) == "Bem-vindo ao mudae crop"
+
+    let seen = mudae_crop.app.State.new(.PtBr)
+    let settings = mudae_crop.core.Settings.default()
+    settings.tour_seen = true
+    settings.reduced_motion = true
+    mudae_crop.app.apply_startup_settings(mut seen, settings)
+    assert !seen.tour_open
+    assert seen.reduced_motion
+    assert mudae_crop.app.motion_pref(seen) is .Reduced
+}
+
+test "o tour avança pelos elementos reais, volta, pula e conclui marcando o visto" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    // Voltar fechado não faz nada.
+    send(mut s, .TourBack)
+    assert !s.tour_open
+    send(mut s, .OpenTour)
+    assert s.tour_step == 0u64
+    send(mut s, .TourBack)
+    assert s.tour_step == 0u64
+    send(mut s, .TourNext)
+    assert s.tour_step == 1u64
+    assert mudae_crop.app.tour_target(s) == .Some("path")
+    send(mut s, .TourNext)
+    // Tela vazia: o alvo é o botão Abrir da tela vazia.
+    assert mudae_crop.app.tour_target(s) == .Some("open")
+    send(mut s, .TourNext)
+    assert mudae_crop.app.tour_target(s) == .Some("empty-frame")
+    send(mut s, .TourBack)
+    assert s.tour_step == 2u64
+    // Pular fecha e marca o visto, pedindo gravação.
+    send(mut s, .TourSkip)
+    assert !s.tour_open
+    assert s.core_settings.tour_seen
+    assert s.settings_save_requested
+
+    // Concluir pelo último passo também marca.
+    let s2 = mudae_crop.app.State.new(.PtBr)
+    send(mut s2, .OpenTour)
+    let i: u64 = 0u64
+    while i < mudae_crop.app.TOUR_STEPS {
+        send(mut s2, .TourNext)
+        i += 1u64
+    }
+    assert !s2.tour_open
+    assert s2.core_settings.tour_seen
+}
+
+test "os painéis desenham no harness: configurações, atalhos e cartão do tour" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    send(mut s, .OpenSettings)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let root = ui.key("root")
+    assert ui.Scene.rect_of(w, root.child("settings-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("settings-panel").child("settings-languages")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("settings-panel").child("settings-motion-toggle")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("topbar").child("top-settings")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("topbar").child("top-shortcuts")) is .Some(_)
+
+    send(mut s, .OpenShortcuts)
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel").child("shortcut-undo")) is .Some(_)
+
+    send(mut s, .OpenTour)
+    let w3 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w3.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w3.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    assert ui.Scene.rect_of(w3, root.child("tour-card")) is .Some(_)
+    assert ui.Scene.rect_of(w3, root.child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
+}
