@@ -93,6 +93,11 @@ typedef struct LinuxShell {
     float         ui_scale;
     float         min_w_pt;
     float         min_h_pt;
+    bool          presented_once;
+    bool          min_synced;
+    bool          size_echoed;
+    uint32_t      presents_since_first;
+    uint64_t      first_present_ns;
     bool          fullscreen;
     bool          animating;
     atomic_bool   dead;

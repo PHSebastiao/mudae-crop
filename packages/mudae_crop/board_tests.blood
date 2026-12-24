@@ -54,6 +54,12 @@ test "ativo: próximo/anterior prendem nas pontas e a troca segue o foco" {
     assert mudae_crop.board.next_active(2u64, 3u64, 1i64) == 2u64
     assert mudae_crop.board.next_active(0u64, 3u64, -1i64) == 0u64
     assert mudae_crop.board.next_active(0u64, 0u64, 1i64) == 0u64
+    // Ctrl+Tab/Ctrl+Shift+Tab ciclam (issue #83): última→primeira e volta.
+    assert mudae_crop.board.cycle_active(2u64, 3u64, 1i64) == 0u64
+    assert mudae_crop.board.cycle_active(0u64, 3u64, -1i64) == 2u64
+    assert mudae_crop.board.cycle_active(1u64, 3u64, 1i64) == 2u64
+    assert mudae_crop.board.cycle_active(0u64, 1u64, 1i64) == 0u64
+    assert mudae_crop.board.cycle_active(0u64, 0u64, -1i64) == 0u64
     assert mudae_crop.board.clamp_active(9u64, 3u64) == 2u64
     let s = ready_state_with(3u64)
     // O bloco novo vira o ativo.

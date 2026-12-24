@@ -345,12 +345,24 @@ static void wl_clip_ensure_device(LinuxShell *s) {
 
 UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
     if (!s || s->kind != UI_SURFACE_WAYLAND || !s->xdg_top) return;
+    // Until the opening burst settles (issue #82/F3): pin
+    // min=max=requested size; the real minimum syncs 1.5s after the
+    // first present (present_scene), without a commit (see below).
+    if (!s->min_synced) {
+        xdg_toplevel_set_min_size(s->xdg_top, (int32_t)s->w_pt, (int32_t)s->h_pt);
+        xdg_toplevel_set_max_size(s->xdg_top, (int32_t)s->w_pt, (int32_t)s->h_pt);
+        return;
+    }
     float ui_sc = ui_scale_of(s);
     int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
     int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
     xdg_toplevel_set_min_size(s->xdg_top, mw, mh);
-    if (s->wl_surf) wl_surface_commit(s->wl_surf);
-    if (s->wl_dpy) (void)wl_display_flush(s->wl_dpy);
+    xdg_toplevel_set_max_size(s->xdg_top, 0, 0);
+    // No commit here (issue #82/F3): committing a bare min-size state
+    // makes Hyprland configure the window AT the minimum (960x640),
+    // overriding the requested/restored size even with a bigger buffer
+    // already presented. Uncommitted state rides the next buffer
+    // commit, where the buffer size wins and the min only floors.
 }
 
 static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd, uint32_t size) {
@@ -599,7 +611,18 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
     xdg_surface_ack_configure(xs, ser);
     s->fullscreen = s->pending_full;
     s->configured = true;
-    if (s->pending_w > 0 && s->pending_h > 0) {
+    // Opening configure burst ignored (issue #82/F3): compositors
+    // propose monitor/workspace/min sizes around the first frames
+    // (1366x768, 874x522, then the 960x640 minimum on Hyprland), and
+    // accepting them shrank every restored window to the minimum.
+    // The requested size wins until 1.5s after the first present;
+    // user resizes after that apply normally. Every configure is
+    // still acked above.
+    bool burst = s->presented_once && s->first_present_ns > 0u && mono_ns() - s->first_present_ns < 1500000000uLL;
+    if (burst && s->pending_w > 0 && (uint32_t)s->pending_w == s->w_pt && (uint32_t)s->pending_h == s->h_pt) {
+        s->size_echoed = true;
+    }
+    if (!burst && s->presented_once && s->pending_w > 0 && s->pending_h > 0) {
         float ui_sc = ui_scale_of(s);
         long rw = lroundf((float)s->pending_w / ui_sc);
         long rh = lroundf((float)s->pending_h / ui_sc);
@@ -862,6 +885,14 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
             wl_region_destroy(empty);
         }
     }
+    // Pin the requested size BEFORE the first (still empty) commit
+    // (issue #82/F3): compositors assign the initial window size at
+    // that commit (Hyprland: workspace default, then min clamp),
+    // ignoring the later buffer size. min=max=requested makes the
+    // opening configure carry the requested/restored geometry; the
+    // real minimum replaces both after the first present.
+    xdg_toplevel_set_min_size(s->xdg_top, (int32_t)s->w_pt, (int32_t)s->h_pt);
+    xdg_toplevel_set_max_size(s->xdg_top, (int32_t)s->w_pt, (int32_t)s->h_pt);
     wl_surface_commit(s->wl_surf);
     for (int i = 0; i < 50 && !s->configured; i++) {
         if (wl_display_roundtrip(s->wl_dpy) < 0) goto fail;

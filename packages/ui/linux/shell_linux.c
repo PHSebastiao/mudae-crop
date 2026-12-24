@@ -946,6 +946,20 @@ static uint64_t present_scene(
     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
         shell_die(s);
     }
+    if (us > 0uLL && s->kind == UI_SURFACE_WAYLAND && !s->presented_once) {
+        s->presented_once = true;
+        s->first_present_ns = mono_ns();
+    }
+    if (us > 0uLL && s->kind == UI_SURFACE_WAYLAND && s->presented_once) {
+        s->presents_since_first += 1u;
+        // Real minimum only once the compositor has echoed the
+        // requested size (or enough presents settled it): syncing
+        // earlier lets its min-clamp configure win (issue #82/F3).
+        if (!s->min_synced && (s->size_echoed || s->presents_since_first > 30u)) {
+            s->min_synced = true;
+            sync_wayland_min_size(s);
+        }
+    }
     if (limited_live && us > 0uLL) {
         bool send_quit = false;
         pthread_mutex_lock(&s->mu);
