@@ -1,0 +1,243 @@
+/// Testes do bloco animado sem janela (issue #49): índice vira reprodução,
+/// o relógio pula quadros, espaço pausa/retoma, velocidade sobe em degraus
+/// e o trecho nasce do quadro corrente — tudo pela API pura do estado.
+namespace mudae_crop.anim_tile_tests
+
+priv fn decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+priv fn gif_done(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Gif,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 3u8),
+    }
+}
+
+priv fn anim_ready(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .AnimReady {
+        generation,
+        merged: [
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 0u32, source_count: 1u32 },
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 1u32, source_count: 1u32 },
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 2u32, source_count: 1u32 },
+        ],
+        loop_count: .Some(0u32),
+    }
+}
+
+priv fn anim_frame(generation: u64, frame: u32, tag: u8) -> mudae_crop.app.ImportOutcome {
+    .AnimFrame {
+        generation,
+        frame,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, tag),
+    }
+}
+
+priv fn ready_anim_state() -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.gif")
+    assert mudae_crop.app.apply_import_outcome(mut s, gif_done(gen))
+    assert mudae_crop.app.apply_import_outcome(mut s, anim_ready(gen))
+    s
+}
+
+priv fn placeholder_anim() -> mudae_crop.app.AnimTile {
+    let empty_delays: Vec<u32> = []
+    mudae_crop.app.AnimTile {
+        merged: [],
+        delays: [],
+        loop_count: .None,
+        timeline: mudae_crop.anim.Timeline.new(empty_delays.view_of(), .None, 100u16),
+        player: mudae_crop.anim.Player.new(100u16),
+        trim_start: 0u32,
+        trim_end: 0u32,
+        displayed_frame: 0u32,
+        cache: mudae_crop.anim.FrameCache.default(),
+        pending: [],
+        worker_started: false,
+        anchored: false,
+    }
+}
+
+priv fn anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let out: mudae_crop.app.AnimTile = match tile.anim {
+                .Some(anim) => anim.clone(),
+                .None => placeholder_anim(),
+            }
+            if !(tile.anim is .Some(_)) {
+                assert false
+            }
+            s.tile = .Some(tile)
+            out
+        },
+        .None => {
+            assert false
+            placeholder_anim()
+        },
+    }
+}
+
+test "índice do GIF vira bloco animado com o primeiro quadro no cache" {
+    let s = ready_anim_state()
+    let anim = anim_of(mut s)
+    assert anim.merged.len() == 3u64
+    assert anim.timeline.frame_count == 3u32
+    assert anim.timeline.first_frame == 0u32
+    assert anim.displayed_frame == 0u32
+    assert anim.cache.contains(0u32)
+    assert !anim.player.playing
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.preview_frame == 0u32
+    assert tile.has_bytes == false
+}
+
+test "o relógio pula quadros: atrasou 250 ms e a tela já está no quadro 2" {
+    let s = ready_anim_state()
+    let gen = s.queue.generation
+    assert mudae_crop.app.apply_import_outcome(mut s, anim_frame(gen, 2u32, 9u8))
+    // Primeira vez ancora o relógio; depois o avanço pula direto.
+    let _ = mudae_crop.app.anim_advance(mut s, 0u64)
+    assert anim_of(mut s).displayed_frame == 0u32
+    assert mudae_crop.app.anim_advance(mut s, 250u64)
+    let anim = anim_of(mut s)
+    assert anim.displayed_frame == 2u32
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.preview_frame == 2u32
+    assert tile.preview_pixels[0u64] == 9u8
+    // Sem mudança de quadro, o avanço não redesenha.
+    assert !mudae_crop.app.anim_advance(mut s, 260u64)
+}
+
+test "espaço pausa e retoma sem perder a posição" {
+    let s = ready_anim_state()
+    mudae_crop.app.anim_toggle_play(mut s, 0u64)
+    assert anim_of(mut s).player.playing
+    mudae_crop.app.anim_toggle_play(mut s, 150u64)
+    assert !anim_of(mut s).player.playing
+    let _ = mudae_crop.app.anim_advance(mut s, 100000u64)
+    assert anim_of(mut s).displayed_frame == 1u32
+    mudae_crop.app.anim_toggle_play(mut s, 100000u64)
+    let _ = mudae_crop.app.anim_advance(mut s, 100040u64)
+    assert anim_of(mut s).displayed_frame == 1u32
+    let _ = mudae_crop.app.anim_advance(mut s, 100060u64)
+    assert anim_of(mut s).displayed_frame == 2u32
+}
+
+test "espaço pela tecla marca o pedido de reproduzir/pausar" {
+    let s = ready_anim_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    w.input_with(
+        mut s,
+        .Key { key: .Space, mods: ui.Mods {} },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.toggle_play_requested
+}
+
+test "velocidade sobe em degraus de 25% a 400% preservando a posição" {
+    assert mudae_crop.app.next_speed_percent(25u16, true) == 50u16
+    assert mudae_crop.app.next_speed_percent(100u16, true) == 200u16
+    assert mudae_crop.app.next_speed_percent(400u16, true) == 400u16
+    assert mudae_crop.app.next_speed_percent(25u16, false) == 25u16
+    assert mudae_crop.app.next_speed_percent(100u16, false) == 50u16
+
+    let s = ready_anim_state()
+    mudae_crop.app.anim_toggle_play(mut s, 0u64)
+    mudae_crop.app.anim_step_speed(mut s, true, 150u64)
+    let anim = anim_of(mut s)
+    assert anim.player.speed_percent == 200u16
+    assert anim.timeline.total_ms == 150u64
+    let _ = mudae_crop.app.anim_advance(mut s, 180u64)
+    assert anim_of(mut s).displayed_frame == 2u32
+}
+
+test "trecho nasce do quadro corrente: início aqui e fim aqui" {
+    let s = ready_anim_state()
+    let gen = s.queue.generation
+    assert mudae_crop.app.apply_import_outcome(mut s, anim_frame(gen, 1u32, 5u8))
+    assert mudae_crop.app.apply_import_outcome(mut s, anim_frame(gen, 2u32, 6u8))
+    mudae_crop.app.anim_toggle_play(mut s, 0u64)
+    let _ = mudae_crop.app.anim_advance(mut s, 150u64)
+    assert anim_of(mut s).displayed_frame == 1u32
+    mudae_crop.app.anim_trim_start_here(mut s, 150u64)
+    let anim = anim_of(mut s)
+    assert anim.trim_start == 1u32
+    assert anim.timeline.first_frame == 1u32
+    assert anim.timeline.frame_count == 2u32
+    assert anim.displayed_frame == 1u32
+    let _ = mudae_crop.app.anim_advance(mut s, 270u64)
+    assert anim_of(mut s).displayed_frame == 2u32
+    mudae_crop.app.anim_trim_end_here(mut s, 270u64)
+    let anim = anim_of(mut s)
+    assert anim.trim_end == 2u32
+    assert anim.timeline.frame_count == 2u32
+    assert anim.timeline.total_ms == 200u64
+}
+
+test "quadro de geração vencida é descartado na aplicação" {
+    let s = ready_anim_state()
+    let old_gen = s.queue.generation - 1u64
+    assert !mudae_crop.app.apply_import_outcome(mut s, anim_frame(old_gen, 1u32, 9u8))
+    assert !anim_of(mut s).cache.contains(1u32)
+}
+
+test "bloco animado desenha a linha do tempo com contagem, velocidade e trecho" {
+    let s = ready_anim_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Reproduzir")
+    assert text.contains("quadro 1/3")
+    assert text.contains("300 ms")
+    assert text.contains("100 %")
+    assert text.contains("Início aqui")
+    assert text.contains("Fim aqui")
+    assert text.contains("ver painel de quadros")
+    let stage = ui.key("root").child("stage").child("tile")
+    assert ui.Scene.rect_of(w, stage.child("timeline")) is .Some(_)
+    assert ui.Scene.rect_of(w, stage.child("timeline").child("timeline-main").child("timeline-bar")) is .Some(_)
+}
+
+test "pedido pendente sai da fila quando o quadro chega" {
+    let s = ready_anim_state()
+    mudae_crop.app.anim_mark_pending(mut s, 1u32)
+    assert anim_of(mut s).pending.contains(1u32)
+    assert anim_of(mut s).worker_started
+    let gen = s.queue.generation
+    assert mudae_crop.app.apply_import_outcome(mut s, anim_frame(gen, 1u32, 5u8))
+    let anim = anim_of(mut s)
+    assert !anim.pending.contains(1u32)
+    assert anim.cache.contains(1u32)
+    assert mudae_crop.app.anim_next_request(mut s) is .Some(2u32)
+}

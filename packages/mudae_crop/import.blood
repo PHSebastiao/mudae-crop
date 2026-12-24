@@ -225,14 +225,15 @@ pub fn prepare_first_frame(bytes: Vec<u8>) -> Result<DecodedFirst, ImportError> 
     }
 }
 
-/// Renderiza o primeiro quadro decodificado no tamanho exato pedido pela
+/// Renderiza qualquer quadro decodificado no tamanho exato pedido pela
 /// prévia, pelo mesmo caminho de `packages/pixels` da exportação
 /// (amostragem → nitidez → borda). Serial de propósito: quem chama já está
 /// numa tarefa da fila, e faixas paralelas são do `render_frame` do gesto.
-pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, out_w: u32, out_h: u32) -> PreviewPixels {
-    let info = mudae_crop.core.SourceInfo.still(first.width, first.height)
+/// A reprodução animada (issue #49) usa esta mesma porta por quadro.
+pub fn render_preview_pixels(width: u32, height: u32, move pixels: Vec<u8>, doc: mudae_crop.core.Doc, out_w: u32, out_h: u32) -> PreviewPixels {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
     let clean = doc.normalize(info)
-    let src = mudae_crop.pixels.Pixels.new(first.width, first.height, move first.pixels)
+    let src = mudae_crop.pixels.Pixels.new(width, height, move pixels)
     let pyramid = mudae_crop.pixels.Pyramid.new(src)
     let pl = mudae_crop.pixels.plan_quality(clean, info, out_w, out_h, .Final)
     pyramid.ensure(pl.lod)
@@ -240,6 +241,16 @@ pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, 
     let out = mudae_crop.pixels.Pixels.empty(pl.out_w, pl.out_h)
     mudae_crop.pixels.render_frame_serial(pl, view, mut out)
     PreviewPixels { width: pl.out_w, height: pl.out_h, pixels: out.pixels }
+}
+
+/// Renderiza o primeiro quadro decodificado no tamanho exato pedido pela
+/// prévia, pelo mesmo caminho de `packages/pixels` da exportação
+/// (amostragem → nitidez → borda). Serial de propósito: quem chama já está
+/// numa tarefa da fila, e faixas paralelas são do `render_frame` do gesto.
+pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, out_w: u32, out_h: u32) -> PreviewPixels {
+    let width = first.width
+    let height = first.height
+    render_preview_pixels(width, height, move first.pixels, doc, out_w, out_h)
 }
 
 /// O que a barra de caminho aceita (O4): caminho local, com aspas e `<>`

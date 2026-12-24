@@ -641,5 +641,9 @@ priv fn en(key: Key) -> str {
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "pasted image",
         .ImportStageDownloading => "Downloading link…",
+        // --- trim, speed and clock (issue #49) ---
+        .TimelineSpeedPercent => "{percent} %",
+        .TimelineTrimStart => "Start here",
+        .TimelineTrimEnd => "End here",
     }
 }

@@ -641,5 +641,9 @@ priv fn ja(key: Key) -> str {
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "貼り付けた画像",
         .ImportStageDownloading => "リンクをダウンロード中…",
+        // --- 範囲・速度・時計 (issue #49) ---
+        .TimelineSpeedPercent => "{percent} %",
+        .TimelineTrimStart => "ここから開始",
+        .TimelineTrimEnd => "ここで終了",
     }
 }

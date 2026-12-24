@@ -1,0 +1,234 @@
+/// Cache de quadros com janela, união de iguais e pontos de retomada
+/// (spec §7, issue #49).
+///
+/// Os leitores só avançam para a frente. Para pular direto a um quadro
+/// guardamos um ponto de retomada a cada 16: `decode_at` pede ao produtor
+/// sequencial para se posicionar no ponto de retomada do alvo e avançar a
+/// partir dali — nunca decodifica a lista inteira para achar um quadro
+/// perto do fim sem usar o ponto.
+///
+/// Quadros iguais em sequência são unidos com a duração somada (atraso já
+/// normalizado na grade, soma presa no teto de 655.350 ms).
+///
+/// O cache guarda pixels de quadros já renderizados numa JANELA em volta do
+/// quadro corrente, com teto de bytes (128 MB da spec): ao redor do centro
+/// o que passa da janela sai primeiro, e o que estourar o teto sai do mais
+/// distante para o centro.
+namespace mudae_crop.anim
+
+/// Distância entre pontos de retomada, em quadros de origem (spec §7).
+pub const RESUME_EVERY: u32 = 16u32
+
+/// Teto do cache de quadros, em bytes (spec §7: 128 MB).
+pub const CACHE_CAP_BYTES: u64 = 128u64 * 1024u64 * 1024u64
+
+/// Raio da janela em volta do quadro corrente, em quadros unidos.
+pub const CACHE_WINDOW_RADIUS: u32 = 16u32
+
+/// O maior ponto de retomada não maior que `frame`.
+pub fn resume_point(frame: u32) -> u32 {
+    frame - (frame % RESUME_EVERY)
+}
+
+/// Um quadro de origem como o leitor entrega: pixels compostos + atraso bruto.
+pub struct RawFrame {
+    pub pixels: Vec<u8>
+    pub delay_ms: u32
+}
+
+/// Um quadro da linha do tempo depois da união: pixels do primeiro dos
+/// iguais, duração somada, e de onde veio na origem.
+pub struct Frame {
+    pub pixels: Vec<u8>
+    pub delay_ms: u32
+    pub source_start: u32
+    pub source_count: u32
+}
+
+/// Junta sequências de quadros iguais (mesmos pixels) somando a duração
+/// normalizada de cada um, presa no teto por quadro.
+pub fn merge_frames(move raw: Vec<RawFrame>) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let frame_raw: RawFrame = std.mem.replace(mut raw[i], RawFrame { pixels: [], delay_ms: 0u32 })
+        let delay = normalize_delay_ms(frame_raw.delay_ms)
+        let source_index: u32 = i.to_u32()
+        let same_as_last: bool = if out.len() > 0u64 {
+            out[out.len() - 1u64].pixels == frame_raw.pixels
+        } else {
+            false
+        }
+        if same_as_last {
+            let last_index: u64 = out.len() - 1u64
+            let summed = out[last_index].delay_ms.to_u64() + delay.to_u64()
+            out[last_index].delay_ms = std.num.clamp<u64>(summed, 0u64, MAX_FRAME_MS.to_u64()).to_u32()
+            out[last_index].source_count += 1u32
+        } else {
+            out.push(Frame { pixels: frame_raw.pixels, delay_ms: delay, source_start: source_index, source_count: 1u32 })
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Produtor sequencial: posiciona-se num quadro (`producer_seek`) e entrega
+/// o seguinte a cada `producer_advance`. A costura é dos leitores: o GIF
+/// reabre e avança descartando; os dublês de teste contam passos.
+pub trait SequentialProducer {
+    fn producer_seek(mut p: Self, frame: u32) fails { image.Error }
+    fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error }
+}
+
+/// Decodifica o quadro de origem `target` usando o ponto de retomada dele:
+/// posiciona no ponto e avança só o trecho que falta.
+pub fn decode_at<P: SequentialProducer>(mut p: P, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let from = resume_point(target)
+    p.producer_seek(from)?
+    let at: u32 = from
+    let current: Option<RawFrame> = .None
+    while at <= target {
+        current = p.producer_advance()?
+        match current {
+            .Some(_) => {}
+            .None => return .None,
+        }
+        at += 1u32
+    }
+    current
+}
+
+/// Entrada do cache: pixels renderizados de um quadro unido.
+pub struct CacheEntry {
+    pub frame: u32
+    pub pixels: Vec<u8>
+}
+
+/// Cache com janela em volta do centro e teto de bytes.
+pub struct FrameCache {
+    pub cap_bytes: u64
+    pub window_radius: u32
+    pub bytes_used: u64
+    entries: Vec<CacheEntry>
+}
+
+pub fn FrameCache.new(cap_bytes: u64, window_radius: u32) -> FrameCache {
+    FrameCache {
+        cap_bytes: if cap_bytes == 0u64 { CACHE_CAP_BYTES } else { cap_bytes },
+        window_radius,
+        bytes_used: 0u64,
+        entries: [],
+    }
+}
+
+pub fn FrameCache.default() -> FrameCache {
+    FrameCache.new(CACHE_CAP_BYTES, CACHE_WINDOW_RADIUS)
+}
+
+pub fn FrameCache.contains(cache: FrameCache, frame: u32) -> bool {
+    for entry in cache.entries.view_of() {
+        if entry.frame == frame { return true }
+    }
+    false
+}
+
+pub fn FrameCache.frame_count(cache: FrameCache) -> u64 {
+    cache.entries.len()
+}
+
+/// Vista dos pixels do quadro, sem cópia.
+pub fn FrameCache.pixels(cache: FrameCache, frame: u32) -> Option<[u8]> {
+    for entry in cache.entries.view_of() {
+        if entry.frame == frame { return .Some(entry.pixels.view_of()) }
+    }
+    .None
+}
+
+/// Cópia dos pixels do quadro (para o buffer de upload da janela).
+pub fn FrameCache.clone_pixels(cache: FrameCache, frame: u32) -> Option<Vec<u8>> {
+    for entry in cache.entries.view_of() {
+        if entry.frame == frame { return .Some(entry.pixels.clone()) }
+    }
+    .None
+}
+
+priv fn cache_drop_at(mut cache: FrameCache, index: u64) {
+    let removed: CacheEntry = std.mem.replace(mut cache.entries[index], CacheEntry { frame: 0u32, pixels: [] })
+    cache.bytes_used -= removed.pixels.len()
+    let kept: Vec<CacheEntry> = []
+    let j: u64 = 0u64
+    while j < cache.entries.len() {
+        if j != index {
+            kept.push(cache.entries[j].clone())
+        }
+        j += 1u64
+    }
+    cache.entries = kept
+}
+
+/// Insere (ou substitui) os pixels de um quadro, acertando a contagem.
+pub fn FrameCache.insert(mut cache: FrameCache, frame: u32, move pixels: Vec<u8>) {
+    let i: u64 = 0u64
+    while i < cache.entries.len() {
+        if cache.entries[i].frame == frame {
+            cache_drop_at(mut cache, i)
+            break
+        }
+        i += 1u64
+    }
+    cache.bytes_used += pixels.len()
+    cache.entries.push(CacheEntry { frame, pixels })
+}
+
+priv fn frame_distance(a: u32, b: u32) -> u32 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Expulsa o que está fora da janela em volta de `center` e, se ainda
+/// estourar o teto, o mais distante do centro (um de cada vez).
+pub fn FrameCache.evict_around(mut cache: FrameCache, center: u32) {
+    let radius = cache.window_radius
+    let i: u64 = 0u64
+    while i < cache.entries.len() {
+        if frame_distance(cache.entries[i].frame, center) > radius {
+            cache_drop_at(mut cache, i)
+        } else {
+            i += 1u64
+        }
+    }
+    while cache.bytes_used > cache.cap_bytes && cache.entries.len() > 0u64 {
+        let worst: u64 = 0u64
+        let worst_dist: u32 = 0u32
+        let j: u64 = 0u64
+        while j < cache.entries.len() {
+            let d = frame_distance(cache.entries[j].frame, center)
+            if j == 0u64 || d >= worst_dist {
+                worst = j
+                worst_dist = d
+            }
+            j += 1u64
+        }
+        cache_drop_at(mut cache, worst)
+    }
+}
+
+/// Os quadros da janela em volta de `center` (recortada em 0..count), na
+/// ordem em que vale a pena decodificar: o centro primeiro, depois
+/// alternando para a frente e para trás, do mais perto ao mais longe.
+pub fn window_frames(center: u32, count: u32, radius: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if count == 0u32 { return out }
+    let lo = if center > radius { center - radius } else { 0u32 }
+    let hi_from_center = center + radius
+    let hi = if hi_from_center >= count { count - 1u32 } else { hi_from_center }
+    let ctr = if center >= count { count - 1u32 } else { center }
+    out.push(ctr)
+    let step: u32 = 1u32
+    let k: u32 = step
+    while k <= radius {
+        if ctr + k <= hi { out.push(ctr + k) }
+        if ctr >= k && ctr - k >= lo { out.push(ctr - k) }
+        k += 1u32
+    }
+    out
+}

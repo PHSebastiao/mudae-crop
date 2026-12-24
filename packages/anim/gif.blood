@@ -1,0 +1,167 @@
+/// Leitor de GIF da animação (spec §7, issue #49).
+///
+/// Base: o leitor pronto do Blood (`image.gif_open`/`gif_next`), que entrega
+/// quadros já compostos com o atraso de cada um. Este arquivo soma o que a
+/// reprodução precisa por cima dele:
+///
+/// - `index_gif`: UMA passada sequencial que mede a animação inteira sem
+///   guardar pixels — dimensões, repetições, e os quadros unidos (iguais em
+///   sequência, duração somada) com o começo de cada um na origem;
+/// - `GifProducer`: o produtor sequencial persistente. Posicionar num
+///   quadro avança descartando a partir do cursor quando o alvo está à
+///   frente; para trás, reabre o leitor e avança até o ponto de retomada.
+///   Reproduzir em sequência custa um `gif_next` por quadro; pular usa os
+///   pontos de retomada a cada 16 (`decode_at` em `cache.blood`).
+///
+/// WebP animado e APNG são o ticket #50 — entrarão como outros produtores
+/// atrás da mesma costura `SequentialProducer`.
+namespace mudae_crop.anim
+
+/// Informação de um quadro unido, sem pixels: onde começa na origem,
+/// quantos quadros de origem ele funde e a duração somada já normalizada.
+@derive(Copy, Eq, Show)
+pub struct MergedInfo {
+    pub delay_ms: u32
+    pub source_start: u32
+    pub source_count: u32
+}
+
+/// O índice completo de um GIF: o que a linha do tempo e o cache precisam.
+pub struct GifIndex {
+    pub width: u32
+    pub height: u32
+    pub raw_count: u32
+    pub merged: Vec<MergedInfo>
+    pub loop_count: Option<u32>
+}
+
+priv fn gif_caps() -> image.Caps {
+    image.Caps { max_pixels: mudae_crop.core.MAX_SOURCE_PIXELS }
+}
+
+/// Mede o GIF inteiro numa passada sequencial, sem reter pixel nenhum.
+/// Falha com o erro do leitor quando o arquivo não é um GIF são ou não tem
+/// quadro nenhum.
+pub fn index_gif(bytes: [u8]) -> GifIndex fails { image.Error } {
+    let reader = image.gif_open(bytes, gif_caps())?
+    let width = reader.frame.w
+    let height = reader.frame.h
+    let merged: Vec<MergedInfo> = []
+    let prev_pixels: Vec<u8> = []
+    let raw_count: u32 = 0u32
+    let done = false
+    while !done {
+        let step = image.gif_next(bytes, mut reader)?
+        match step {
+            .Some(frame) => {
+                let delay = normalize_delay_ms(frame.delay_ms)
+                let pixels: Vec<u8> = reader.frame.pixels.clone()
+                if prev_pixels.len() > 0u64 && prev_pixels == pixels && merged.len() > 0u64 {
+                    let last: u64 = merged.len() - 1u64
+                    let summed = merged[last].delay_ms.to_u64() + delay.to_u64()
+                    merged[last].delay_ms = std.num.clamp<u64>(summed, 0u64, MAX_FRAME_MS.to_u64()).to_u32()
+                    merged[last].source_count += 1u32
+                } else {
+                    merged.push(MergedInfo { delay_ms: delay, source_start: raw_count, source_count: 1u32 })
+                }
+                prev_pixels = pixels
+                raw_count += 1u32
+            },
+            .None => {
+                done = true
+            },
+        }
+    }
+    if raw_count == 0u32 { fail image.Error.Malformed }
+    let loop_count = reader.loop_count
+    GifIndex { width, height, raw_count, merged, loop_count }
+}
+
+/// Produtor sequencial de GIF: dono dos bytes e do leitor, com cursor no
+/// próximo quadro de origem a entregar.
+pub struct GifProducer {
+    priv bytes: Vec<u8>
+    priv reader: Option<image.GifReader>
+    priv cursor: u32
+    pub width: u32
+    pub height: u32
+}
+
+pub fn GifProducer.new(move bytes: Vec<u8>) -> GifProducer {
+    GifProducer { bytes, reader: .None, cursor: 0u32, width: 0u32, height: 0u32 }
+}
+
+priv fn GifProducer.producer_open(mut p: GifProducer) fails { image.Error } {
+    let view: [u8] = p.bytes.view_of()
+    let reader = image.gif_open(view, gif_caps())?
+    p.width = reader.frame.w
+    p.height = reader.frame.h
+    p.reader = .Some(reader)
+    p.cursor = 0u32
+}
+
+/// Descarta quadros à frente até o cursor chegar em `frame`.
+priv fn GifProducer.producer_discard_to(mut p: GifProducer, frame: u32) fails { image.Error } {
+    while p.cursor < frame {
+        let _ = p.producer_advance()?
+    }
+}
+
+impl SequentialProducer for GifProducer {
+    fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
+        let forward: bool = match p.reader {
+            .Some(_) => p.cursor <= frame,
+            .None => false,
+        }
+        if forward {
+            p.producer_discard_to(frame)?
+        } else {
+            p.producer_open()?
+            p.producer_discard_to(frame)?
+        }
+    }
+
+    fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error } {
+        let opened: bool = match p.reader {
+            .Some(_) => true,
+            .None => false,
+        }
+        if !opened {
+            p.producer_open()?
+        }
+        let taken: Option<image.GifReader> = std.mem.replace(mut p.reader, .None)
+        match taken {
+            .Some(reader) => {
+                let view: [u8] = p.bytes.view_of()
+                let step = image.gif_next(view, mut reader)?
+                let out: Option<RawFrame> = match step {
+                    .Some(frame) => {
+                        p.cursor += 1u32
+                        .Some(RawFrame { pixels: reader.frame.pixels.clone(), delay_ms: frame.delay_ms })
+                    },
+                    .None => .None,
+                }
+                p.reader = .Some(reader)
+                out
+            },
+            .None => .None,
+        }
+    }
+}
+
+/// Decodifica o quadro de origem `target` de um GIF em memória, usando o
+/// ponto de retomada dele (reabre e avança descartando até o ponto).
+pub fn decode_gif_frame_at(move bytes: Vec<u8>, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let producer = GifProducer.new(move bytes)
+    let frame = decode_at(mut producer, target)?
+    frame
+}
+
+/// Os atrasos normalizados e já unidos, na ordem da linha do tempo.
+pub fn merged_delays(index: GifIndex) -> Vec<u32> {
+    let delays: Vec<u32> = []
+    for info in index.merged.view_of() {
+        delays.push(info.delay_ms)
+    }
+    delays
+}

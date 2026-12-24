@@ -9,7 +9,12 @@ Package {
     name: "mudae_crop.anim"
     version: "0.1.0"
     caps: [.Scheduler]
-    test_caps: [.Scheduler]
+    test_caps: [.Scheduler, .Fs]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    deps: [
+        Dep { name: "mudae_crop.core", caps: [] },
+        Dep { name: "image", source: .Blood, caps: [] },
+    ]
     batches: [
         Batch {
             name: "mudae_crop.anim"

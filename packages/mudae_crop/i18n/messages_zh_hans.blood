@@ -641,5 +641,9 @@ priv fn zh_hans(key: Key) -> str {
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "粘贴的图片",
         .ImportStageDownloading => "正在下载链接…",
+        // --- 片段、速度与时钟 (issue #49) ---
+        .TimelineSpeedPercent => "{percent} %",
+        .TimelineTrimStart => "从这里开始",
+        .TimelineTrimEnd => "到这里结束",
     }
 }

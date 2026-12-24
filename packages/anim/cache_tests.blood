@@ -1,0 +1,137 @@
+/// Testes da união de iguais, do cache com janela e teto, e dos pontos de
+/// retomada (issue #49), com produtor sequencial falso que conta passos.
+namespace mudae_crop.anim
+
+priv fn raw_of(tag: u8, delay_ms: u32) -> RawFrame {
+    RawFrame { pixels: Vec.filled(4u64, tag), delay_ms }
+}
+
+test "iguais em sequência unem com duração somada" {
+    let raw: Vec<RawFrame> = [raw_of(1u8, 10u32), raw_of(1u8, 15u32), raw_of(2u8, 0u32), raw_of(1u8, 100u32)]
+    let merged = merge_frames(move raw)
+    assert merged.len() == 3u64
+    assert merged[0u64].delay_ms == 40u32
+    assert merged[0u64].source_start == 0u32
+    assert merged[0u64].source_count == 2u32
+    assert merged[1u64].delay_ms == 20u32
+    assert merged[1u64].source_start == 2u32
+    assert merged[1u64].source_count == 1u32
+    assert merged[2u64].delay_ms == 100u32
+    assert merged[2u64].source_start == 3u32
+    assert merged[2u64].source_count == 1u32
+}
+
+test "ponto de retomada é o múltiplo de 16 não maior que o quadro" {
+    assert resume_point(0u32) == 0u32
+    assert resume_point(15u32) == 0u32
+    assert resume_point(16u32) == 16u32
+    assert resume_point(37u32) == 32u32
+    assert resume_point(149u32) == 144u32
+}
+
+test "janela em volta do centro, do mais perto ao mais longe" {
+    assert window_frames(5u32, 20u32, 2u32) == [5u32, 6u32, 4u32, 7u32, 3u32]
+    assert window_frames(0u32, 20u32, 2u32) == [0u32, 1u32, 2u32]
+    assert window_frames(19u32, 20u32, 2u32) == [19u32, 18u32, 17u32]
+    assert window_frames(3u32, 0u32, 2u32).len() == 0u64
+}
+
+test "cache guarda só a janela e nunca passa do teto" {
+    let cache = FrameCache.new(1000u64, 2u32)
+    let frame: u32 = 0u32
+    while frame < 10u32 {
+        cache.insert(frame, Vec.filled(300u64, 7u8))
+        frame += 1u32
+    }
+    assert cache.bytes_used == 3000u64
+    cache.evict_around(5u32)
+    assert cache.bytes_used <= 1000u64
+    assert cache.frame_count() == 3u64
+    assert cache.contains(4u32)
+    assert cache.contains(5u32)
+    assert cache.contains(6u32)
+    assert !cache.contains(3u32)
+    assert !cache.contains(7u32)
+    assert !cache.contains(0u32)
+    assert !cache.contains(9u32)
+}
+
+test "cache com teto folgado mantém exatamente a janela" {
+    let cache = FrameCache.new(CACHE_CAP_BYTES, 2u32)
+    let frame: u32 = 0u32
+    while frame < 10u32 {
+        cache.insert(frame, Vec.filled(10u64, 1u8))
+        frame += 1u32
+    }
+    cache.evict_around(5u32)
+    assert cache.frame_count() == 5u64
+    assert cache.contains(3u32) && cache.contains(7u32)
+    assert !cache.contains(2u32) && !cache.contains(8u32)
+    assert cache.bytes_used == 50u64
+    // Reinserir o mesmo quadro substitui, sem somar duas vezes.
+    cache.insert(5u32, Vec.filled(10u64, 9u8))
+    assert cache.frame_count() == 5u64
+    assert cache.bytes_used == 50u64
+    match cache.pixels(5u32) {
+        .Some(view) => assert view[0u64] == 9u8,
+        .None => assert false,
+    }
+}
+
+pub struct FakeProducer {
+    pub total: u32
+    pub cursor: u32
+    pub seeks: Vec<u32>
+    pub advances: u64
+}
+
+impl SequentialProducer for FakeProducer {
+    fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
+        p.cursor = frame
+        p.seeks.push(frame)
+    }
+
+    fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error } {
+        if p.cursor >= p.total { return .None }
+        let at = p.cursor
+        p.cursor += 1u32
+        p.advances += 1u64
+        .Some(RawFrame { pixels: Vec.filled(4u64, (at + 1u32).to_u8()), delay_ms: 20u32 })
+    }
+}
+
+test "pular para o quadro 37 usa o ponto de retomada 32 e avança só o trecho" {
+    let producer = FakeProducer { total: 50u32, cursor: 0u32, seeks: [], advances: 0u64 }
+    let frame = decode_at(mut producer, 37u32)?
+    match frame {
+        .Some(raw) => assert raw.pixels[0u64] == 38u8,
+        .None => assert false,
+    }
+    assert producer.seeks == [32u32]
+    assert producer.advances == 6u64
+    // E a partir do cursor o próximo avanço entrega o 38 em sequência.
+    let next = producer.producer_advance()?
+    match next {
+        .Some(raw) => assert raw.pixels[0u64] == 39u8,
+        .None => assert false,
+    }
+}
+
+test "pular para o começo e para a borda do ponto de retomada" {
+    let producer = FakeProducer { total: 20u32, cursor: 0u32, seeks: [], advances: 0u64 }
+    let first = decode_at(mut producer, 0u32)?
+    match first {
+        .Some(raw) => assert raw.pixels[0u64] == 1u8,
+        .None => assert false,
+    }
+    assert producer.seeks == [0u32]
+    assert producer.advances == 1u64
+    let at_point = decode_at(mut producer, 16u32)?
+    match at_point {
+        .Some(raw) => assert raw.pixels[0u64] == 17u8,
+        .None => assert false,
+    }
+    assert producer.seeks == [0u32, 16u32]
+    let beyond = decode_at(mut producer, 20u32)?
+    assert beyond is .None
+}
