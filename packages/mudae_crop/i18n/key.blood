@@ -759,6 +759,21 @@ pub enum Key {
     // --- aviso de versão nova (issue #68) ---
     UpdateOpenReleasePage,
     UpdateSkipVersion,
+    // --- UX rodada 2 (issue #84) ---
+    UxOutputTitle,
+    UxOutputEmpty,
+    UxGifAnimatedOnly,
+    UxRatioTitle,
+    UxInvertRatio,
+    UxEmptyTitle,
+    UxEmptySubtitle,
+    UxSelectedOne,
+    UxSelectedMany,
+    UxTokenSaved,
+    UxTokenSave,
+    UxTokenMissing,
+    UxTokenFailed,
+    UxStageHintReorder,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1517,5 +1532,20 @@ pub fn Key.all() -> Vec<Key> {
     // --- aviso de versão nova (issue #68) ---
     keys.push(Key.UpdateOpenReleasePage)
     keys.push(Key.UpdateSkipVersion)
+    // --- UX rodada 2 (issue #84) ---
+    keys.push(Key.UxOutputTitle)
+    keys.push(Key.UxOutputEmpty)
+    keys.push(Key.UxGifAnimatedOnly)
+    keys.push(Key.UxRatioTitle)
+    keys.push(Key.UxInvertRatio)
+    keys.push(Key.UxEmptyTitle)
+    keys.push(Key.UxEmptySubtitle)
+    keys.push(Key.UxSelectedOne)
+    keys.push(Key.UxSelectedMany)
+    keys.push(Key.UxTokenSaved)
+    keys.push(Key.UxTokenSave)
+    keys.push(Key.UxTokenMissing)
+    keys.push(Key.UxTokenFailed)
+    keys.push(Key.UxStageHintReorder)
     keys
 }

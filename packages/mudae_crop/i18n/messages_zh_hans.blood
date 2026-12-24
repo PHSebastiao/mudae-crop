@@ -602,9 +602,9 @@ priv fn zh_hans(key: Key) -> str {
         .TourFinishTitle => "一切就绪",
         .TourFinishBody => "祝你使用愉快！要再看这个指南，请打开",
         .TourEditorFinishBody => "祝你使用愉快！导入图片后，编辑器导览会打开，介绍源文件、工作区、导出和边框的设置。要再看这个指南，请打开",
-        .TourSettingsLink => "设置 → 关于",
+        .TourSettingsLink => "设置 → 再次查看导览",
         .TourSettingsTitle => "设置",
-        .TourSettingsBody => "Image Chest 令牌、导出文件夹、默认边框和更新都在这个窗口里。",
+        .TourSettingsBody => "Image Chest 令牌、语言和减少动效都在这个窗口里。",
         .TourSourceTitle => "打开源文件",
         .TourSourceBody => "粘贴链接、选择文件或拖入图片。现在就可以试试：源文件加载后导览会继续。",
         .TourRatioTitle => "选择比例",
@@ -755,5 +755,20 @@ priv fn zh_hans(key: Key) -> str {
         // --- aviso de versão nova (issue #68) ---
         .UpdateOpenReleasePage => "打开发布页面",
         .UpdateSkipVersion => "跳过此版本",
+        // --- UX rodada 2 (issue #84) ---
+        .UxOutputTitle => "导出",
+        .UxOutputEmpty => "还没有可导出的内容。",
+        .UxGifAnimatedOnly => "GIF 仅适用于动画 GIF。",
+        .UxRatioTitle => "比例",
+        .UxInvertRatio => "反转",
+        .UxEmptyTitle => "从图片开始",
+        .UxEmptySubtitle => "PNG、JPG、GIF、WebP 或视频——或按 Ctrl+V 粘贴。",
+        .UxSelectedOne => "已选 1 项",
+        .UxSelectedMany => "已选 {count} 项",
+        .UxTokenSaved => "令牌已保存。",
+        .UxTokenSave => "保存令牌",
+        .UxTokenMissing => "尚未保存令牌。",
+        .UxTokenFailed => "无法保存令牌。",
+        .UxStageHintReorder => "Alt+←/→ 或拖动 · 完成",
     }
 }

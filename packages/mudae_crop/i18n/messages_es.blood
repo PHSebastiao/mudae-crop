@@ -602,9 +602,9 @@ priv fn es(key: Key) -> str {
         .TourFinishTitle => "Todo listo",
         .TourFinishBody => "¡Que lo disfrutes! Para volver a ver esta guía, abre",
         .TourEditorFinishBody => "¡Que lo disfrutes! Cuando importes una imagen, el tour del editor se abre con los ajustes del origen, del tablero, de la exportación y del Borde. Para volver a ver esta guía, abre",
-        .TourSettingsLink => "Configuración → Acerca de",
+        .TourSettingsLink => "Configuración → Ver el tour de nuevo",
         .TourSettingsTitle => "Configuración",
-        .TourSettingsBody => "El token de Image Chest, la carpeta de las exportaciones, el Borde por defecto y las actualizaciones están en esta ventana.",
+        .TourSettingsBody => "El token de Image Chest, el idioma y el movimiento reducido están en esta ventana.",
         .TourSourceTitle => "Abre el origen",
         .TourSourceBody => "Pega un enlace, elige un archivo o arrastra imágenes. Puedes probar ahora: el tour continúa en cuanto cargue el origen.",
         .TourRatioTitle => "Elige la proporción",
@@ -755,5 +755,20 @@ priv fn es(key: Key) -> str {
         // --- aviso de versão nova (issue #68) ---
         .UpdateOpenReleasePage => "Abrir página de release",
         .UpdateSkipVersion => "Omitir esta versión",
+        // --- UX rodada 2 (issue #84) ---
+        .UxOutputTitle => "EXPORTAR",
+        .UxOutputEmpty => "Aún no hay nada que exportar.",
+        .UxGifAnimatedOnly => "GIF solo para GIF animados.",
+        .UxRatioTitle => "Proporción",
+        .UxInvertRatio => "Invertir",
+        .UxEmptyTitle => "Empieza con una imagen",
+        .UxEmptySubtitle => "PNG, JPG, GIF, WebP o vídeo, o pega con Ctrl+V.",
+        .UxSelectedOne => "1 seleccionado",
+        .UxSelectedMany => "{count} seleccionados",
+        .UxTokenSaved => "Token guardado.",
+        .UxTokenSave => "Guardar token",
+        .UxTokenMissing => "Sin token guardado.",
+        .UxTokenFailed => "No se pudo guardar el token.",
+        .UxStageHintReorder => "Alt+←/→ o arrastra · Listo",
     }
 }

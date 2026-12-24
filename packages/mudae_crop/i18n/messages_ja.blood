@@ -602,9 +602,9 @@ priv fn ja(key: Key) -> str {
         .TourFinishTitle => "準備完了",
         .TourFinishBody => "お楽しみください！このガイドをもう一度見るには、",
         .TourEditorFinishBody => "お楽しみください！画像を読み込むと、ソース・ボード・書き出し・枠線の調整を説明するエディターツアーが開きます。このガイドをもう一度見るには、",
-        .TourSettingsLink => "設定 → このアプリについて",
+        .TourSettingsLink => "設定 → ツアーをもう一度見る",
         .TourSettingsTitle => "設定",
-        .TourSettingsBody => "Image Chest のトークン、書き出し先フォルダー、既定の枠線、アップデートはこの画面にあります。",
+        .TourSettingsBody => "Image Chest トークン、言語、モーション削減はこのウィンドウにあります。",
         .TourSourceTitle => "ソースを開く",
         .TourSourceBody => "リンクを貼るか、ファイルを選ぶか、画像をドラッグします。今すぐ試せます。ソースが読み込まれるとツアーが続きます。",
         .TourRatioTitle => "縦横比を選ぶ",
@@ -755,5 +755,20 @@ priv fn ja(key: Key) -> str {
         // --- aviso de versão nova (issue #68) ---
         .UpdateOpenReleasePage => "リリースページを開く",
         .UpdateSkipVersion => "このバージョンをスキップ",
+        // --- UX rodada 2 (issue #84) ---
+        .UxOutputTitle => "書き出し",
+        .UxOutputEmpty => "書き出すものがまだありません。",
+        .UxGifAnimatedOnly => "GIF はアニメーション GIF のみです。",
+        .UxRatioTitle => "比率",
+        .UxInvertRatio => "反転",
+        .UxEmptyTitle => "画像から始める",
+        .UxEmptySubtitle => "PNG、JPG、GIF、WebP、動画、または Ctrl+V で貼り付け。",
+        .UxSelectedOne => "1 件選択中",
+        .UxSelectedMany => "{count} 件選択中",
+        .UxTokenSaved => "トークンを保存しました。",
+        .UxTokenSave => "トークンを保存",
+        .UxTokenMissing => "保存済みトークンはありません。",
+        .UxTokenFailed => "トークンを保存できませんでした。",
+        .UxStageHintReorder => "Alt+←/→ またはドラッグ · 完了",
     }
 }

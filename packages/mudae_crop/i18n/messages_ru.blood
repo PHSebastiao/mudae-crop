@@ -602,9 +602,9 @@ priv fn ru(key: Key) -> str {
         .TourFinishTitle => "Всё готово",
         .TourFinishBody => "Приятной работы! Чтобы посмотреть этот гид снова, откройте",
         .TourEditorFinishBody => "Приятной работы! Когда вы импортируете изображение, тур редактора откроется с настройками источника, доски, экспорта и рамки. Чтобы посмотреть этот гид снова, откройте",
-        .TourSettingsLink => "Настройки → О программе",
+        .TourSettingsLink => "Настройки → Смотреть тур снова",
         .TourSettingsTitle => "Настройки",
-        .TourSettingsBody => "Токен Image Chest, папка экспорта, рамка по умолчанию и обновления находятся в этом окне.",
+        .TourSettingsBody => "Токен Image Chest, язык и уменьшенное движение находятся в этом окне.",
         .TourSourceTitle => "Откройте источник",
         .TourSourceBody => "Вставьте ссылку, выберите файл или перетащите изображения. Можно попробовать сейчас: тур продолжится, как только источник загрузится.",
         .TourRatioTitle => "Выберите пропорцию",
@@ -755,5 +755,20 @@ priv fn ru(key: Key) -> str {
         // --- aviso de versão nova (issue #68) ---
         .UpdateOpenReleasePage => "Открыть страницу релиза",
         .UpdateSkipVersion => "Пропустить эту версию",
+        // --- UX rodada 2 (issue #84) ---
+        .UxOutputTitle => "ЭКСПОРТ",
+        .UxOutputEmpty => "Пока нечего экспортировать.",
+        .UxGifAnimatedOnly => "GIF — только для анимированных GIF.",
+        .UxRatioTitle => "Пропорция",
+        .UxInvertRatio => "Инвертировать",
+        .UxEmptyTitle => "Начните с изображения",
+        .UxEmptySubtitle => "PNG, JPG, GIF, WebP или видео — или вставьте через Ctrl+V.",
+        .UxSelectedOne => "Выбран один элемент",
+        .UxSelectedMany => "Выбрано элементов: {count}",
+        .UxTokenSaved => "Токен сохранён.",
+        .UxTokenSave => "Сохранить токен",
+        .UxTokenMissing => "Токен не сохранён.",
+        .UxTokenFailed => "Не удалось сохранить токен.",
+        .UxStageHintReorder => "Alt+←/→ или перетаскивание · Готово",
     }
 }

@@ -602,9 +602,9 @@ priv fn pt_br(key: Key) -> str {
         .TourFinishTitle => "Tudo pronto",
         .TourFinishBody => "Bom proveito! Para rever este guia, abra",
         .TourEditorFinishBody => "Bom proveito! Quando você importar uma imagem, o tour do editor abre com os ajustes da origem, da prancheta, da exportação e da Borda. Para rever este guia, abra",
-        .TourSettingsLink => "Configurações → Sobre",
+        .TourSettingsLink => "Configurações → Ver o tour novamente",
         .TourSettingsTitle => "Configurações",
-        .TourSettingsBody => "Token do Image Chest, pasta das exportações, Borda padrão e atualizações ficam nesta janela.",
+        .TourSettingsBody => "O token do Image Chest, o idioma e o movimento reduzido ficam nesta janela.",
         .TourSourceTitle => "Abra a origem",
         .TourSourceBody => "Cole um link, escolha um arquivo ou arraste imagens. Pode experimentar agora: o tour continua assim que a origem carregar.",
         .TourRatioTitle => "Escolha a proporção",
@@ -755,5 +755,20 @@ priv fn pt_br(key: Key) -> str {
         // --- aviso de versão nova (issue #68) ---
         .UpdateOpenReleasePage => "Abrir página da release",
         .UpdateSkipVersion => "Pular esta versão",
+        // --- UX rodada 2 (issue #84) ---
+        .UxOutputTitle => "SAÍDA",
+        .UxOutputEmpty => "Nada para exportar ainda.",
+        .UxGifAnimatedOnly => "GIF só para GIF animado.",
+        .UxRatioTitle => "Proporção",
+        .UxInvertRatio => "Inverter",
+        .UxEmptyTitle => "Comece com uma imagem",
+        .UxEmptySubtitle => "PNG, JPG, GIF, WebP ou vídeo — ou cole com Ctrl+V.",
+        .UxSelectedOne => "1 selecionado",
+        .UxSelectedMany => "{count} selecionados",
+        .UxTokenSaved => "Token salvo.",
+        .UxTokenSave => "Salvar token",
+        .UxTokenMissing => "Nenhum token salvo.",
+        .UxTokenFailed => "Não foi possível salvar o token.",
+        .UxStageHintReorder => "Alt+←/→ ou arraste · Pronto",
     }
 }
