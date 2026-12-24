@@ -1,0 +1,23 @@
+/// `g6_linux`: harness descartável da camada de plataforma do Linux
+/// (issue #44). Exercita os serviços reais de `mudae_crop.os`
+/// (`Dialogs`, `Clip`, `Shelf`) pela linha de comando, sem janela própria:
+/// a verificação é a saída e os efeitos (arquivo gravado, diálogo aberto,
+/// link aberto). Fora do app de propósito, como o `g5_retest`.
+Package {
+    name: "g6_linux"
+    version: "0.1.0"
+    entry: "g6_linux.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "mudae_crop.os", caps: [.Env, .Fs, .Process], allow_ffi: true },
+    ]
+    batches: [
+        Batch {
+            name: "g6_linux"
+            marks: [.Leaf]
+            include: ["packages/g6_linux/*.blood"]
+            exclude: ["packages/g6_linux/*_tests.blood"]
+        }
+    ]
+}

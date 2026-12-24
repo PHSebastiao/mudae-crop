@@ -219,7 +219,9 @@ pub fn main() -> u8 {
             std.sys.SystemFs,
             std.sys.SystemStdio,
             ui.WindowHost,
+            std.sys.SystemProcess,
             mudae_crop.os.Native,
+            mudae_crop.os.Runner.Live,
             mudae_crop.os.Dialogs.Live,
         } {
             mudae_crop.app.run()

@@ -628,5 +628,8 @@ priv fn pt_br(key: Key) -> str {
         .LimitsExportSide => "A exportação passa de 4096 px por lado. Reduza o tamanho.",
         .LimitsSourcePixels => "A origem passa de 100 megapixels. Use uma imagem menor.",
         .LimitsNameNoFree => "Não há nome livre para \"{name}\" nesta pasta.",
+        // --- plataforma Linux (issue #44) ---
+        .EmptyInviteNoDrop => "Cole ou abra uma imagem",
+        .PlatformLinuxLimitations => "No Linux, esta versão não tem leitor de tela; em Wayland, não há entrada de japonês/chinês (IME).",
     }
 }

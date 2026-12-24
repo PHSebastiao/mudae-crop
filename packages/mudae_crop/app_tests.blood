@@ -72,6 +72,31 @@ test "tela vazia desenha retângulo 9:14 centralizado, convite e botão" {
     assert text.contains("Abrir")
 }
 
+test "sem soltar na plataforma, o convite não menciona soltar (Linux, issue #44)" {
+    let state = mudae_crop.app.State.new(.PtBr)
+    state.drop_supported = false
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Cole ou abra uma imagem")
+    assert !text.contains("Solte")
+}
+
+test "limitações de plataforma aparecem na tela vazia quando marcadas" {
+    let state = mudae_crop.app.State.new(.PtBr)
+    state.drop_supported = false
+    state.show_limitations = true
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("não tem leitor de tela")
+    assert ui.Scene.rect_of(w, ui.key("root").child("empty").child("limitations-row").child("platform-limitations")) is .Some(_)
+}
+
 test "todo texto da tela vazia troca com o idioma ativo" {
     let state = mudae_crop.app.State.new(.En)
     let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
@@ -133,6 +158,11 @@ priv layer MockOpenOk: mudae_crop.os.Dialogs {
         let _ = extensions
         .Some("C:\\fotos\\carta 9x14.png")
     }
+
+    fn choose_folder(title: str) -> Option<str> fails { mudae_crop.os.DialogError } {
+        let _ = title
+        .Some("/home/alguem/Imagens")
+    }
 }
 
 priv layer MockOpenCancel: mudae_crop.os.Dialogs {
@@ -142,6 +172,11 @@ priv layer MockOpenCancel: mudae_crop.os.Dialogs {
         let _ = extensions
         .None
     }
+
+    fn choose_folder(title: str) -> Option<str> fails { mudae_crop.os.DialogError } {
+        let _ = title
+        .None
+    }
 }
 
 priv layer MockOpenFail: mudae_crop.os.Dialogs {
@@ -149,6 +184,11 @@ priv layer MockOpenFail: mudae_crop.os.Dialogs {
         let _ = title
         let _ = filter_label
         let _ = extensions
+        fail .Failed { message: "host recusou" }
+    }
+
+    fn choose_folder(title: str) -> Option<str> fails { mudae_crop.os.DialogError } {
+        let _ = title
         fail .Failed { message: "host recusou" }
     }
 }

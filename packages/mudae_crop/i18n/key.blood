@@ -631,6 +631,9 @@ pub enum Key {
     LimitsExportSide,
     LimitsSourcePixels,
     LimitsNameNoFree,
+    // --- plataforma Linux (issue #44) ---
+    EmptyInviteNoDrop,
+    PlatformLinuxLimitations,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1262,5 +1265,8 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.LimitsExportSide)
     keys.push(Key.LimitsSourcePixels)
     keys.push(Key.LimitsNameNoFree)
+    // --- plataforma Linux (issue #44) ---
+    keys.push(Key.EmptyInviteNoDrop)
+    keys.push(Key.PlatformLinuxLimitations)
     keys
 }

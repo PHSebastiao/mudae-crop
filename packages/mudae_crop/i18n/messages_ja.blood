@@ -628,5 +628,8 @@ priv fn ja(key: Key) -> str {
         .LimitsExportSide => "書き出しが 1 辺 4096 px を超えています。サイズを小さくしてください。",
         .LimitsSourcePixels => "ソースが 100 メガピクセルを超えています。小さい画像を使ってください。",
         .LimitsNameNoFree => "このフォルダーに「{name}」で使える名前がありません。",
+        // --- plataforma Linux (issue #44) ---
+        .EmptyInviteNoDrop => "貼り付けるか画像を開く",
+        .PlatformLinuxLimitations => "この Linux 版にはスクリーンリーダーがなく、Wayland では日本語/中国語入力（IME）が使えません。",
     }
 }

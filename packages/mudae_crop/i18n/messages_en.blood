@@ -628,5 +628,8 @@ priv fn en(key: Key) -> str {
         .LimitsExportSide => "The Export is over 4096 px per side. Reduce the size.",
         .LimitsSourcePixels => "The Source is over 100 megapixels. Use a smaller image.",
         .LimitsNameNoFree => "There is no free name for \"{name}\" in this folder.",
+        // --- plataforma Linux (issue #44) ---
+        .EmptyInviteNoDrop => "Paste or open an image",
+        .PlatformLinuxLimitations => "On Linux, this build has no screen reader; under Wayland there is no Japanese/Chinese input (IME).",
     }
 }

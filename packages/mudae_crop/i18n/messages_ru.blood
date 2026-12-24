@@ -628,5 +628,8 @@ priv fn ru(key: Key) -> str {
         .LimitsExportSide => "Экспорт больше 4096 px по стороне. Уменьшите размер.",
         .LimitsSourcePixels => "Источник больше 100 мегапикселей. Используйте изображение меньшего размера.",
         .LimitsNameNoFree => "В этой папке нет свободного имени для \"{name}\".",
+        // --- plataforma Linux (issue #44) ---
+        .EmptyInviteNoDrop => "Вставьте или откройте изображение",
+        .PlatformLinuxLimitations => "В этой сборке для Linux нет экранного диктора; в Wayland нет ввода на японском/китайском (IME).",
     }
 }

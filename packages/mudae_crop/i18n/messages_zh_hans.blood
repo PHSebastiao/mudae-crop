@@ -628,5 +628,8 @@ priv fn zh_hans(key: Key) -> str {
         .LimitsExportSide => "导出尺寸有一边超过 4096 px。请减小尺寸。",
         .LimitsSourcePixels => "源文件超过 100 兆像素。请使用更小的图片。",
         .LimitsNameNoFree => "此文件夹中没有可用于 \"{name}\" 的名称。",
+        // --- plataforma Linux (issue #44) ---
+        .EmptyInviteNoDrop => "粘贴或打开图片",
+        .PlatformLinuxLimitations => "此 Linux 版本没有屏幕阅读器；在 Wayland 下无法输入日语/中文（IME）。",
     }
 }

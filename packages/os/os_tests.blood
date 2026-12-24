@@ -1,4 +1,7 @@
-/// Testes do esqueleto de `mudae_crop.os`.
+/// Testes do esqueleto de `mudae_crop.os` + camadas Linux (issue #44):
+/// helpers puros, cadeia de fallback do diálogo (portal → zenity →
+/// kdialog → erro) e clipboard/shelf atrás de camadas `Runner`/`Native`
+/// em Blood, sem janela e sem sessão gráfica.
 namespace mudae_crop.os
 
 test "camada C mínima responde pela ABI do esqueleto" {
@@ -6,4 +9,244 @@ test "camada C mínima responde pela ABI do esqueleto" {
         assert abi_version() == 1u32
     }
     assert skeleton_ready()
+}
+
+test "capacidade da plataforma vem do alvo do compilador" {
+    assert is_linux() == std.os.linux()
+    assert supports_file_drop() == !std.os.linux()
+    assert wayland_display_present(.Some("wayland-1"))
+    assert !wayland_display_present(.Some(""))
+    assert !wayland_display_present(.None)
+}
+
+test "protocolo do clipboard segue o ambiente" {
+    assert clip_protocol_from(.Some("wayland-1"), .Some(":0")) == .Some(.Wayland)
+    assert clip_protocol_from(.Some(""), .Some(":0")) == .Some(.X11)
+    assert clip_protocol_from(.None, .Some(":0")) == .Some(.X11)
+    assert clip_protocol_from(.Some(""), .Some("")) == .None
+    assert clip_protocol_from(.None, .None) == .None
+}
+
+test "tipo de imagem preferido entre os oferecidos" {
+    assert preferred_image_type("text/plain;charset=utf-8\nimage/webp\nimage/png\n") == .Some("image/png")
+    assert preferred_image_type("image/gif\nimage/jpeg\n") == .Some("image/jpeg")
+    assert preferred_image_type("image/bmp\n") == .Some("image/bmp")
+    assert preferred_image_type("text/plain\napplication/octet-stream\n") == .None
+    assert preferred_image_type("") == .None
+}
+
+test "uri-list vira caminhos decodificados, ignorando o resto" {
+    let paths = paths_from_uri_list("file:///tmp/carta%209x14.png\r\n# comentário\nfile://localhost/home/u/foto%20a.jpg\nhttps://exemplo.com/x.png\n")
+    assert paths.len() == 2u64
+    assert paths[0] == "/tmp/carta 9x14.png"
+    assert paths[1] == "/home/u/foto a.jpg"
+    assert paths_from_uri_list("").len() == 0u64
+    assert paths_from_uri_list("file:///tmp/%zz.png\n").len() == 0u64
+}
+
+test "argumentos dos reservas zenity e kdialog" {
+    let exts: Vec<str> = []
+    exts.push("png")
+    exts.push("jpg")
+    let zenity = zenity_open_args("Abrir", "Imagens", exts)
+    assert zenity.len() == 3u64
+    assert zenity[0] == "--file-selection"
+    assert zenity[1] == "--title=Abrir"
+    assert zenity[2] == "--file-filter=Imagens | *.png *.jpg"
+    let folder = zenity_folder_args("Pasta")
+    assert folder.len() == 3u64
+    assert folder[1] == "--directory"
+    let kdialog = kdialog_open_args("Imagens", exts)
+    assert kdialog[0] == "--getopenfilename"
+    assert kdialog[2] == "Imagens (*.png *.jpg)"
+    assert kdialog_folder_args()[0] == "--getexistingdirectory"
+}
+
+priv fn outcome(code: i64, stdout: Vec<u8>, spawn_failed: bool) -> mudae_crop.os.CmdOutcome {
+    mudae_crop.os.CmdOutcome { code, stdout: stdout.clone(), stderr: [], spawn_failed }
+}
+
+/// `zenity` não existe; `kdialog` escolhe um caminho.
+priv layer MockRunnerKdialogOnly: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "kdialog" {
+            return outcome(0i64, std.bytes.of_str("/tmp/do-kdialog.png\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+/// `zenity` cancela; `kdialog` escolheria outro caminho (não deve ser chamado).
+priv layer MockRunnerZenityCancels: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "zenity" {
+            return outcome(1i64, [], false)
+        }
+        if program == "kdialog" {
+            return outcome(0i64, std.bytes.of_str("/tmp/nao-deve.png\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+/// Nenhum reserva existe.
+priv layer MockRunnerNone: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+priv fn png_exts() -> Vec<str> {
+    let exts: Vec<str> = []
+    exts.push("png")
+    exts
+}
+
+test "portal e zenity falham, kdialog escolhe (cadeia da spec §13)" {
+    provide { mudae_crop.os.Dialogs.Live, MockRunnerKdialogOnly, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        let picked = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
+        match picked {
+            .Some(path) => assert path == "/tmp/do-kdialog.png",
+            .None => assert false,
+        }
+    }
+}
+
+test "cancelar no zenity encerra a cadeia sem chamar o kdialog" {
+    provide { mudae_crop.os.Dialogs.Live, MockRunnerZenityCancels, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        let picked = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
+        assert picked is .None
+    }
+}
+
+test "sem portal nem reservas, o diálogo responde Unsupported" {
+    provide { mudae_crop.os.Dialogs.Live, MockRunnerNone, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        let unsupported = try {
+            let _ = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
+            false
+        } catch {
+            mudae_crop.os.DialogError.Unsupported => true,
+            mudae_crop.os.DialogError.Failed { .. } => false,
+        }
+        assert unsupported
+    }
+}
+
+/// `wl-paste` falso de Wayland: lista tipos, entrega um PNG e uma uri-list.
+priv layer MockWlPaste: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        if program == "wl-paste" && args.len() > 0u64 && args[0] == "--list-types" {
+            return outcome(0i64, std.bytes.of_str("text/plain;charset=utf-8\nimage/png\n"), false)
+        }
+        if program == "wl-paste" && args.len() > 1u64 && args[0] == "--type" && args[1] == "image/png" {
+            return outcome(0i64, std.bytes.of_str("PNGDATA"), false)
+        }
+        if program == "wl-paste" && args.len() > 1u64 && args[1] == "text/uri-list" {
+            return outcome(0i64, std.bytes.of_str("file:///tmp/carta%209x14.png\n"), false)
+        }
+        if program == "wl-paste" && args.len() > 0u64 && args[0] == "-n" {
+            return outcome(0i64, std.bytes.of_str("texto colado"), false)
+        }
+        if program == "wl-copy" {
+            return outcome(0i64, [], false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+test "clipboard de Wayland: imagem, arquivos e texto" {
+    provide { mudae_crop.os.Clip.Live, MockWlPaste, std.sys.Env.Test } {
+        std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-1")
+        std.sys.Env.Test.unset("DISPLAY")
+        let image = mudae_crop.os.Clip.read_image()?
+        match image {
+            .Some(bytes) => assert bytes.len() == 7u64,
+            .None => assert false,
+        }
+        let files = mudae_crop.os.Clip.read_files()?
+        assert files.len() == 1u64
+        assert files[0] == "/tmp/carta 9x14.png"
+        let text = mudae_crop.os.Clip.read_text()?
+        match text {
+            .Some(value) => assert value == "texto colado",
+            .None => assert false,
+        }
+        mudae_crop.os.Clip.write_text("copiado")?
+    }
+}
+
+test "sem display, o clipboard responde Unsupported" {
+    provide { mudae_crop.os.Clip.Live, MockWlPaste, std.sys.Env.Test } {
+        std.sys.Env.Test.unset("WAYLAND_DISPLAY")
+        std.sys.Env.Test.unset("DISPLAY")
+        let unsupported = try {
+            let _ = mudae_crop.os.Clip.read_text()?
+            false
+        } catch {
+            mudae_crop.os.ClipError.Unsupported => true,
+            mudae_crop.os.ClipError.Failed { .. } => false,
+        }
+        assert unsupported
+    }
+}
+
+/// `xdg-open` destacado falso: aceita só a pasta `/a/b` e o link conhecido
+/// (o alvo vai no parâmetro posicional do `sh -c`).
+priv layer MockXdgOpen: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        if program == "sh" && args.len() > 3u64 && (args[3] == "/a/b" || args[3] == "https://blood-lang.org") {
+            return outcome(0i64, [], false)
+        }
+        outcome(1i64, [], false)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+test "shelf: portal indisponível cai para xdg-open; reveal abre a pasta pai" {
+    provide { mudae_crop.os.Shelf.Live, MockXdgOpen, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        mudae_crop.os.Shelf.open_link("https://blood-lang.org")?
+        mudae_crop.os.Shelf.reveal("/a/b/carta.png")?
+    }
 }

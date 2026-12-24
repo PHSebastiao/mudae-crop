@@ -1,12 +1,23 @@
 /// `mudae_crop.os`: definição dos serviços e camadas nativas (spec §4 e §13).
 ///
-/// Esqueleto da issue #29 + diálogo nativo e idioma do sistema da issue #43:
-/// - Etapa 2: `Dialogs` (camada Windows em C com `IFileOpenDialog`; Linux
-///   entra na #44), etiqueta de idioma do Windows (`GetUserDefaultLocaleName`);
-///   `Http` (curl do sistema), `Clip` e `Shelf`;
+/// - `Dialogs`: arquivo/pasta. Windows em C (`IFileOpenDialog`, issue #43);
+///   Linux pela portal XDG em C+GIO (`mudae_crop_portal.c`, issue #44) com
+///   reserva `zenity` e depois `kdialog`, via `Runner`;
+/// - `Clip`: imagem, arquivos e texto da área de transferência. No Linux,
+///   `wl-paste`/`wl-copy` em Wayland e `xclip` em X11 (issue #44);
+/// - `Shelf`: mostrar na pasta e abrir link. No Linux, portal XDG
+///   (`OpenURI`) com reserva `xdg-open` (issue #44);
+/// - `Runner`: execução de programa auxiliar do sistema, atrás do qual as
+///   camadas Linux são testáveis sem janela (camada de teste em Blood);
 /// - Etapa 3: `VideoTool` (ffprobe/ffmpeg) e `Upscaler` (waifu2x);
 /// - Etapa 5: `Secrets` (DPAPI no Windows, `secret-tool` no Linux) e `FileDrop`;
 /// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
+///
+/// Limitações do Linux (spec §2 e §13), registradas para aparecerem na tela
+/// certa: não há leitor de tela no Blood e não há IME sob Wayland (X11 a
+/// conferir). Enquanto não houver uma tela de configurações "Sobre" no app,
+/// elas aparecem como texto na tela vazia (chave `PlatformLinuxLimitations`,
+/// escolhida por `supports_file_drop`/`wayland_display_present`).
 ///
 /// C fica restrito a este pacote, em arquivos pequenos e revisados (§14).
 namespace mudae_crop.os
@@ -18,9 +29,58 @@ pub enum DialogError {
     Failed { message: str },
 }
 
+/// Erro da área de transferência.
+@derive(Eq, Show)
+pub enum ClipError {
+    Unsupported,
+    Failed { message: str },
+}
+
+/// Erro de mostrar na pasta / abrir link.
+@derive(Eq, Show)
+pub enum ShelfError {
+    Unsupported,
+    Failed { message: str },
+}
+
+/// Resultado de um programa auxiliar executado pelo `Runner`.
+pub struct CmdOutcome {
+    /// Código de saída; sinal vira 128+número. -1 quando nada rodou.
+    pub code: i64
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    /// O programa nem chegou a começar (não está no PATH, por exemplo).
+    pub spawn_failed: bool
+}
+
+/// Executa programas auxiliares do sistema (`gdbus`, `zenity`, `wl-paste`,
+/// `xclip`, `xdg-open`...). É o serviço de teste das camadas Linux: em
+/// teste, uma camada `Runner` em Blood responde por nome de programa e os
+/// fallbacks são exercitados sem janela nem sessão gráfica.
+pub service Runner {
+    fn run(program: str, args: [str]) -> CmdOutcome
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome
+}
+
 /// Diálogos do sistema. `None` quer dizer que a pessoa cancelou.
 pub service Dialogs {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError }
+    fn choose_folder(title: str) -> Option<str> fails { DialogError }
+}
+
+/// Área de transferência (spec §13). `None`/`[]` quer dizer que o clipboard
+/// não tem aquele tipo de conteúdo agora; erro é do host, não do conteúdo.
+pub service Clip {
+    fn read_image() -> Option<Vec<u8>> fails { ClipError }
+    fn read_files() -> Vec<str> fails { ClipError }
+    fn read_text() -> Option<str> fails { ClipError }
+    fn write_text(text: str) -> () fails { ClipError }
+}
+
+/// Mostrar na pasta e abrir link (histórico E7, spec §13).
+pub service Shelf {
+    fn reveal(path: str) -> () fails { ShelfError }
+    fn open_link(uri: str) -> () fails { ShelfError }
 }
 
 /// Camada C mínima da plataforma. A Etapa 2 substitui por `extern service`
@@ -35,11 +95,70 @@ pub extern service Native {
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_open_file"
 
+    fn dialog_open_file_portal(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_file_portal"
+
+    fn dialog_choose_folder_portal(
+        title: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_choose_folder_portal"
+
+    fn portal_open_uri(
+        uri: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_portal_open_uri"
+
     fn locale_tag(mut out: [u8]) -> i32 = "mudae_crop_os_locale_tag"
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
 pub const DIALOG_PATH_CAP: u64 = 65536u64
+
+/// Estamos no Linux? Intrínseco de alvo do compilador: vale igual no
+/// Windows, onde responde `false`.
+pub fn is_linux() -> bool {
+    std.os.linux()
+}
+
+/// Soltar arquivos na janela existe no Windows (portão G4) e entra no Linux
+/// depois da v1 (spec §12/§13). É esta a capacidade que escolhe o texto do
+/// convite da tela vazia: no Linux ele não menciona soltar.
+pub fn supports_file_drop() -> bool {
+    !std.os.linux()
+}
+
+/// `true` quando há um display Wayland nomeado no ambiente.
+pub fn wayland_display_present(value: Option<str>) -> bool {
+    match value {
+        .Some(text) => text.len() > 0u64,
+        .None => false,
+    }
+}
+
+/// Protocolo gráfico para o clipboard, a partir do ambiente.
+pub fn clip_protocol_from(wayland_display: Option<str>, display: Option<str>) -> Option<ClipProtocol> {
+    if wayland_display_present(wayland_display) { return .Some(.Wayland) }
+    match display {
+        .Some(text) => if text.len() > 0u64 { .Some(.X11) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Protocolo gráfico detectado no ambiente real.
+pub fn detected_clip_protocol() -> Option<ClipProtocol> needs { std.sys.Env } {
+    clip_protocol_from(std.sys.Env.var("WAYLAND_DISPLAY"), std.sys.Env.var("DISPLAY"))
+}
+
+/// Protocolo gráfico que a área de transferência usa neste sistema.
+@derive(Copy, Eq)
+pub enum ClipProtocol {
+    Wayland,
+    X11,
+}
 
 /// Etiqueta de idioma do sistema (ex.: `pt-BR`). `None` quando a plataforma
 /// ainda não a expõe; o app cai na detecção por ambiente.
@@ -80,26 +199,625 @@ priv fn encode_extensions(extensions: [str]) -> str {
     out
 }
 
-/// Camada nativa do Windows para `Dialogs`. No Linux responde `Unsupported` até
-/// a camada da #44 (portal XDG/zenity).
-pub layer Dialogs.Live: Dialogs needs { Native } {
-    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError } {
-        let encoded = encode_extensions(extensions)
-        let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
-        let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-        let rc: i32 = Native.dialog_open_file(title, filter_label, encoded, mut dst)
-        if rc == -1 { return .None }
-        if rc == -2 { fail .Unsupported }
-        if rc < 0 { fail .Failed { message: "native file dialog failed ($rc)" } }
-        let len: u64 = rc.to_u64()
-        if len == 0u64 || len > DIALOG_PATH_CAP {
-            fail .Failed { message: "native file dialog returned an invalid path length" }
-        }
-        let path: str = try {
-            std.bytes.Bytes.to_str_range(raw, 0u64, len)?
+priv fn failed_outcome() -> CmdOutcome {
+    CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+}
+
+priv fn one_arg(arg: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push(arg.clone())
+    args
+}
+
+priv fn two_args(first: str, second: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push(first.clone())
+    args.push(second.clone())
+    args
+}
+
+priv fn build_command(program: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    cmd
+}
+
+priv fn exit_code_of(status: std.sys.Exit) -> i64 {
+    match status {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 128i64 + number.to_i64(),
+        .Unknown => -1i64,
+    }
+}
+
+/// Camada viva do `Runner`: `std.sys.Process` do sistema.
+pub layer Runner.Live: Runner needs { std.sys.Process } {
+    fn run(program: str, args: [str]) -> CmdOutcome {
+        let cmd = build_command(program, args)
+        let out: Option<std.sys.BytesOutput> = try {
+            .Some(std.sys.run_bytes(cmd, 0u64)?)
         } catch {
-            std.Malformed { .. } => fail .Failed { message: "native file dialog returned invalid UTF-8" }
+            std.sys.IoError { .. } => .None
         }
-        .Some(path)
+        match out {
+            .Some(bytes) => {
+                if bytes.spawn is .Some(_) {
+                    failed_outcome()
+                } else {
+                    CmdOutcome {
+                        code: exit_code_of(bytes.status),
+                        stdout: bytes.stdout,
+                        stderr: bytes.stderr,
+                        spawn_failed: false,
+                    }
+                }
+            },
+            .None => failed_outcome(),
+        }
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome {
+        std.sys.Process.ignore_sigpipe()
+        let cmd = build_command(program, args)
+        let child = try {
+            std.sys.spawn_stdin(cmd)?
+        } catch {
+            std.sys.IoError { .. } => return failed_outcome()
+        }
+        let wrote = try {
+            std.sys.PipeChild.write_all(mut child, input.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !wrote {
+            std.sys.PipeChild.abort(move child)
+            return CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: false }
+        }
+        let out: Option<std.sys.Output> = try {
+            .Some(std.sys.PipeChild.close(move child)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        match out {
+            .Some(done) => CmdOutcome {
+                code: exit_code_of(done.status),
+                stdout: std.bytes.of_str(done.stdout),
+                stderr: std.bytes.of_str(done.stderr),
+                spawn_failed: false,
+            },
+            .None => CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: false },
+        }
+    }
+}
+
+/// Resultado de uma tentativa de diálogo (nativo, portal ou reserva).
+priv enum PickResult {
+    Picked { path: str }
+    Cancelled
+    Unsupported
+    Failed { message: str }
+}
+
+/// Converte o retorno da ABI C dos diálogos (o mesmo contrato nos dois)
+/// no resultado da tentativa.
+priv fn decode_pick_buffer(raw: std.bytes.Bytes, rc: i32) -> PickResult {
+    if rc == -1 { return .Cancelled }
+    if rc == -2 { return .Unsupported }
+    if rc < 0 { return .Failed { message: "native file dialog failed ($rc)" } }
+    let len: u64 = rc.to_u64()
+    if len == 0u64 || len > DIALOG_PATH_CAP {
+        return .Failed { message: "native file dialog returned an invalid path length" }
+    }
+    let path: str = try {
+        std.bytes.Bytes.to_str_range(raw, 0u64, len)?
+    } catch {
+        std.Malformed { .. } => return .Failed { message: "native file dialog returned invalid UTF-8" }
+    }
+    .Picked { path }
+}
+
+priv fn native_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+    let encoded = encode_extensions(extensions)
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.dialog_open_file(title, filter_label, encoded, mut dst)
+    decode_pick_buffer(raw, rc)
+}
+
+priv fn portal_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+    let encoded = encode_extensions(extensions)
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.dialog_open_file_portal(title, filter_label, encoded, mut dst)
+    decode_pick_buffer(raw, rc)
+}
+
+priv fn portal_folder_pick(title: str) -> PickResult needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.dialog_choose_folder_portal(title, mut dst)
+    decode_pick_buffer(raw, rc)
+}
+
+/// Argumentos do `zenity --file-selection` para abrir arquivo.
+pub fn zenity_open_args(title: str, filter_label: str, extensions: [str]) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("--file-selection")
+    args.push("--title=$title".clone())
+    if extensions.len() > 0u64 {
+        let patterns: str = extension_patterns(extensions)
+        args.push("--file-filter=$filter_label | $patterns".clone())
+    }
+    args
+}
+
+/// Argumentos do `zenity --file-selection` para escolher pasta.
+pub fn zenity_folder_args(title: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("--file-selection")
+    args.push("--directory")
+    args.push("--title=$title".clone())
+    args
+}
+
+/// Argumentos do `kdialog --getopenfilename` para abrir arquivo.
+pub fn kdialog_open_args(filter_label: str, extensions: [str]) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("--getopenfilename")
+    args.push(".")
+    if extensions.len() > 0u64 {
+        let patterns: str = extension_patterns(extensions)
+        args.push("$filter_label ($patterns)".clone())
+    }
+    args
+}
+
+/// Argumentos do `kdialog --getexistingdirectory` para escolher pasta.
+pub fn kdialog_folder_args() -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("--getexistingdirectory")
+    args.push(".")
+    args
+}
+
+priv fn extension_patterns(extensions: [str]) -> str {
+    let out: str = ""
+    for i in 0..extensions.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push("*.")
+        out.push(extensions[i])
+    }
+    out
+}
+
+priv fn first_nonempty_line(text: str) -> Option<str> {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() > 0u64 { return .Some(trimmed.clone()) }
+    }
+    .None
+}
+
+/// Lê a saída de um reserva (zenity/kdialog): código 0 com caminho é
+/// escolha, 1 sem saída é cancelamento, o resto é falha da tentativa.
+priv fn runner_pick(outcome: CmdOutcome, helper: str) -> PickResult {
+    if outcome.spawn_failed { return .Unsupported }
+    if outcome.code == 1i64 { return .Cancelled }
+    if outcome.code != 0i64 {
+        return .Failed { message: "$helper exited with code ${outcome.code}" }
+    }
+    let text: Option<str> = try {
+        .Some(std.text.from_utf8(outcome.stdout)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match text {
+        .Some(value) => {
+            match first_nonempty_line(value) {
+                .Some(path) => .Picked { path },
+                .None => .Failed { message: "$helper returned no path" },
+            }
+        },
+        .None => .Failed { message: "$helper returned invalid UTF-8" },
+    }
+}
+
+/// Fecha a cadeia de diálogos: escolha e cancelamento valem na hora;
+/// `Unsupported`/`Failed` de uma tentativa passam para a próxima e, no
+/// fim, viram `Unsupported` (nada existe) ou `Failed` (algo falhou).
+priv fn finish_pick(
+    move last: PickResult,
+    any_failed: bool,
+    move failure_message: str,
+) -> Option<str> fails { DialogError } {
+    match last {
+        .Picked { path } => .Some(path),
+        .Cancelled => .None,
+        .Unsupported => {
+            if any_failed {
+                fail .Failed { message: failure_message }
+            } else {
+                fail .Unsupported
+            }
+        },
+        .Failed { message } => fail .Failed { message },
+    }
+}
+
+priv fn remember_failure(
+    move result: PickResult,
+    any_failed: bool,
+    move failure_message: str,
+) -> (PickResult, bool, str) {
+    match result {
+        .Failed { message } => (.Failed { message: message.clone() }, true, message),
+        other => (other, any_failed, failure_message),
+    }
+}
+
+/// `MUDAE_CROP_NO_PORTAL` ligado pula a portal XDG e vai direto aos
+/// reservas. É também o que torna os testes da cadeia herméticos: a
+/// camada `Native` real responde "não suportado" sem sessão D-Bus, e com
+/// a env ligada nem chega a tentar abrir uma janela de verdade.
+pub fn portal_disabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("MUDAE_CROP_NO_PORTAL") {
+        .Some(value) => !(value == "" || value == "0"),
+        .None => false,
+    }
+}
+
+/// Camada de `Dialogs`: no Windows, o diálogo nativo em C; no Linux, a
+/// portal XDG em C com reservas `zenity` e depois `kdialog` (spec §13).
+/// Cancelar em qualquer tentativa encerra a cadeia — reserva só entra
+/// quando a tentativa anterior nem chegou a abrir.
+///
+/// Limitação registrada (issue #44, medida no acer): a tentativa da portal
+/// roda um loop GIO aninhado na thread do chamador, então a janela do app
+/// fica bloqueada enquanto o seletor está aberto — o compositor Wayland
+/// pode mostrar "o aplicativo não está respondendo" após o ping (no
+/// Hyprland do acer, dispensável em "Esperar"; a escolha conclui e o app
+/// retoma). Integrar a portal ao laço de eventos do Blood de forma
+/// assíncrona é trabalho futuro; os reservas são processos separados e
+/// não têm esse problema.
+pub layer Dialogs.Live: Dialogs needs { Native, Runner, std.sys.Env } {
+    fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError } {
+        let any_failed = false
+        let failure_message: str = ""
+        let (native, failed1, msg1) = remember_failure(native_open_pick(title, filter_label, extensions), any_failed, move failure_message)
+        match native {
+            .Picked { .. } | .Cancelled => return finish_pick(move native, failed1, move msg1)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let portal_try = if portal_disabled() { PickResult.Unsupported } else { portal_open_pick(title, filter_label, extensions) }
+        let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
+        match portal {
+            .Picked { .. } | .Cancelled => return finish_pick(move portal, failed2, move msg2)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (zenity, failed3, msg3) = remember_failure(
+            runner_pick(Runner.run("zenity", zenity_open_args(title, filter_label, extensions)), "zenity"),
+            failed2,
+            move msg2,
+        )
+        match zenity {
+            .Picked { .. } | .Cancelled => return finish_pick(move zenity, failed3, move msg3)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (kdialog, failed4, msg4) = remember_failure(
+            runner_pick(Runner.run("kdialog", kdialog_open_args(filter_label, extensions)), "kdialog"),
+            failed3,
+            move msg3,
+        )
+        finish_pick(move kdialog, failed4, move msg4)?
+    }
+
+    fn choose_folder(title: str) -> Option<str> fails { DialogError } {
+        let any_failed = false
+        let failure_message: str = ""
+        let portal_try = if portal_disabled() { PickResult.Unsupported } else { portal_folder_pick(title) }
+        let (portal, failed1, msg1) = remember_failure(portal_try, any_failed, move failure_message)
+        match portal {
+            .Picked { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (zenity, failed2, msg2) = remember_failure(
+            runner_pick(Runner.run("zenity", zenity_folder_args(title)), "zenity"),
+            failed1,
+            move msg1,
+        )
+        match zenity {
+            .Picked { .. } | .Cancelled => return finish_pick(move zenity, failed2, move msg2)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (kdialog, failed3, msg3) = remember_failure(
+            runner_pick(Runner.run("kdialog", kdialog_folder_args()), "kdialog"),
+            failed2,
+            move msg2,
+        )
+        finish_pick(move kdialog, failed3, move msg3)?
+    }
+}
+
+/// Tipo de imagem preferido entre os oferecidos pelo clipboard (texto de
+/// `wl-paste --list-types` ou de `xclip -t TARGETS`): png, jpeg, gif, webp
+/// nessa ordem; qualquer outro `image/*` serve.
+pub fn preferred_image_type(types: str) -> Option<str> {
+    let fallback: Option<str> = .None
+    for line in types.lines() {
+        let mime = line.trim()
+        if mime.starts_with("image/png") { return .Some("image/png") }
+        if fallback is .None && mime.starts_with("image/") {
+            fallback = .Some(mime.clone())
+        }
+    }
+    let preferred: [str; 3] = ["image/jpeg", "image/gif", "image/webp"]
+    for want in preferred {
+        for line in types.lines() {
+            if line.trim() == want { return .Some(want.clone()) }
+        }
+    }
+    fallback
+}
+
+/// Bytes UTF-8 para texto, `None` quando o conteúdo não é texto válido.
+pub fn utf8_text(bytes: Vec<u8>) -> Option<str> {
+    try {
+        .Some(std.text.from_utf8(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+/// Caminhos dos URIs `file://` de um `text/uri-list`, um por linha, já
+/// percent-decodificados. Linhas que não são URI de arquivo local somem.
+pub fn paths_from_uri_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let uri = line.trim()
+        match path_from_file_uri(uri) {
+            .Some(path) => out.push(path),
+            .None => {}
+        }
+    }
+    out
+}
+
+priv fn path_from_file_uri(uri: str) -> Option<str> {
+    if !uri.starts_with("file://") { return .None }
+    let rest: str = uri[7..uri.len()].clone()
+    let path_part: str = if rest.starts_with("localhost/") {
+        rest[9..rest.len()].clone()
+    } else if rest.starts_with("/") {
+        rest.clone()
+    } else {
+        return .None
+    }
+    percent_decode(path_part)
+}
+
+priv fn percent_decode(text: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < text.len() {
+        let byte: u8 = text.byte(i)
+        if byte == 37u8 {
+            if i + 2u64 >= text.len() { return .None }
+            let hi = hex_value(text.byte(i + 1u64))
+            let lo = hex_value(text.byte(i + 2u64))
+            match hi {
+                .Some(high) => {
+                    match lo {
+                        .Some(low) => bytes.push(high * 16u8 + low),
+                        .None => return .None,
+                    }
+                },
+                .None => return .None,
+            }
+            i += 3u64
+        } else {
+            bytes.push(byte)
+            i += 1u64
+        }
+    }
+    utf8_text(bytes)
+}
+
+priv fn hex_value(byte: u8) -> Option<u8> {
+    if byte >= 48u8 && byte <= 57u8 { return .Some(byte - 48u8) }
+    if byte >= 97u8 && byte <= 102u8 { return .Some(byte - 87u8) }
+    if byte >= 65u8 && byte <= 70u8 { return .Some(byte - 55u8) }
+    .None
+}
+
+priv fn clip_fail_of(outcome: CmdOutcome, what: str) -> ClipError {
+    if outcome.spawn_failed {
+        .Unsupported
+    } else {
+        .Failed { message: "$what failed with code ${outcome.code}" }
+    }
+}
+
+priv fn detected_protocol_or_fail() -> ClipProtocol needs { std.sys.Env } fails { ClipError } {
+    match detected_clip_protocol() {
+        .Some(protocol) => protocol,
+        .None => fail .Unsupported,
+    }
+}
+
+/// Camada de `Clip` do Linux: `wl-paste`/`wl-copy` em Wayland, `xclip` em
+/// X11. No Windows o diálogo/clipboard nativo é do `ui.desktop` vindouro;
+/// aqui nenhum programa auxiliar existe e o serviço responde
+/// `Unsupported`, como o `Dialogs` respondia no Linux antes da #44.
+pub layer Clip.Live: Clip needs { Runner, std.sys.Env } {
+    fn read_image() -> Option<Vec<u8>> fails { ClipError } {
+        let protocol = detected_protocol_or_fail()?
+        match protocol {
+            .Wayland => {
+                let types = Runner.run("wl-paste", one_arg("--list-types"))
+                if types.spawn_failed { fail .Unsupported }
+                if types.code != 0i64 { return .None }
+                let types_text = utf8_text(types.stdout) ?? { return .None }
+                let mime = preferred_image_type(types_text) ?? { return .None }
+                let pasted = Runner.run("wl-paste", two_args("--type", mime))
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 || pasted.stdout.len() == 0u64 { return .None }
+                .Some(pasted.stdout)
+            },
+            .X11 => {
+                let type_args: Vec<str> = []
+                type_args.push("-selection")
+                type_args.push("clipboard")
+                type_args.push("-t")
+                type_args.push("TARGETS")
+                type_args.push("-o")
+                let types = Runner.run("xclip", type_args)
+                if types.spawn_failed { fail .Unsupported }
+                if types.code != 0i64 { return .None }
+                let types_text = utf8_text(types.stdout) ?? { return .None }
+                let mime = preferred_image_type(types_text) ?? { return .None }
+                let paste_args: Vec<str> = []
+                paste_args.push("-selection")
+                paste_args.push("clipboard")
+                paste_args.push("-t")
+                paste_args.push(mime.clone())
+                paste_args.push("-o")
+                let pasted = Runner.run("xclip", paste_args)
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 || pasted.stdout.len() == 0u64 { return .None }
+                .Some(pasted.stdout)
+            },
+        }
+    }
+
+    fn read_files() -> Vec<str> fails { ClipError } {
+        let protocol = detected_protocol_or_fail()?
+        match protocol {
+            .Wayland => {
+                let pasted = Runner.run("wl-paste", two_args("--type", "text/uri-list"))
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 { return [] }
+                match utf8_text(pasted.stdout) {
+                    .Some(text) => paths_from_uri_list(text),
+                    .None => [],
+                }
+            },
+            .X11 => {
+                let paste_args: Vec<str> = []
+                paste_args.push("-selection")
+                paste_args.push("clipboard")
+                paste_args.push("-t")
+                paste_args.push("text/uri-list")
+                paste_args.push("-o")
+                let pasted = Runner.run("xclip", paste_args)
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 { return [] }
+                match utf8_text(pasted.stdout) {
+                    .Some(text) => paths_from_uri_list(text),
+                    .None => [],
+                }
+            },
+        }
+    }
+
+    fn read_text() -> Option<str> fails { ClipError } {
+        let protocol = detected_protocol_or_fail()?
+        match protocol {
+            .Wayland => {
+                let pasted = Runner.run("wl-paste", one_arg("-n"))
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 { return .None }
+                utf8_text(pasted.stdout)
+            },
+            .X11 => {
+                let paste_args: Vec<str> = []
+                paste_args.push("-selection")
+                paste_args.push("clipboard")
+                paste_args.push("-o")
+                let pasted = Runner.run("xclip", paste_args)
+                if pasted.spawn_failed { fail .Unsupported }
+                if pasted.code != 0i64 { return .None }
+                utf8_text(pasted.stdout)
+            },
+        }
+    }
+
+    fn write_text(text: str) -> () fails { ClipError } {
+        let protocol = detected_protocol_or_fail()?
+        match protocol {
+            .Wayland => {
+                let copied = Runner.run("wl-copy", one_arg(text))
+                if copied.code != 0i64 || copied.spawn_failed {
+                    fail clip_fail_of(copied, "wl-copy")
+                }
+            },
+            .X11 => {
+                let copy_args: Vec<str> = []
+                copy_args.push("-selection")
+                copy_args.push("clipboard")
+                copy_args.push("-i")
+                let copied = Runner.run_stdin("xclip", copy_args, std.bytes.of_str(text))
+                if copied.code != 0i64 || copied.spawn_failed {
+                    fail clip_fail_of(copied, "xclip")
+                }
+            },
+        }
+    }
+}
+
+/// Dispara o `xdg-open` destacado: vários handlers esperam o programa
+/// aberto fechar (foi o caso do gerenciador de arquivos no acer, issue
+/// #44) e bloqueariam a janela do app. Destacado via `sh -c` com o alvo
+/// como parâmetro posicional, o custo é não saber se o handler falhou
+/// depois — o caminho da portal, quando existe, é síncrono e conferido.
+priv fn detached_xdg_open(target: str) -> CmdOutcome needs { Runner } {
+    let args: Vec<str> = []
+    args.push("-c")
+    args.push("xdg-open \"$1\" >/dev/null 2>&1 </dev/null &")
+    args.push("mudae-crop-xdg-open")
+    args.push(target.clone())
+    Runner.run("sh", args)
+}
+
+/// Camada de `Shelf` do Linux: abrir link pela portal XDG (`OpenURI`) com
+/// reserva `xdg-open`; mostrar na pasta abre a pasta pai com `xdg-open`
+/// (a portal não tem "revelar e selecionar" — limitação registrada).
+/// No Windows o serviço responde `Unsupported` até a camada própria.
+pub layer Shelf.Live: Shelf needs { Native, Runner, std.sys.Env } {
+    fn reveal(path: str) -> () fails { ShelfError } {
+        let parent: Option<str> = try {
+            .Some(std.path.parent(path)?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        let folder = match parent {
+            .Some(value) => value,
+            .None => fail .Failed { message: "path has no parent folder: $path" },
+        }
+        let opened = detached_xdg_open(folder)
+        if opened.spawn_failed { fail .Unsupported }
+        if opened.code != 0i64 {
+            fail .Failed { message: "xdg-open failed with code ${opened.code}" }
+        }
+    }
+
+    fn open_link(uri: str) -> () fails { ShelfError } {
+        if uri.len() == 0u64 {
+            fail .Failed { message: "empty link" }
+        }
+        let raw = std.bytes.Bytes.zeroed(64u64)
+        let dst: [u8] = raw.slice_mut(0u64, 64u64)
+        let rc: i32 = if portal_disabled() { -2 } else { Native.portal_open_uri(uri, mut dst) }
+        if rc == 0 { return }
+        let opened = detached_xdg_open(uri)
+        if opened.spawn_failed {
+            if rc == -2 { fail .Unsupported }
+            fail .Failed { message: "portal and xdg-open could not open the link" }
+        }
+        if opened.code != 0i64 {
+            fail .Failed { message: "xdg-open failed with code ${opened.code}" }
+        }
     }
 }

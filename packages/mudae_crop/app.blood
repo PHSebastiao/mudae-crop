@@ -17,6 +17,13 @@ pub struct State {
     pub picked_path: str
     pub error_reason: str
     pub open_requested: bool
+    /// Soltar arquivos sobre a janela é suportado nesta plataforma. O
+    /// `run()` preenche com `mudae_crop.os.supports_file_drop()`; o padrão
+    /// aqui é o histórico (Windows), para os testes sem janela.
+    pub drop_supported: bool
+    /// Mostrar as limitações de plataforma do Linux na tela vazia. O
+    /// `run()` liga quando está no Linux sob Wayland (issue #44).
+    pub show_limitations: bool
 }
 
 pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
@@ -24,7 +31,9 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         i18n: mudae_crop.i18n.Active.new(locale),
         picked_path: "",
         error_reason: "",
-        open_requested: false
+        open_requested: false,
+        drop_supported: true,
+        show_limitations: false
     }
 }
 
@@ -126,8 +135,22 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.canvas_static("empty-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
                 paint_empty_frame(mut c, FRAME_W, FRAME_H)
             })
-            v.text("invite", s.i18n.text(.EmptyInvite), invite_style)
+            let invite_key = if s.drop_supported { mudae_crop.i18n.Key.EmptyInvite } else { mudae_crop.i18n.Key.EmptyInviteNoDrop }
+            v.text("invite", s.i18n.text(invite_key), invite_style)
             v.button_box("open", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: OPEN_BUTTON_H }, open_style, .Open)
+            if s.show_limitations {
+                let limitations_style = v.style(ui.Style {
+                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                    color: .Some(mudae_crop.theme.text_faint())
+                })
+                v.col("limitations-row", ui.Box {
+                    w: .Fixed { pt: EMPTY_COPY_W }
+                    h: .Hug
+                    align: .Center
+                }) { mut v =>
+                    v.text_box("platform-limitations", s.i18n.text(.PlatformLinuxLimitations), .Fill, .Hug, limitations_style)
+                }
+            }
             if s.picked_path.len() > 0u64 {
                 let picked_style = v.style(ui.Style {
                     font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
@@ -205,7 +228,7 @@ priv fn startup_locale() -> mudae_crop.i18n.Locale needs { mudae_crop.os.Native,
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio } {
+pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.Runner, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -225,6 +248,9 @@ pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.N
 
     let w = ui.Scene.open<Msg>(64u64, WINDOW_W, WINDOW_H)
     let state = State.new(locale)
+    state.drop_supported = mudae_crop.os.supports_file_drop()
+    state.show_limitations = mudae_crop.os.is_linux() && mudae_crop.os.wayland_display_present(std.sys.Env.var("WAYLAND_DISPLAY"))
+    diag_log(diag, "platform linux=${mudae_crop.os.is_linux()} drop=${state.drop_supported} limitations=${state.show_limitations}")
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
         EVENT_BUF_CAP,
         ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },

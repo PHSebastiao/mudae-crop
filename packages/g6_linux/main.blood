@@ -1,0 +1,210 @@
+/// Harness da camada Linux (issue #44): um subcomando por serviço.
+///
+/// Códigos de saída: 0 ok (escolheu/colou/abriu), 2 uso, 3 cancelado ou
+/// clipboard vazio, 4 Unsupported, 5 Failed, 6 erro de E/S.
+namespace g6_linux
+
+priv fn note(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("g6_linux: $line")
+}
+
+priv fn media_exts() -> Vec<str> {
+    let exts: Vec<str> = []
+    exts.push("png")
+    exts.push("jpg")
+    exts.push("jpeg")
+    exts.push("gif")
+    exts.push("webp")
+    exts
+}
+
+priv fn run_clip(args: Vec<str>) -> u8 needs { mudae_crop.os.Clip, std.sys.Fs, std.sys.Stdio } {
+    let command = args[0]
+    if command == "clip-read-image" {
+        if args.len() != 2u64 { return 2u8 }
+        let image: Option<Vec<u8>> = try {
+            mudae_crop.os.Clip.read_image()?
+        } catch {
+            e => {
+                note("clip-read-image error: $e")
+                return 5u8
+            }
+        }
+        match image {
+            .Some(bytes) => {
+                let written = try {
+                    std.sys.Fs.write(args[1], bytes)?
+                    true
+                } catch {
+                    e => {
+                        note("clip-read-image write error: $e")
+                        false
+                    }
+                }
+                if !written { return 6u8 }
+                note("clip-read-image bytes written")
+                0u8
+            },
+            .None => {
+                note("clip-read-image empty")
+                3u8
+            },
+        }
+    } else if command == "clip-read-text" {
+        let text: Option<str> = try {
+            mudae_crop.os.Clip.read_text()?
+        } catch {
+            e => {
+                note("clip-read-text error: $e")
+                return 5u8
+            }
+        }
+        match text {
+            .Some(value) => {
+                note("clip-read-text: $value")
+                0u8
+            },
+            .None => {
+                note("clip-read-text empty")
+                3u8
+            },
+        }
+    } else if command == "clip-write-text" {
+        if args.len() != 2u64 { return 2u8 }
+        let done = try {
+            mudae_crop.os.Clip.write_text(args[1])?
+            true
+        } catch {
+            e => {
+                note("clip-write-text error: $e")
+                false
+            }
+        }
+        if done { 0u8 } else { 5u8 }
+    } else if command == "clip-read-files" {
+        let files: Vec<str> = try {
+            mudae_crop.os.Clip.read_files()?
+        } catch {
+            e => {
+                note("clip-read-files error: $e")
+                return 5u8
+            }
+        }
+        if files.len() == 0u64 {
+            note("clip-read-files empty")
+            return 3u8
+        }
+        for path in files {
+            note("clip-read-files: $path")
+        }
+        0u8
+    } else {
+        2u8
+    }
+}
+
+priv fn run_dialog(args: Vec<str>) -> u8 needs { mudae_crop.os.Dialogs, std.sys.Stdio } {
+    let command = args[0]
+    if command == "dialog" {
+        let picked: Option<str> = try {
+            mudae_crop.os.Dialogs.open_file("Mudae Crop", "Images", media_exts())?
+        } catch {
+            e => {
+                note("dialog error: $e")
+                return 5u8
+            }
+        }
+        match picked {
+            .Some(path) => {
+                note("dialog picked: $path")
+                0u8
+            },
+            .None => {
+                note("dialog cancelled")
+                3u8
+            },
+        }
+    } else if command == "folder" {
+        let picked: Option<str> = try {
+            mudae_crop.os.Dialogs.choose_folder("Mudae Crop")?
+        } catch {
+            e => {
+                note("folder error: $e")
+                return 5u8
+            }
+        }
+        match picked {
+            .Some(path) => {
+                note("folder picked: $path")
+                0u8
+            },
+            .None => {
+                note("folder cancelled")
+                3u8
+            },
+        }
+    } else {
+        2u8
+    }
+}
+
+priv fn run_shelf(args: Vec<str>) -> u8 needs { mudae_crop.os.Shelf, std.sys.Stdio } {
+    let command = args[0]
+    if command == "shelf-open" {
+        if args.len() != 2u64 { return 2u8 }
+        let done = try {
+            mudae_crop.os.Shelf.open_link(args[1])?
+            true
+        } catch {
+            e => {
+                note("shelf-open error: $e")
+                false
+            }
+        }
+        if done { 0u8 } else { 5u8 }
+    } else if command == "shelf-reveal" {
+        if args.len() != 2u64 { return 2u8 }
+        let done = try {
+            mudae_crop.os.Shelf.reveal(args[1])?
+            true
+        } catch {
+            e => {
+                note("shelf-reveal error: $e")
+                false
+            }
+        }
+        if done { 0u8 } else { 5u8 }
+    } else {
+        2u8
+    }
+}
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    if args.len() < 1u64 {
+        provide { std.sys.SystemStdio } {
+            note("usage: g6_linux <dialog|folder|clip-...|shelf-...> [arg]")
+        }
+        return 2u8
+    }
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        mudae_crop.os.Runner.Live,
+        mudae_crop.os.Dialogs.Live,
+        mudae_crop.os.Clip.Live,
+        mudae_crop.os.Shelf.Live,
+        mudae_crop.os.Native,
+    } {
+        let command = args[0]
+        if command == "dialog" || command == "folder" {
+            run_dialog(args)
+        } else if command == "shelf-open" || command == "shelf-reveal" {
+            run_shelf(args)
+        } else {
+            run_clip(args)
+        }
+    }
+}
