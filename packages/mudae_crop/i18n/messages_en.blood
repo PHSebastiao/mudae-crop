@@ -771,5 +771,7 @@ priv fn en(key: Key) -> str {
         .UxTokenFailed => "Could not save the token.",
         .UxStageHintReorder => "Alt+←/→ or drag · Done",
         .UxSpotlightBtn => "Spotlight",
+        .UxGifTrimLabel => "Trim",
+        .UxGifSpeedLabel => "Speed",
     }
 }

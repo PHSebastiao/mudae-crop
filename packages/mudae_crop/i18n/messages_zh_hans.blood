@@ -771,5 +771,7 @@ priv fn zh_hans(key: Key) -> str {
         .UxTokenFailed => "无法保存令牌。",
         .UxStageHintReorder => "Alt+←/→ 或拖动 · 完成",
         .UxSpotlightBtn => "突出显示",
+        .UxGifTrimLabel => "片段",
+        .UxGifSpeedLabel => "速度",
     }
 }

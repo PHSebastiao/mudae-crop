@@ -771,5 +771,7 @@ priv fn ru(key: Key) -> str {
         .UxTokenFailed => "Не удалось сохранить токен.",
         .UxStageHintReorder => "Alt+←/→ или перетаскивание · Готово",
         .UxSpotlightBtn => "В фокусе",
+        .UxGifTrimLabel => "Отрезок",
+        .UxGifSpeedLabel => "Скорость",
     }
 }

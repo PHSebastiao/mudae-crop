@@ -771,5 +771,7 @@ priv fn pt_br(key: Key) -> str {
         .UxTokenFailed => "Não foi possível salvar o token.",
         .UxStageHintReorder => "Alt+←/→ ou arraste · Pronto",
         .UxSpotlightBtn => "Destacar",
+        .UxGifTrimLabel => "Trecho",
+        .UxGifSpeedLabel => "Velocidade",
     }
 }
