@@ -15,6 +15,15 @@
 #     o próprio `--compare` não julga parede; por isso o script compara também
 #     median_ns das duas execuções e falha se piorar mais de 10%.
 #
+# Banda de confirmação (issue #75): `median_ns` pura entre 10% e 20% não
+# reprova de uma vez — o runner compartilhado oscila ~11% em código idêntico
+# (incidente do preview, re-run passou). Nesse caso o script mede PARES
+# novos (baseline da revisão anterior e atual, lado a lado no tempo) até
+# BENCH_CONFIRM_ATTEMPTS pares no total (padrão 3) e reprova só se a
+# mediana das razões entre pares passar de 10%. Falha dura dispensa
+# confirmação: `insts` > 10% (determinístico) e `median_ns` > 20% reprovam
+# no primeiro par. A regra e a matemática vivem em ci/bench-gate.py.
+#
 # Sem revisão anterior com o esqueleto (primeiro commit da branch), gera o
 # baseline inicial e avisa; o compare passa a ser exigido nos próximos pushes.
 set -euo pipefail
@@ -58,6 +67,17 @@ current_parallel="$tmp/mudae_crop-bench-current-parallel.txt"
 driver_bin="$tmp/mudae_crop-bench-tasks"
 prev_dir="$tmp/mudae_crop-bench-prev"
 rm -f -- "$baseline" "$current" "$baseline_parallel" "$current_parallel"
+rm -f -- "$tmp"/mudae_crop-bench-baseline-*.jsonl "$tmp"/mudae_crop-bench-current-*.jsonl
+
+# Pares totais na confirmação da banda marginal (#75); só entra em cena
+# quando o primeiro par acusa median_ns entre 10% e 20% (ver bench-gate.py).
+confirm_attempts=${BENCH_CONFIRM_ATTEMPTS:-3}
+case $confirm_attempts in
+    ''|*[!0-9]*) confirm_attempts=3 ;;
+esac
+if [ "$confirm_attempts" -lt 1 ]; then
+    confirm_attempts=1
+fi
 
 cleanup() {
     if [ -d "$prev_dir" ]; then
@@ -151,6 +171,35 @@ with open(envelope_path, "w", encoding="utf-8") as f:
 PY
 }
 
+# Mede UM par da comparação (issue #75): baseline da revisão anterior em
+# $prev_dir e atual na raiz, com as linhas paralelas fundidas dos dois
+# lados. O código de saída do `blood bench --compare` interno vai para a
+# variável global compare_rc (0 = passou) em vez de derrubar o script: quem
+# decide o veredito é o ci/bench-gate.py sobre os pares, e o rc interno só
+# volta a reprovar sozinho quando persiste (ver o laço principal).
+# Retorna 1 se o lado baseline não compila/roda — no primeiro par isso cai
+# no fallback de baseline inicial; nos de confirmação, o laço julga com os
+# pares já medidos.
+compare_rc=0
+measure_pair() {
+    local base_i=$1 cur_i=$2
+    if ! (
+        cd "$prev_dir"
+        if [ -f package.lock ]; then
+            "$blood_bin" pkg fetch
+        fi
+        "$blood_bin" bench --samples "$samples" --hw --save "$base_i"
+    ); then
+        return 1
+    fi
+    compare_rc=0
+    "$blood_bin" bench --samples "$samples" --compare "$base_i" --save "$cur_i" || compare_rc=$?
+    parallel_rows "$prev_dir" "$baseline_parallel"
+    merge_parallel_rows "$base_i" "$baseline_parallel"
+    parallel_rows "$root" "$current_parallel" strict
+    merge_parallel_rows "$cur_i" "$current_parallel"
+}
+
 has_previous_skeleton() {
     [ -n "$base" ] || return 1
     git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 || return 1
@@ -162,34 +211,89 @@ if has_previous_skeleton; then
     rm -rf -- "$prev_dir"
     git worktree add --detach --quiet "$prev_dir" "$base"
     echo "bench-compare: baseline da revisão anterior $base"
-    if (
-        cd "$prev_dir"
-        if [ -f package.lock ]; then
-            "$blood_bin" pkg fetch
+
+    # Laço de pares (#75): o primeiro par é a triagem de sempre. Só a banda
+    # marginal de median_ns (gate sai 3) pede pares novos, até
+    # confirm_attempts no total; o veredito final é a mediana das razões
+    # entre pares (ci/bench-gate.py --final). As linhas paralelas do driver
+    # próprio (#73) são fundidas dentro de measure_pair, depois do
+    # --compare interno, para ele não estranhar rows que o harness nunca
+    # emite; o gate julga as duas fontes.
+    pair_files=()
+    compare_failures=0
+    attempt=1
+    while :; do
+        if [ "$attempt" -eq 1 ]; then
+            base_i=$baseline
+            cur_i=$current
+        else
+            base_i="$tmp/mudae_crop-bench-baseline-$attempt.jsonl"
+            cur_i="$tmp/mudae_crop-bench-current-$attempt.jsonl"
+            echo "bench-compare: par de confirmação $attempt/$confirm_attempts (banda marginal de median_ns)"
         fi
-        "$blood_bin" bench --samples "$samples" --hw --save "$baseline"
-    ); then
-        echo "bench-compare: comparando a revisão atual contra $base (blood bench --compare)"
-        "$blood_bin" bench --samples "$samples" --compare "$baseline" --save "$current"
-        # Linhas paralelas do driver próprio (#73), fundidas depois do
-        # --compare interno para ele não estranhar rows que o harness
-        # nunca emite; o portão Python abaixo julga as duas fontes.
-        parallel_rows "$prev_dir" "$baseline_parallel"
-        merge_parallel_rows "$baseline" "$baseline_parallel"
-        parallel_rows "$root" "$current_parallel" strict
-        merge_parallel_rows "$current" "$current_parallel"
-    else
-        # Revisão anterior existe mas não compila (ex.: um push que o CI reprovou
-        # e foi corrigido no commit seguinte). Não dá para bench dela; gera a
-        # baseline inicial da revisão atual e exige o compare no próximo push.
-        echo "::notice title=blood bench::Baseline da revisão anterior $base não compila; gerando baseline inicial da revisão atual. O --compare passa a ser exigido no próximo push."
-        rm -f -- "$baseline"
-        if [ -f package.lock ]; then
-            "$blood_bin" pkg fetch
+        if ! measure_pair "$base_i" "$cur_i"; then
+            if [ "$attempt" -eq 1 ]; then
+                # Revisão anterior existe mas não compila (ex.: um push que o CI reprovou
+                # e foi corrigido no commit seguinte). Não dá para bench dela; gera a
+                # baseline inicial da revisão atual e exige o compare no próximo push.
+                echo "::notice title=blood bench::Baseline da revisão anterior $base não compila; gerando baseline inicial da revisão atual. O --compare passa a ser exigido no próximo push."
+                rm -f -- "$baseline"
+                if [ -f package.lock ]; then
+                    "$blood_bin" pkg fetch
+                fi
+                "$blood_bin" bench --samples "$samples" --hw --save "$current"
+                exit 0
+            fi
+            echo "::warning title=blood bench::par de confirmação $attempt não mediu; julgando com os ${#pair_files[@]} arquivos já medidos"
+            break
         fi
-        "$blood_bin" bench --samples "$samples" --hw --save "$current"
-        exit 0
+        pair_files+=("$base_i" "$cur_i")
+        if [ "$compare_rc" -ne 0 ]; then
+            compare_failures=$((compare_failures + 1))
+        fi
+
+        if [ "${#pair_files[@]}" -eq 2 ]; then
+            # Triagem do primeiro par: 0 passa, 1 é falha dura (insts ou
+            # median_ns > 20%), 3 é a banda marginal que pede confirmação.
+            gate_rc=0
+            python3 "$root/ci/bench-gate.py" "${pair_files[@]}" || gate_rc=$?
+            if [ "$gate_rc" -eq 1 ]; then
+                exit 1
+            fi
+            if [ "$gate_rc" -ne 0 ] && [ "$gate_rc" -ne 3 ]; then
+                echo "::error title=blood bench::ci/bench-gate.py falhou na triagem (rc=$gate_rc)"
+                exit "$gate_rc"
+            fi
+            if [ "$gate_rc" -eq 0 ]; then
+                if [ "$compare_rc" -ne 0 ]; then
+                    # O --compare interno reprovou algo que o gate de
+                    # insts/median_ns não vê (alocações/cópias/RSS): vale
+                    # o veredito dele, como antes desta mudança.
+                    echo "::error title=blood bench::blood bench --compare reprovou a revisão atual (rc=$compare_rc) sem regressão de insts/median_ns no gate"
+                    exit 1
+                fi
+                exit 0
+            fi
+            if [ "$confirm_attempts" -le 1 ]; then
+                break
+            fi
+        elif [ "${#pair_files[@]}" -ge $((confirm_attempts * 2)) ]; then
+            break
+        fi
+        attempt=$((attempt + 1))
+    done
+
+    # Adjudicação final sobre todos os pares medidos (issue #75).
+    gate_rc=0
+    python3 "$root/ci/bench-gate.py" --final "${pair_files[@]}" || gate_rc=$?
+    pair_count=$(( ${#pair_files[@]} / 2 ))
+    if [ "$gate_rc" -eq 0 ] && [ "$pair_count" -ge 2 ] && [ "$compare_failures" -ge "$pair_count" ]; then
+        # O --compare interno reprovou em TODOS os pares (algo determinístico
+        # que o gate não julga, persistente entre execuções): reprova junto.
+        echo "::error title=blood bench::blood bench --compare reprovou em todos os $pair_count pares"
+        exit 1
     fi
+    exit "$gate_rc"
 else
     echo "::notice title=blood bench::Revisão anterior (${base:-ausente}) sem o esqueleto Blood; gerando baseline inicial. O --compare passa a ser exigido no próximo push."
     "$blood_bin" bench --samples "$samples" --hw --save "$current"
@@ -198,77 +302,5 @@ else
     exit 0
 fi
 
-# Sem PMU o `--compare` do Blood 0.0.19 não julga tempo de parede (exige insts
-# planos); este portão garante o limite de 10% de piora em median_ns.
-python3 - "$baseline" "$current" <<'PY'
-import json
-import sys
-
-
-def last_jsonl(path):
-    last = None
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                last = line
-    if last is None:
-        raise SystemExit(f"bench-compare: {path} vazio")
-    return json.loads(last)
-
-
-base = last_jsonl(sys.argv[1])
-cur = last_jsonl(sys.argv[2])
-base_rows = {row["name"]: row for row in base.get("rows", [])}
-cur_rows = {row["name"]: row for row in cur.get("rows", [])}
-
-# Piso de ruído: medianas de nanobenchmarks (dezenas de ns) variam ±50% com o
-# runner compartilhado; abaixo de 100 µs o sinal não é confiável para julgar
-# regressão de 10%.
-NOISE_FLOOR_NS = 100_000
-
-checked = 0
-failed = []
-for name, old in base_rows.items():
-    new = cur_rows.get(name)
-    if new is None:
-        continue
-    old_insts = old.get("insts")
-    new_insts = new.get("insts")
-    if old_insts and new_insts and old_insts > 0 and new_insts > 0:
-        metric = "insts"
-        ratio = new_insts / old_insts
-    else:
-        old_ns = old.get("median_ns")
-        new_ns = new.get("median_ns")
-        if not old_ns or not new_ns or old_ns <= 0 or new_ns <= 0:
-            continue
-        metric = "median_ns"
-        ratio = new_ns / old_ns
-        if old_ns < NOISE_FLOOR_NS:
-            print(f"bench-compare: {name}: mediana {old_ns} ns abaixo do piso de ruído ({NOISE_FLOOR_NS} ns) — comparação ignorada")
-            continue
-    checked += 1
-    pct = (ratio - 1.0) * 100.0
-    print(f"bench-compare: {name}: {metric} {pct:+.2f}% (limite de piora: 10%)")
-    if ratio > 1.10:
-        failed.append((name, metric, pct))
-
-# Meta formal da spec §15 (issue #73): GIF 100 quadros 450×700 sem alvo em
-# ≤ 1,0 s com 8 threads. Nos runners com menos de 8 núcleos o absoluto não
-# é exigível (o portão acima é a regressão relativa); a linha abaixo só
-# deixa a meta visível em todo run do CI.
-META_GIF_NS = 1_000_000_000
-gif_row = cur_rows.get("mudae_crop.gif.bench_gif_encode_100f_450x700_parallel")
-if gif_row and gif_row.get("median_ns"):
-    print(
-        f"bench-compare: meta §15 GIF sem alvo ≤ {META_GIF_NS} ns com 8 threads; "
-        f"atual {gif_row['median_ns']} ns (BLOOD_THREADS={__import__('os').environ.get('BLOOD_THREADS', '?')})"
-    )
-
-if checked == 0:
-    print("bench-compare: nenhum benchmark comum entre as revisões")
-if failed:
-    for name, metric, pct in failed:
-        print(f"::error title=blood bench regression::{name}: {metric} piorou {pct:+.2f}% (>10%)")
-    sys.exit(1)
-PY
+# O portão de insts/median_ns (com a banda de confirmação da issue #75)
+# vive em ci/bench-gate.py, chamado pelo laço de pares acima.
