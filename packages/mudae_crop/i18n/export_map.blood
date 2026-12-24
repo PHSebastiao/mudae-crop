@@ -1,0 +1,15 @@
+// --- exportar PNG (issue #48) ---
+/// Mapeamento dos códigos de erro da exportação PNG para as chaves de
+/// tradução do app. `mudae_crop.export_png` declara só os códigos pequenos;
+/// a ponte código → chave mora aqui, como em `limits_map`.
+namespace mudae_crop.i18n
+
+pub fn export_error_key(error: mudae_crop.export_png.ExportError) -> Key {
+    match error {
+        .SideTooLarge => .LimitsExportSide,
+        .NoFreeName => .LimitsNameNoFree,
+        .AlreadyExists => .AppExportOverwriteSource,
+        .Encode | .WriteFailed | .RenameFailed | .InvalidSource => .ExportFailed,
+        .FolderUnavailable => .AppChooseFolderFailed,
+    }
+}

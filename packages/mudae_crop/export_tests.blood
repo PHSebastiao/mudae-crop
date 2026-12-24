@@ -1,0 +1,261 @@
+/// Testes dos fluxos de exportação no estado do app (issue #48), sem
+/// janela: tamanhos pela mensagem, estimativa aplicada por bilhete,
+/// sucesso/falha do arquivo e a seção desenhada no bloco pronto.
+namespace mudae_crop.export_tests
+
+priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w: 800u32,
+        src_h: 1000u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(800u64 * 1000u64 * 4u64, 200u8),
+    }
+}
+
+priv fn ready_state() -> (mudae_crop.app.State, u64) {
+    let state = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut state, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut state, done_outcome(gen))
+    (state, gen)
+}
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let copy = tile.clone()
+            s.tile = .Some(tile)
+            copy
+        },
+        .None => {
+            assert false
+            mudae_crop.app.Tile {
+                name: "",
+                phase: .Importing,
+                generation: 0u64,
+                kind: .None,
+                src_w: 0u32,
+                src_h: 0u32,
+                error: .None,
+                error_detail: "",
+                net_error: .None,
+                source_url: "",
+                stage: 0u8,
+                progress: 0u64,
+                dispatched: false,
+                source_path: "",
+                source_bytes: [],
+                has_bytes: false,
+                preview_pixels: [],
+                preview_w: 0u32,
+                preview_h: 0u32,
+                tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                tex_active: 0u64,
+                tex_next: 0u64,
+                has_texture: false,
+                tex_generation: 0u64,
+                doc: mudae_crop.core.Doc.default(),
+                preview_frame: 0u32,
+                tex_frame: 4294967295u32,
+                anim: .None,
+                source_pixels: [],
+                adjust: false,
+                eyedropper: false,
+                gesture: .None,
+                pointer_x: 0.0,
+                pointer_y: 0.0,
+                has_pointer: false,
+                crop_req_seq: 0u64,
+                crop_applied_seq: 0u64,
+                crop_dirty: false,
+                crop_final: true,
+                tex_seq: 0u64,
+                adj_pixels: [],
+                adj_w: 0u32,
+                adj_h: 0u32,
+                adj_req_seq: 0u64,
+                adj_applied_seq: 0u64,
+                adj_dirty: false,
+                adj_tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                adj_tex_active: 0u64,
+                adj_tex_next: 0u64,
+                adj_has_texture: false,
+                adj_tex_seq: 0u64,
+                est_kind: 0u8,
+                est_bytes: 0u64,
+                est_w: 0u32,
+                est_h: 0u32,
+                est_dirty: false,
+                est_in_flight: false,
+                est_req_seq: 0u64,
+                est_applied_seq: 0u64,
+                exp_seq: 0u64,
+                exp_applied_seq: 0u64,
+                exp_status: 0u8,
+                exp_path: "",
+                exp_w: 0u32,
+                exp_h: 0u32,
+                exp_error: .None,
+                custom_w_text: "",
+                custom_h_text: "",
+            }
+        },
+    }
+}
+
+test "tamanhos pela mensagem atualizam o Doc, os campos e sujam a estimativa" {
+    let (s, _) = ready_state()
+    send(mut s, .SetOutCard2)
+    let tile = tile_of(mut s)
+    assert tile.doc.out == mudae_crop.core.OutSize.Card { scale: 2u8 }
+    assert tile.doc.output_size() == (450u32, 700u32)
+    assert tile.custom_w_text == "450" && tile.custom_h_text == "700"
+    assert tile.est_dirty
+
+    send(mut s, .SetOutCustom)
+    send(mut s, .CustomWidthChanged("300"))
+    let tile2 = tile_of(mut s)
+    // Travado na moldura 9:14: 300 de largura ⇒ 467 de altura.
+    assert tile2.doc.output_size() == (300u32, 467u32)
+    assert tile2.custom_w_text == "300" && tile2.custom_h_text == "467"
+
+    send(mut s, .ToggleCustomLock)
+    send(mut s, .CustomHeightChanged("200"))
+    let tile3 = tile_of(mut s)
+    assert tile3.doc.output_size() == (300u32, 200u32)
+
+    send(mut s, .SetOutNative)
+    let tile4 = tile_of(mut s)
+    assert tile4.doc.out == mudae_crop.core.OutSize.Native
+}
+
+test "Exportar (botão e Ctrl+S são a mesma mensagem) marca o pedido" {
+    let (s, _) = ready_state()
+    send(mut s, .ExportPng)
+    assert s.export_requested
+    let tile = tile_of(mut s)
+    assert tile.exp_status == 1u8
+}
+
+priv fn estimate_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
+    mudae_crop.app.ExportOutcome {
+        generation: gen,
+        seq,
+        is_file: false,
+        ok: true,
+        path: "",
+        width: 450u32,
+        height: 700u32,
+        est_kind: 1u8,
+        est_bytes: 12345u64,
+        error: .None,
+    }
+}
+
+test "estimativa aplicada guarda bytes e limpa a sujeira; vencida é descartada" {
+    let (s, gen) = ready_state()
+    let tile = tile_of(mut s)
+    assert tile.est_dirty && tile.est_kind == 0u8
+
+    // Bilhete de outra geração: descartado, nada muda.
+    assert !mudae_crop.app.apply_export_outcome(mut s, estimate_outcome(gen + 9u64, 1u64))
+    let after_stale = tile_of(mut s)
+    assert after_stale.est_kind == 0u8 && after_stale.est_bytes == 0u64
+
+    // Preparação do despacho como no laço: seq do pedido sobe e marca voo.
+    {
+        let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+        match taken {
+            .Some(tile) => {
+                let tile = tile
+                tile.est_req_seq = 1u64
+                tile.est_in_flight = true
+                s.tile = .Some(tile)
+            },
+            .None => assert false,
+        }
+    }
+    assert mudae_crop.app.apply_export_outcome(mut s, estimate_outcome(gen, 1u64))
+    let applied = tile_of(mut s)
+    assert applied.est_kind == 1u8 && applied.est_bytes == 12345u64
+    assert applied.est_w == 450u32 && applied.est_h == 700u32
+    assert !applied.est_dirty && !applied.est_in_flight
+}
+
+test "arquivo salvo e falha viram estado traduzível no bloco" {
+    let (s, gen) = ready_state()
+    send(mut s, .ExportPng)
+    let saved = mudae_crop.app.ExportOutcome {
+        generation: gen,
+        seq: 1u64,
+        is_file: true,
+        ok: true,
+        path: "/exp/carta-mudae-20261224-103000.png",
+        width: 800u32,
+        height: 1000u32,
+        est_kind: 0u8,
+        est_bytes: 0u64,
+        error: .None,
+    }
+    assert mudae_crop.app.apply_export_outcome(mut s, move saved)
+    let tile = tile_of(mut s)
+    assert tile.exp_status == 2u8
+    assert tile.exp_path == "/exp/carta-mudae-20261224-103000.png"
+    assert tile.exp_w == 800u32 && tile.exp_h == 1000u32
+    assert tile.exp_error is .None
+
+    let failed = mudae_crop.app.ExportOutcome {
+        generation: gen,
+        seq: 2u64,
+        is_file: true,
+        ok: false,
+        path: "",
+        width: 0u32,
+        height: 0u32,
+        est_kind: 0u8,
+        est_bytes: 0u64,
+        error: .Some(.WriteFailed),
+    }
+    assert mudae_crop.app.apply_export_outcome(mut s, move failed)
+    let tile2 = tile_of(mut s)
+    assert tile2.exp_status == 3u8
+    assert tile2.exp_error == .Some(.WriteFailed)
+}
+
+priv fn decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+test "bloco pronto desenha tamanhos, estimativa e botão Exportar" {
+    let (s, gen) = ready_state()
+    assert mudae_crop.app.apply_export_outcome(mut s, estimate_outcome(gen, 1u64))
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Carta 2×")
+    assert text.contains("Exportar PNG")
+    assert text.contains("12 KiB")
+    let export_id = ui.key("root").child("stage").child("tile").child("tile-export")
+    assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-btn")) is .Some(_)
+    assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-estimate")) is .Some(_)
+}
+
+test "Ctrl+S é registrado na raiz junto de Ctrl+O e Ctrl+V" {
+    let state = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    assert w.slab.v.decl.keys.len() == 4u64
+}

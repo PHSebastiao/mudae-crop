@@ -268,11 +268,20 @@ priv layer MockXdgOpen: mudae_crop.os.Runner {
 }
 
 test "shelf: portal indisponível cai para xdg-open; reveal abre a pasta pai" {
-    provide { mudae_crop.os.Shelf.Live, MockXdgOpen, std.sys.Env.Test } {
+    provide { mudae_crop.os.Shelf.Live, MockXdgOpen, std.sys.Env.Test, std.sys.SystemFs } {
         std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
         mudae_crop.os.Shelf.open_link("https://blood-lang.org")?
         mudae_crop.os.Shelf.reveal("/a/b/carta.png")?
     }
+}
+
+test "folder_names extrai os nomes da listagem na ordem recebida (issue #48)" {
+    let entries: Vec<std.sys.DirEntry> = []
+    entries.push(std.sys.DirEntry { name: "a.png", kind: .File, hidden: false })
+    entries.push(std.sys.DirEntry { name: "pasta", kind: .Dir, hidden: false })
+    entries.push(std.sys.DirEntry { name: "b.png", kind: .File, hidden: true })
+    let names = mudae_crop.os.folder_names(entries.view_of())
+    assert names == ["a.png", "pasta", "b.png"]
 }
 
 /// Pedido de teste do curl (issue #60): GET com um cabeçalho secreto de
