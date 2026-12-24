@@ -1,0 +1,351 @@
+/// Testes de reordenar, remover e destaque (issue #55, P4–P6) sem janela:
+/// o histórico com um passo por gesto, o arrasto com slot insinuado, o
+/// último bloco devolvendo a tela vazia, o destaque com o relógio falso
+/// (início/meio/fim da transição) e o deslize do FLIP com movimento
+/// reduzido virando troca instantânea.
+namespace mudae_crop.reorder_tests
+
+priv fn approx(a: f64, b: f64) -> bool {
+    let d = a - b
+    let diff = if d < 0.0 { -d } else { d }
+    diff < 0.001
+}
+
+priv fn done_outcome(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w,
+        src_h,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/bloco-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen, 450u32, 700u32))
+        i += 1u64
+    }
+    s
+}
+
+priv fn tile_key(id: u64) -> ui.Id {
+    ui.key("root").child("stage").child("board").child("board-row").child("tile-${id}")
+}
+
+priv fn stage_of(w: ui.Scene<mudae_crop.app.Msg>, id: u64, name: str) -> ui.Rect {
+    match ui.Scene.rect_of(w, tile_key(id).child(name)) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+test "tween: início, meio e fim com o relógio injetado; reduzido é instantâneo" {
+    let from = mudae_crop.board.AnimRect { x: 0.0, y: 10.0, w: 100.0, h: 200.0 }
+    let to = mudae_crop.board.AnimRect { x: 294.0, y: 10.0, w: 300.0, h: 200.0 }
+    // Início: ainda no retângulo de partida.
+    assert mudae_crop.board.tween_rect(from, to, 0u64, 200u64, false) == from
+    // Meio (100 de 200 ms): saída suave em 0,875 — perto do destino.
+    let mid = mudae_crop.board.tween_rect(from, to, 100u64, 200u64, false)
+    assert approx(mid.x, 257.25)
+    assert approx(mid.w, 275.0)
+    assert approx(mid.y, 10.0)
+    // Fim e além do fim: exatamente o destino.
+    assert mudae_crop.board.tween_rect(from, to, 200u64, 200u64, false) == to
+    assert mudae_crop.board.tween_rect(from, to, 9_999u64, 200u64, false) == to
+    // Movimento reduzido: troca instantânea em qualquer instante.
+    assert mudae_crop.board.tween_rect(from, to, 0u64, 200u64, true) == to
+    assert mudae_crop.board.tween_progress(0u64, 200u64, true) == 1.0
+    // As durações dos deslocamentos cabem no teto de 200 ms da spec §12.
+    assert mudae_crop.board.SLIDE_MS <= 200u64
+    assert mudae_crop.board.SPOTLIGHT_MS <= 200u64
+}
+
+test "deslize: slide_x_at sai do slot antigo e pousa no novo (e reduzido pula)" {
+    let view = mudae_crop.board.BoardView.new()
+    let step = mudae_crop.board.TILE_W + mudae_crop.board.GAP
+    // Passo 0 -> 2: no início o bloco do slot 2 está no slot 0 (de onde veio).
+    assert approx(mudae_crop.board.slide_x_at(view, 0u64, 2u64, 2u64, 0u64, false), mudae_crop.board.tile_x(view, 0u64))
+    // No meio já andou mais da metade do passo duplo.
+    let mid = mudae_crop.board.slide_x_at(view, 0u64, 2u64, 2u64, mudae_crop.board.SLIDE_MS / 2u64, false)
+    assert mid > mudae_crop.board.tile_x(view, 0u64) + step
+    assert mid < mudae_crop.board.tile_x(view, 2u64)
+    // No fim pousa no slot 2; reduzido pousa já no início.
+    assert approx(
+        mudae_crop.board.slide_x_at(view, 0u64, 2u64, 2u64, mudae_crop.board.SLIDE_MS, false),
+        mudae_crop.board.tile_x(view, 2u64),
+    )
+    assert approx(mudae_crop.board.slide_x_at(view, 0u64, 2u64, 2u64, 0u64, true), mudae_crop.board.tile_x(view, 2u64))
+    // O vizinho deslocado (slot 0 depois do passo) desliza um slot para trás.
+    assert approx(mudae_crop.board.slide_x_at(view, 0u64, 2u64, 0u64, 0u64, false), mudae_crop.board.tile_x(view, 1u64))
+    assert approx(
+        mudae_crop.board.slide_x_at(view, 0u64, 2u64, 0u64, mudae_crop.board.SLIDE_MS, false),
+        mudae_crop.board.tile_x(view, 0u64),
+    )
+}
+
+test "alvo do arrasto: o slot mais próximo do ponteiro, preso nas pontas" {
+    let view = mudae_crop.board.BoardView.new()
+    let step = mudae_crop.board.TILE_W + mudae_crop.board.GAP
+    assert mudae_crop.board.target_index_for_x(view, 3u64, mudae_crop.board.PAD) == 0u64
+    assert mudae_crop.board.target_index_for_x(view, 3u64, mudae_crop.board.PAD + step * 1.4) == 1u64
+    assert mudae_crop.board.target_index_for_x(view, 3u64, mudae_crop.board.PAD + step * 1.6) == 2u64
+    // Além dos dois lados: prende no primeiro/último slot.
+    assert mudae_crop.board.target_index_for_x(view, 3u64, -500.0) == 0u64
+    assert mudae_crop.board.target_index_for_x(view, 3u64, 100_000.0) == 2u64
+    assert mudae_crop.board.target_index_for_x(view, 0u64, 100.0) == 0u64
+}
+
+test "caixa do destaque: origem encaixada e recorte marcado dentro dela" {
+    // Origem 900×600 num encaixe 640×540: manda a largura (escala 640/900).
+    let layout = mudae_crop.board.spotlight_layout(
+        900.0,
+        600.0,
+        mudae_crop.core.RectF { x: 225.0, y: 150.0, w: 450.0, h: 300.0 },
+        640.0,
+        540.0,
+    )
+    let scale = 640.0 / 900.0
+    assert approx(layout.origin.w, 900.0 * scale)
+    assert approx(layout.origin.h, 600.0 * scale)
+    assert approx(layout.origin.x, 0.0)
+    assert approx(layout.origin.y, (540.0 - 600.0 * scale) * 0.5)
+    // O recorte cai dentro da origem, na mesma escala.
+    assert approx(layout.crop.x, layout.origin.x + 225.0 * scale)
+    assert approx(layout.crop.y, layout.origin.y + 150.0 * scale)
+    assert approx(layout.crop.w, 450.0 * scale)
+    assert approx(layout.crop.h, 300.0 * scale)
+    // Origem degenerada não inventa caixa.
+    let zero = mudae_crop.board.spotlight_layout(
+        0.0, 0.0, mudae_crop.core.RectF.zero(), 640.0, 540.0,
+    )
+    assert zero.origin.w == 0.0 && zero.crop.w == 0.0
+}
+
+test "Alt+setas: um passo só no histórico, preso nas pontas, com desfazer/refazer" {
+    let s = ready_state_with(3u64)
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    let undo0 = s.history.undo_len()
+    // Alt+→ anda o ativo um slot: um passo só.
+    assert mudae_crop.app.reorder_active_step(mut s, 1i64)
+    assert s.history.undo_len() == undo0 + 1u64
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // O ativo segue o bloco movido.
+    assert s.active == 1u64
+    // Desfazer volta ao começo; refazer move de novo.
+    assert mudae_crop.app.undo_board(mut s)
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    assert mudae_crop.app.redo_board(mut s)
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Na ponta direita, Alt+→ não nasce passo.
+    assert mudae_crop.app.reorder_active_step(mut s, 1i64)
+    let undo1 = s.history.undo_len()
+    assert !mudae_crop.app.reorder_active_step(mut s, 1i64)
+    assert s.history.undo_len() == undo1
+    // Alt+← volta um slot, outro passo só.
+    assert mudae_crop.app.reorder_active_step(mut s, -1i64)
+    assert s.history.undo_len() == undo1 + 1u64
+}
+
+test "arrastar: insinua o slot, solta com um passo só e desfaz limpo" {
+    let s = ready_state_with(3u64)
+    let step = mudae_crop.board.TILE_W + mudae_crop.board.GAP
+    let undo0 = s.history.undo_len()
+    // Segura o bloco 0 (ativo é o 2) e leva o ponteiro ao slot 2.
+    assert mudae_crop.app.begin_tile_drag(mut s, 0u64, mudae_crop.board.PAD + step * 2.0)
+    assert s.drag_tile_id != 0u64
+    assert s.drag_from == 0u64
+    match mudae_crop.app.move_tile_drag(mut s, mudae_crop.board.PAD + step * 2.0) {
+        .Some(to) => assert to == 2u64,
+        .None => assert false,
+    }
+    // Nada se moveu ainda: nenhum passo novo antes do soltar.
+    assert s.history.undo_len() == undo0
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Soltou: um passo só, na ordem nova.
+    assert mudae_crop.app.end_tile_drag(mut s)
+    assert s.history.undo_len() == undo0 + 1u64
+    match mudae_crop.app.tile_at(s, 2u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Desfazer devolve a ordem.
+    assert mudae_crop.app.undo_board(mut s)
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Arrasto sem sair do slot não cria passo.
+    let undo1 = s.history.undo_len()
+    assert mudae_crop.app.begin_tile_drag(mut s, 1u64, mudae_crop.board.tile_x(s.board_view, 1u64))
+    assert !mudae_crop.app.end_tile_drag(mut s)
+    assert s.history.undo_len() == undo1
+    assert s.drag_tile_id == 0u64
+}
+
+test "modo Reordenar: arrastar o ativo reordena em vez de mexer no recorte" {
+    let s = ready_state_with(2u64)
+    s.reorder_mode = true
+    let undo0 = s.history.undo_len()
+    assert mudae_crop.app.begin_tile_drag(mut s, 1u64, mudae_crop.board.PAD)
+    assert mudae_crop.app.end_tile_drag(mut s)
+    assert s.history.undo_len() == undo0 + 1u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-1.png",
+        .None => assert false,
+    }
+}
+
+test "remover o último bloco devolve a tela vazia; Ctrl+Z restaura" {
+    let s = ready_state_with(1u64)
+    assert mudae_crop.app.remove_tile_recorded(mut s, 0u64)
+    // Prancheta vazia: é a condição que o draw usa para a tela inicial.
+    assert s.tiles.is_empty()
+    assert s.active == 0u64
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 1u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Remover de novo e refazer continua coerente.
+    assert mudae_crop.app.redo_board(mut s)
+    assert s.tiles.is_empty()
+}
+
+test "destaque: abre com relógio injetado, anima por 200 ms e sai limpo" {
+    let s = ready_state_with(2u64)
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert mudae_crop.app.enter_spotlight(mut s, 0u64, 1_000u64)
+    assert mudae_crop.app.is_spotlight_on(s, 0u64)
+    assert !mudae_crop.app.is_spotlight_on(s, 1u64)
+    // A transição corre do carimbo até os 200 ms.
+    assert mudae_crop.app.spotlight_animating(s, 1_000u64)
+    assert mudae_crop.app.spotlight_animating(s, 1_199u64)
+    assert !mudae_crop.app.spotlight_animating(s, 1_200u64)
+    // A origem inteira foi pedida para a textura do palco.
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.adj_dirty,
+        .None => assert false,
+    }
+    // Trocar de ativo fecha o destaque.
+    mudae_crop.app.activate_tile(mut s, 1u64)
+    assert s.spotlight_tile_id == 0u64
+    // Reabrir pelo toggle e sair pelo toggle.
+    assert mudae_crop.app.toggle_spotlight(mut s, 5_000u64)
+    assert mudae_crop.app.is_spotlight_on(s, 1u64)
+    assert mudae_crop.app.toggle_spotlight(mut s, 6_000u64)
+    assert s.spotlight_tile_id == 0u64
+    // Com movimento reduzido a transição é instantânea.
+    s.reduced_motion = true
+    assert mudae_crop.app.enter_spotlight(mut s, 1u64, 9_000u64)
+    assert !mudae_crop.app.spotlight_animating(s, 9_000u64)
+    // Remover o bloco em destaque encerra o destaque junto.
+    let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    assert mudae_crop.app.remove_tile_recorded(mut s, idx)
+    assert s.spotlight_tile_id == 0u64
+}
+
+test "sem janela: duplo clique abre o destaque e Esc sai" {
+    let s = ready_state_with(1u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-stage")) is .Some(_)
+    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-stage")) is .None
+    let frame = stage_of(w, 1u64, "tile-stage")
+    let cx = frame.x + frame.w * 0.5
+    let cy = frame.y + frame.h * 0.5
+    // Primeiro clique foca o palco; o segundo, dentro de 400 ms, é duplo.
+    w.input_with(mut s, .Tick { now_ns: 10_000_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Tick { now_ns: 10_100_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert mudae_crop.app.is_spotlight_on(s, 0u64)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    // O palco do destaque (origem inteira) substitui o do bloco.
+    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-stage").child("tile-spotlight-overlay")) is .Some(_)
+    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-hint")) is .Some(_)
+    // Esc sai do destaque.
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.spotlight_tile_id == 0u64
+}
+
+test "sem janela: Alt+seta no palco reordena um passo; arrastar o vizinho também" {
+    let s = ready_state_with(3u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    // Foco no palco do ativo (bloco-2, id 3) com um clique simples.
+    let active_frame = stage_of(w, 3u64, "tile-stage")
+    let ax = active_frame.x + active_frame.w * 0.5
+    let ay = active_frame.y + active_frame.h * 0.5
+    w.input_with(mut s, .Tick { now_ns: 20_000_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: ax, y: ay }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: ax, y: ay }, mudae_crop.app.draw, mudae_crop.app.on)
+    let undo0 = s.history.undo_len()
+    w.input_with(
+        mut s,
+        .Key { key: .Left, mods: ui.Mods { opt: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.history.undo_len() == undo0 + 1u64
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.name == "bloco-2.png",
+        .None => assert false,
+    }
+    // Arrastar o bloco do slot 0 (id 1) até o centro do slot 2 deposita-o lá.
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let first = stage_of(w, 1u64, "tile-stage")
+    // Depois do Alt+← a fileira é [b0, b2, b1]: o slot 2 é o palco do id 2.
+    let last = stage_of(w, 2u64, "tile-stage")
+    let fx = first.x + first.w * 0.5
+    let fy = first.y + first.h * 0.5
+    let lx = last.x + last.w * 0.5
+    let undo1 = s.history.undo_len()
+    w.input_with(mut s, .Tick { now_ns: 30_000_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: lx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.drag_tile_id == 1u64
+    w.input_with(mut s, .Up { x: lx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.history.undo_len() == undo1 + 1u64
+    match mudae_crop.app.tile_at(s, 2u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+}

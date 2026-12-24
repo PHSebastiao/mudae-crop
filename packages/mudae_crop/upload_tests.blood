@@ -166,6 +166,6 @@ test "bloco pronto desenha Enviar, sensível e privacidade oculta" {
     assert text.contains("Subir e copiar link")
     assert text.contains("Conteúdo sensível")
     assert text.contains("Publicação oculta")
-    let upload_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-export")
+    let upload_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-export")
     assert ui.Scene.rect_of(w, upload_id.child("tile-upload-row").child("tile-upload-btn")) is .Some(_)
 }

@@ -202,3 +202,127 @@ pub fn clamp_active(active: u64, count: u64) -> u64 {
         active
     }
 }
+
+/// Durações dos deslocamentos de objeto (spec §12, "Movimento"): o deslize
+/// do reordenar e a transição do destaque. Deslocamento de objeto é mola;
+/// com movimento reduzido os dois viram troca instantânea (progresso 1).
+/// O recorte nunca anima — estas funções só movem blocos e a caixa do
+/// destaque, nunca o `Doc.crop` (regra de ouro da spec).
+pub const SLIDE_MS: u64 = 180
+pub const SPOTLIGHT_MS: u64 = 200
+
+/// Retângulo em pontos da tela usado pelas transições (posição e tamanho
+/// animados): posição do bloco na fileira e caixa do destaque.
+@derive(Copy, Eq, Show)
+pub struct AnimRect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+pub fn AnimRect.new(x: f64, y: f64, w: f64, h: f64) -> AnimRect {
+    AnimRect { x, y, w, h }
+}
+
+/// Progresso já aplicado de um tween com saída suave (`1 - (1-t)^3`),
+/// com `t` preso em `0..=1`. É a curva que o deslize do `pkg/ui` aproxima
+/// com a sua mola: o modelo puro usa esta forma fechada para os testes
+/// poderem conferir início, meio e fim com o relógio falso injetado.
+pub fn ease_out_cubic(t: f64) -> f64 {
+    let clamped = std.num.clamp<f64>(t, 0.0, 1.0)
+    let inv = 1.0 - clamped
+    1.0 - inv * inv * inv
+}
+
+/// Quanto do tween já aconteceu em `elapsed_ms`: 0 no início, 1 no fim
+/// (e sempre 1 com movimento reduzido ou duração nula — troca instantânea).
+pub fn tween_progress(elapsed_ms: u64, duration_ms: u64, reduced: bool) -> f64 {
+    if reduced || duration_ms == 0u64 || elapsed_ms >= duration_ms {
+        return 1.0
+    }
+    ease_out_cubic(elapsed_ms.to_f64() / duration_ms.to_f64())
+}
+
+/// Interpola um valor entre `from` e `to` com a saída suave do tween.
+pub fn tween_value(from: f64, to: f64, elapsed_ms: u64, duration_ms: u64, reduced: bool) -> f64 {
+    from + (to - from) * tween_progress(elapsed_ms, duration_ms, reduced)
+}
+
+/// Interpola o retângulo inteiro (posição e tamanho) com a mesma curva.
+pub fn tween_rect(from: AnimRect, to: AnimRect, elapsed_ms: u64, duration_ms: u64, reduced: bool) -> AnimRect {
+    AnimRect {
+        x: tween_value(from.x, to.x, elapsed_ms, duration_ms, reduced),
+        y: tween_value(from.y, to.y, elapsed_ms, duration_ms, reduced),
+        w: tween_value(from.w, to.w, elapsed_ms, duration_ms, reduced),
+        h: tween_value(from.h, to.h, elapsed_ms, duration_ms, reduced),
+    }
+}
+
+/// Onde o bloco que estava em `from` está agora, depois do passo para
+/// `to`: o movido ocupa `to`, os do meio do caminho andam um slot para o
+/// lado do furo, os outros ficam.
+priv fn pre_reorder_index(from: u64, to: u64, index: u64) -> u64 {
+    if index == to {
+        from
+    } else if from < to && index >= from && index < to {
+        index + 1u64
+    } else if to < from && index > to && index <= from {
+        index - 1u64
+    } else {
+        index
+    }
+}
+
+/// O `x` animado do bloco que terminou em `index` depois de um reordenar
+/// `from -> to`, `elapsed_ms` após o passo: no início ele está onde estava
+/// antes do passo; no fim (ou com movimento reduzido), no slot final.
+pub fn slide_x_at(view: BoardView, from: u64, to: u64, index: u64, elapsed_ms: u64, reduced: bool) -> f64 {
+    let before = pre_reorder_index(from, to, index)
+    tween_value(tile_x(view, before), tile_x(view, index), elapsed_ms, SLIDE_MS, reduced)
+}
+
+/// O slot mais próximo do `x` em coordenadas de conteúdo (janela + rolagem)
+/// — o alvo que o arrastar insinua e onde o soltar deposita o bloco.
+pub fn target_index_for_x(view: BoardView, count: u64, x: f64) -> u64 {
+    if count == 0u64 {
+        return 0u64
+    }
+    let step = tile_w(view) + GAP
+    if !(step > 0.0) || !std.f64.is_finite(x) {
+        return 0u64
+    }
+    let raw = std.f64.round((x - PAD) / step)
+    let last = (count - 1u64).to_f64()
+    let clamped = std.num.clamp<f64>(raw, 0.0, last)
+    clamped.to_u64()
+}
+
+/// A caixa do destaque (P6): a origem inteira encaixada em `fit_w × fit_h`
+/// (`origin`, centrada) e o recorte marcado dentro dela (`crop`), já em
+/// pontos da caixa. A origem é a do tamanho girado que o app desenha.
+@derive(Copy, Eq, Show)
+pub struct SpotlightLayout {
+    pub origin: AnimRect
+    pub crop: AnimRect
+}
+
+pub fn spotlight_layout(src_w: f64, src_h: f64, crop: mudae_crop.core.RectF, fit_w: f64, fit_h: f64) -> SpotlightLayout {
+    if !(src_w > 0.0) || !(src_h > 0.0) || !(fit_w > 0.0) || !(fit_h > 0.0) {
+        return SpotlightLayout {
+            origin: AnimRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+            crop: AnimRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        }
+    }
+    let scale = std.num.min<f64>(fit_w / src_w, fit_h / src_h)
+    let ow = src_w * scale
+    let oh = src_h * scale
+    let ox = (fit_w - ow) * 0.5
+    let oy = (fit_h - oh) * 0.5
+    let cw = if crop.w > 0.0 { crop.w } else { 0.0 }
+    let ch = if crop.h > 0.0 { crop.h } else { 0.0 }
+    SpotlightLayout {
+        origin: AnimRect { x: ox, y: oy, w: ow, h: oh },
+        crop: AnimRect { x: ox + crop.x * scale, y: oy + crop.y * scale, w: cw * scale, h: ch * scale },
+    }
+}

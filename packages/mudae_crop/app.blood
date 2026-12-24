@@ -21,6 +21,10 @@ namespace mudae_crop.app
 /// reservada 1..18 do host, como no harness do G5).
 pub const EV_IMPORT_WAKE: u32 = 0x494Du32
 
+/// Destaque aberto pelo botão/atalho sem relógio à mão (`Msg.on` não tem
+/// relógio): o laço carimba `spotlight_start_ms` com o relógio da janela.
+pub const SPOTLIGHT_UNSTAMPED: u64 = std.u64.MAX
+
 /// `blood_ui_post_event`: a entrada thread-safe do host que
 /// `ui.Window.post_event` usa por dentro. O serviço `ui.WindowHost` não é
 /// `shareable`, então a tarefa recebe o handle cru da janela e chama esta
@@ -72,6 +76,13 @@ pub enum Msg {
     NextTile
     PrevTile
     ToggleLeftPanel
+    /// Reordenar/remover/destaque (issue #55, P4–P6): modo de reordenar,
+    /// Alt+←/→ e botões ←/→ do bloco ativo, e o destaque por botão/tecla.
+    ToggleReorderMode
+    MoveActiveTileLeft
+    MoveActiveTileRight
+    ToggleSpotlight
+    CloseSpotlight
     /// Tecla de recorte (setas, +/-, R, C, Esc), via `View.on_key` no palco focado.
     CropKey(ui.KeyIn, ui.Mods)
     ToggleAdjust
@@ -468,6 +479,27 @@ pub struct State {
     pub core_board: mudae_crop.core.Board
     pub depot: mudae_crop.core.MemoryDepot
     pub retired: Vec<Tile>
+    /// Reordenar/remover/destaque (issue #55): com movimento reduzido o
+    /// deslize e a transição do destaque viram troca instantânea.
+    pub reduced_motion: bool
+    /// Modo Reordenar ligado (o original): arrastar na fileira reordena em
+    /// vez de mexer no recorte; fora dele, só o bloco não ativo arrasta.
+    pub reorder_mode: bool
+    /// Arrasto de reordenação em curso: o id do bloco, o slot de origem e
+    /// o slot insinuado pelo ponteiro; soltar vira um passo só no histórico.
+    pub drag_tile_id: u64
+    pub drag_from: u64
+    pub drag_to: u64
+    /// Destaque aberto (P6): o id do bloco em destaque (0 = fechado) e o
+    /// instante da abertura em ms do relógio da janela, para a transição a
+    /// partir do bloco caber nos 200 ms (`SPOTLIGHT_UNSTAMPED` = carimbar
+    /// no laço, como os demais pedidos executados com o relógio).
+    pub spotlight_tile_id: u64
+    pub spotlight_start_ms: u64
+    /// Relógio da janela em ms, carimbado pelo laço a cada volta: é a
+    /// única fonte do desenho (o `now_ns` do quadro e o do evento não
+    /// compartilham época com ele em todos os caminhos do host).
+    pub now_ms: u64
     /// Soltar arquivos sobre a janela é suportado nesta plataforma. O
     /// `run()` preenche com `mudae_crop.os.supports_file_drop()`; o padrão
     /// aqui é o histórico (Windows), para os testes sem janela.
@@ -549,6 +581,14 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         core_board: mudae_crop.core.Board.new(),
         depot: mudae_crop.core.MemoryDepot.new(1_000_000_000u64),
         retired: [],
+        reduced_motion: false,
+        reorder_mode: false,
+        drag_tile_id: 0u64,
+        drag_from: 0u64,
+        drag_to: 0u64,
+        spotlight_tile_id: 0u64,
+        spotlight_start_ms: 0u64,
+        now_ms: 0u64,
         drop_supported: true,
         show_limitations: false,
         pal: mudae_crop.panels.PalettePanel.new(),
@@ -648,6 +688,8 @@ priv fn clamp_active(mut s: State) {
 /// ativo e os painéis passam a lê-lo no próximo `sync`.
 pub fn activate_tile(mut s: State, index: u64) {
     if index < s.tiles.len() && index != s.active {
+        // Trocar de ativo fecha o destaque do bloco que sai (issue #55).
+        let _ = exit_spotlight(mut s)
         s.active = index
         s.pal_snapshot = .None
     }
@@ -732,6 +774,27 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             cmds.focus(tile_stage_id(s))
         },
         .ToggleLeftPanel => s.left_open = !s.left_open,
+        .ToggleReorderMode => {
+            s.reorder_mode = !s.reorder_mode
+            if !s.reorder_mode {
+                cancel_tile_drag(mut s)
+            }
+        },
+        .MoveActiveTileLeft => {
+            let _ = reorder_active_step(mut s, -1i64)
+        },
+        .MoveActiveTileRight => {
+            let _ = reorder_active_step(mut s, 1i64)
+        },
+        .ToggleSpotlight => {
+            toggle_spotlight(mut s, SPOTLIGHT_UNSTAMPED)
+            cmds.focus(tile_stage_id(s))
+        },
+        .CloseSpotlight => {
+            if exit_spotlight(mut s) {
+                cmds.focus(tile_stage_id(s))
+            }
+        },
         .CropKey(key, mods) => {
             // Entrar/sair do Ajustar troca o nó focável do palco: sem isto
             // o foco morre com a imagem e Esc/C seguintes não chegam.
@@ -1167,10 +1230,14 @@ pub fn waifu_cancel_preview(mut s: State) {
 /// no Ajustar. Entrar/sair do Ajustar pelo botão devolve o foco a ele para
 /// as setas seguirem vivas sem outro clique.
 pub fn tile_stage_id(s: State) -> ui.Id {
-    let root = ui.key("root").child("stage").child("board").child("board-row").child("tile-${s.active}")
+    // A chave do bloco é o id estável (issue #55): é o que o FLIP do
+    // reordenar casa entre quadros quando a fileira troca de ordem.
     match active_tile(s) {
         .Some(tile) => {
-            if tile.adjust {
+            let root = ui.key("root").child("stage").child("board").child("board-row").child("tile-${tile.id}")
+            if s.spotlight_tile_id == tile.id && tile.id != 0u64 {
+                root.child("tile-spotlight-stage").child("tile-spotlight-overlay")
+            } else if tile.adjust {
                 root.child("tile-adjust-stage").child("tile-adjust-overlay")
             } else if tile.has_texture {
                 root.child("tile-stage").child("tile-preview")
@@ -1199,6 +1266,10 @@ priv fn attach_tile_input(mut v: ui.View<Msg>, index: u64) {
     v.on_key(ui.KeyIn.Left, shifted, .CropKey(ui.KeyIn.Left, shifted))
     v.on_key(ui.KeyIn.Right, plain, .CropKey(ui.KeyIn.Right, plain))
     v.on_key(ui.KeyIn.Right, shifted, .CropKey(ui.KeyIn.Right, shifted))
+    // Alt+←/→ reordena o bloco ativo (P4, issue #55): um passo no histórico.
+    let alted = ui.Mods { opt: true }
+    v.on_key(ui.KeyIn.Left, alted, .MoveActiveTileLeft)
+    v.on_key(ui.KeyIn.Right, alted, .MoveActiveTileRight)
     v.on_key(ui.KeyIn.Up, plain, .CropKey(ui.KeyIn.Up, plain))
     v.on_key(ui.KeyIn.Up, shifted, .CropKey(ui.KeyIn.Up, shifted))
     v.on_key(ui.KeyIn.Down, plain, .CropKey(ui.KeyIn.Down, plain))
@@ -1268,14 +1339,92 @@ priv fn tile_after_gesture(mut tile: Tile, final_: bool) {
     }
 }
 
+/// O `x` do ponteiro em coordenadas de conteúdo da prancheta (janela +
+/// rolagem), para o alvo insinuado do arrasto de reordenar.
+priv fn drag_board_x(s: State, index: u64, ev: ui.InputEvent) -> f64 {
+    mudae_crop.board.tile_x(s.board_view, index) + ev.x.to_f64()
+}
+
 priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
-    // Palco de bloco que não é o ativo: o clique só ativa (o gesto de
-    // recorte é do ativo); roda sobre outro bloco também só aproxima o
-    // foco, sem mexer no recorte dele por tabela.
+    if s.tiles.is_empty() || index >= s.tiles.len() {
+        return
+    }
+    // Destaque aberto neste bloco (P6): qualquer clique sai dele — o
+    // clique fora e o Esc também saem (handler da prancheta, `escape_tile`).
+    if is_spotlight_on(s, index) {
+        match ev.kind {
+            ui.InputKind.Down { button, .. } => {
+                if button is .Left {
+                    let _ = exit_spotlight(mut s)
+                }
+            },
+            _ => {}
+        }
+        return
+    }
+    // Arrasto em curso deste bloco: o Down o ativou, então Move/Up chegam
+    // com ele já ativo — quem manda até o soltar é o arrasto, não o pan.
+    if s.drag_tile_id != 0u64 && s.tiles[index].id == s.drag_tile_id {
+        match ev.kind {
+            ui.InputKind.Move => {
+                let _ = move_tile_drag(mut s, drag_board_x(s, index, ev))
+            },
+            ui.InputKind.Up { button } => {
+                if button is .Left {
+                    let _ = end_tile_drag(mut s)
+                }
+            },
+            _ => {}
+        }
+        return
+    }
+    // Palco de bloco que não é o ativo: o clique ativa (o gesto de recorte
+    // é do ativo) e já começa o arrasto de reordenar; a roda sobre outro
+    // bloco também só aproxima o foco, sem mexer no recorte dele por tabela.
     let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
-    if index != idx || s.tiles.is_empty() {
-        if ev.kind is ui.InputKind.Down { .. } || ev.kind is ui.InputKind.Wheel { .. } {
-            activate_tile(mut s, index)
+    if index != idx {
+        match ev.kind {
+            ui.InputKind.Down { button, clicks } => {
+                if button is .Left {
+                    activate_tile(mut s, index)
+                    if clicks >= 2u32 {
+                        let _ = enter_spotlight(mut s, index, SPOTLIGHT_UNSTAMPED)
+                    } else {
+                        let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev))
+                    }
+                }
+            },
+            ui.InputKind.Move => {
+                let _ = move_tile_drag(mut s, drag_board_x(s, index, ev))
+            },
+            ui.InputKind.Up { button } => {
+                if button is .Left {
+                    let _ = end_tile_drag(mut s)
+                }
+            },
+            ui.InputKind.Wheel { .. } => activate_tile(mut s, index),
+            _ => {}
+        }
+        return
+    }
+    // Modo Reordenar (issue #55): no ativo, o arrastar reordena em vez de
+    // mexer no recorte. Fora do modo, o gesto dele continua o de recorte.
+    if s.reorder_mode {
+        match ev.kind {
+            ui.InputKind.Down { button, .. } => {
+                if button is .Left {
+                    let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev))
+                }
+            },
+            ui.InputKind.Move => {
+                let _ = move_tile_drag(mut s, drag_board_x(s, index, ev))
+            },
+            ui.InputKind.Up { button } => {
+                if button is .Left {
+                    let _ = end_tile_drag(mut s)
+                }
+            },
+            _ => {}
         }
         return
     }
@@ -1291,9 +1440,19 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
     let y = ev.y.to_f64() / zoom
     let mods = ev.mods
     match ev.kind {
-        ui.InputKind.Down { button, .. } => {
+        ui.InputKind.Down { button, clicks } => {
             if button is .Left {
-                pointer_down(mut s, x, y)
+                // Duplo clique no bloco ativo abre o destaque (P6) em vez
+                // de recomeçar o pan; no Ajustar o gesto é o das alças.
+                let ready_now: bool = match active_tile(s) {
+                    .Some(tile) => tile_ready(tile) && !tile.adjust,
+                    .None => false,
+                }
+                if clicks >= 2u32 && ready_now {
+                    let _ = enter_spotlight(mut s, idx, SPOTLIGHT_UNSTAMPED)
+                } else {
+                    pointer_down(mut s, x, y)
+                }
             }
         },
         ui.InputKind.Move => pointer_move(mut s, x, y, mods),
@@ -1312,6 +1471,12 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
 /// chega aqui — é o zoom do recorte, como sempre foi.
 priv fn handle_board_input(mut s: State, ev: ui.InputEvent) {
     match ev.kind {
+        // Clique fora do palco do destaque também sai dele (P6).
+        ui.InputKind.Down { button, .. } => {
+            if button is .Left {
+                let _ = exit_spotlight(mut s)
+            }
+        },
         ui.InputKind.Wheel { dy, dx, .. } => {
             let (vw, vh) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
             let cx = ev.x.to_f64()
@@ -1560,13 +1725,16 @@ priv fn reconcile_after_history(mut s: State) {
                 .Some(tile) => {
                     let tile = tile
                     tile.doc = s.core_board.tiles[ci].doc.clone()
+                    // A geração volta ao conjunto vivo em qualquer fase
+                    // (issue #55): sem isto um bloco pronto restaurado pelo
+                    // desfazer não despacha mais render/paleta (bilhete
+                    // vencido para sempre).
+                    s.queue.unretire(tile.generation)
                     if tile.phase is .Importing {
                         // Removido no meio da importação e devolvido pelo
-                        // desfazer: a geração volta ao conjunto vivo e o
-                        // laço redespacha (o resultado da primeira tentativa
-                        // foi descartado com a remoção).
+                        // desfazer: o laço redespacha (o resultado da
+                        // primeira tentativa foi descartado com a remoção).
                         tile.dispatched = false
-                        s.queue.unretire(tile.generation)
                     }
                     put_at(mut s, ci, move tile)
                     s.active = ci
@@ -1670,6 +1838,14 @@ pub fn remove_tile_recorded(mut s: State, index: u64) -> bool {
     }
     let id = tile.id
     let generation = tile.generation
+    // Remover o bloco em destaque ou em arrasto encerra os dois gestos.
+    if s.spotlight_tile_id == id {
+        s.spotlight_tile_id = 0u64
+        s.spotlight_start_ms = 0u64
+    }
+    if s.drag_tile_id == id {
+        cancel_tile_drag(mut s)
+    }
     s.retired.push(tile)
     let history = s.history
     let board = s.core_board
@@ -1724,6 +1900,156 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
     true
 }
 
+/// Um passo de reordenar do índice `index` de `delta` slots (±1), preso
+/// nas pontas: é um passo só no histórico. Devolve se algo se moveu.
+pub fn step_tile_recorded(mut s: State, index: u64, delta: i64) -> bool {
+    if index >= s.tiles.len() {
+        return false
+    }
+    let to = mudae_crop.board.next_active(index, s.tiles.len(), delta)
+    reorder_tile_recorded(mut s, index, to)
+}
+
+/// Alt+←/→ (P4): o bloco ativo anda um slot, com o deslize do FLIP do
+/// `pkg/ui` quando a fileira é redesenhada — ou troca instantânea com
+/// movimento reduzido (`reduced_motion`, o `Snap` do estilo do bloco).
+pub fn reorder_active_step(mut s: State, delta: i64) -> bool {
+    if s.tiles.is_empty() {
+        return false
+    }
+    let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    step_tile_recorded(mut s, idx, delta)
+}
+
+/// Começa o arrasto de reordenar do bloco `index` com o ponteiro em
+/// `board_x` (conteúdo): guarda origem e slot insinuado. Um arrasto já em
+/// curso do mesmo bloco só atualiza o alvo.
+pub fn begin_tile_drag(mut s: State, index: u64, board_x: f64) -> bool {
+    if index >= s.tiles.len() {
+        return false
+    }
+    let id = s.tiles[index].id
+    if s.drag_tile_id == id && id != 0u64 {
+        s.drag_to = mudae_crop.board.target_index_for_x(s.board_view, s.tiles.len(), board_x)
+        return true
+    }
+    s.drag_tile_id = id
+    s.drag_from = index
+    s.drag_to = mudae_crop.board.target_index_for_x(s.board_view, s.tiles.len(), board_x)
+    true
+}
+
+/// Arrasta: atualiza o slot insinuado pelo ponteiro e o devolve.
+pub fn move_tile_drag(mut s: State, board_x: f64) -> Option<u64> {
+    if s.drag_tile_id == 0u64 {
+        return .None
+    }
+    s.drag_to = mudae_crop.board.target_index_for_x(s.board_view, s.tiles.len(), board_x)
+    .Some(s.drag_to)
+}
+
+/// Solta o arrasto: deposita o bloco no slot insinuado como um passo só
+/// do histórico (o deslize é do FLIP no redesenho). Sem mudança de slot,
+/// nenhum passo nasce.
+pub fn end_tile_drag(mut s: State) -> bool {
+    if s.drag_tile_id == 0u64 {
+        return false
+    }
+    let id = s.drag_tile_id
+    let to = s.drag_to
+    cancel_tile_drag(mut s)
+    match find_by_id(s, id) {
+        .Some(from) => {
+            if from == to {
+                false
+            } else {
+                reorder_tile_recorded(mut s, from, to)
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Cancela o arrasto sem passo nenhum (Esc, sair do modo, tec. de foco).
+pub fn cancel_tile_drag(mut s: State) {
+    s.drag_tile_id = 0u64
+    s.drag_from = 0u64
+    s.drag_to = 0u64
+}
+
+/// O destaque (P6) está aberto no bloco `index`?
+pub fn is_spotlight_on(s: State, index: u64) -> bool {
+    if s.spotlight_tile_id == 0u64 || index >= s.tiles.len() {
+        return false
+    }
+    s.tiles[index].id == s.spotlight_tile_id
+}
+
+/// A transição do destaque ainda está em curso em `now_ms`? (O laço acorda
+/// com isto para redesenhar até os 200 ms; reduzida é instantânea.)
+pub fn spotlight_animating(s: State, now_ms: u64) -> bool {
+    if s.spotlight_tile_id == 0u64 || s.reduced_motion || s.spotlight_start_ms == SPOTLIGHT_UNSTAMPED {
+        return false
+    }
+    if now_ms <= s.spotlight_start_ms {
+        return true
+    }
+    (now_ms - s.spotlight_start_ms) < mudae_crop.board.SPOTLIGHT_MS
+}
+
+/// Abre o destaque do bloco `index` (ativa-o antes): pede a textura da
+/// origem inteira ao trabalhador e carimba o início da transição com o
+/// relógio injetado `now_ms`.
+pub fn enter_spotlight(mut s: State, index: u64, now_ms: u64) -> bool {
+    if index >= s.tiles.len() {
+        return false
+    }
+    activate_tile(mut s, index)
+    let id = s.tiles[index].id
+    if id == 0u64 {
+        return false
+    }
+    s.spotlight_tile_id = id
+    s.spotlight_start_ms = now_ms
+    let taken: Option<Tile> = take_at(mut s, index)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            // A origem inteira sem borda alimenta o palco do destaque.
+            if tile_ready(tile) && !tile.adj_has_texture && !tile.adj_dirty {
+                tile_request_adjust(mut tile)
+            }
+            put_at(mut s, index, move tile)
+        },
+        .None => {}
+    }
+    true
+}
+
+/// Fecha o destaque. Devolve se havia um aberto.
+pub fn exit_spotlight(mut s: State) -> bool {
+    if s.spotlight_tile_id == 0u64 {
+        return false
+    }
+    s.spotlight_tile_id = 0u64
+    s.spotlight_start_ms = 0u64
+    true
+}
+
+/// Alterna o destaque do bloco ativo (botão e duplo clique entram por
+/// aqui com o relógio do evento; o caminho do botão carimba no laço).
+pub fn toggle_spotlight(mut s: State, now_ms: u64) -> bool {
+    if s.tiles.is_empty() {
+        return false
+    }
+    let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    if is_spotlight_on(s, idx) {
+        exit_spotlight(mut s)
+    } else {
+        enter_spotlight(mut s, idx, now_ms)
+    }
+}
+
 priv fn take_by_id(mut s: State, id: u64) -> Option<Tile> {
     match find_by_id(s, id) {
         .Some(i) => take_at(mut s, i),
@@ -1763,6 +2089,20 @@ priv fn append_tile(mut s: State, move tile: Tile) {
 /// Teclas do recorte (setas com Shift ×10, `+`/`-`, R gira, C Ajustar,
 /// Esc sai do modo atual). A roda e o arrastar chamam os mesmos helpers.
 priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    // Alt+←/→ reordena (P4) em vez de mover o recorte 1 px.
+    if mods.opt {
+        match key {
+            .Left => {
+                let _ = reorder_active_step(mut s, -1i64)
+                return
+            },
+            .Right => {
+                let _ = reorder_active_step(mut s, 1i64)
+                return
+            },
+            _ => {}
+        }
+    }
     let step: f64 = if mods.shift { 10.0 } else { 1.0 }
     match key {
         .Left => nudge_tile(mut s, -step, 0.0),
@@ -1856,6 +2196,16 @@ pub fn toggle_adjust(mut s: State) {
 }
 
 priv fn escape_tile(mut s: State) {
+    // Esc sai primeiro do modo mais de cima: destaque, depois o modo
+    // Reordenar (cancelando o arrasto), depois o resto como sempre foi.
+    if exit_spotlight(mut s) {
+        return
+    }
+    if s.reorder_mode {
+        s.reorder_mode = false
+        cancel_tile_drag(mut s)
+        return
+    }
     let taken: Option<Tile> = take_active(mut s)
     match taken {
         .Some(tile) => {
@@ -3593,6 +3943,22 @@ priv fn paint_adjust_overlay(mut c: ui.canvas.Ctx, w: f32, h: f32, x0: f32, y0: 
     }
 }
 
+/// Sobreposição do destaque (P6): o que ficou de fora do recorte escurecido
+/// e o recorte marcado com o contorno de foco — por cima da origem inteira,
+/// nunca sobre a textura. Sem alças nem guias: destaque não edita.
+priv fn paint_spotlight_overlay(mut c: ui.canvas.Ctx, w: f32, h: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let dark = ui.Color.from_rgb(0x000000u32, 0.8)
+    fill_rect(mut c, 0.0, 0.0, w, y0, dark)
+    fill_rect(mut c, 0.0, y1, w, h - y1, dark)
+    fill_rect(mut c, 0.0, y0, x0, y1 - y0, dark)
+    fill_rect(mut c, x1, y0, w - x1, y1 - y0, dark)
+    let focus = mudae_crop.theme.focus()
+    stroke_line(mut c, x0, y0, x1, y0, 2.0, focus)
+    stroke_line(mut c, x1, y0, x1, y1, 2.0, focus)
+    stroke_line(mut c, x1, y1, x0, y1, 2.0, focus)
+    stroke_line(mut c, x0, y1, x0, y0, 2.0, focus)
+}
+
 /// A lupa 9×9 do conta-gotas: cada célula é um pixel da origem
 /// decodificada, com a célula central contornada.
 priv fn paint_loupe(mut c: ui.canvas.Ctx, cells: [mudae_crop.core.Rgb], ox: f32, oy: f32) {
@@ -3698,6 +4064,71 @@ priv fn draw_adjust_stage(s: State, tile: Tile, index: u64, mut v: ui.View<Msg>)
         v.text("tile-adjust-label", label.clone(), label_style)
     }
     let _ = s
+}
+
+/// Palco do destaque (P6, issue #55): a origem inteira com o recorte
+/// marcado e o resto escurecido. A caixa cresce do tamanho do bloco até a
+/// origem encaixada em no máximo 200 ms (`board.tween_rect` com o relógio
+/// do quadro); com movimento reduzido aparece já no tamanho final. O
+/// recorte em si nunca anima — só a caixa do destaque se move.
+priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms: u64, mut v: ui.View<Msg>) {
+    let source = tile_source(tile)
+    let bounds = mudae_crop.crop.bounds_of(tile.doc, source)
+    let layout = mudae_crop.board.spotlight_layout(
+        bounds.w,
+        bounds.h,
+        tile.doc.crop.rect,
+        mudae_crop.crop.ADJUST_MAX_W_PT,
+        mudae_crop.crop.ADJUST_MAX_H_PT,
+    )
+    let tile_rect = mudae_crop.board.AnimRect {
+        x: 0.0,
+        y: 0.0,
+        w: mudae_crop.board.TILE_W * zoom,
+        h: mudae_crop.board.TILE_H * zoom,
+    }
+    let elapsed: u64 = if s.spotlight_start_ms == SPOTLIGHT_UNSTAMPED || now_ms <= s.spotlight_start_ms {
+        0u64
+    } else {
+        now_ms - s.spotlight_start_ms
+    }
+    let stage = mudae_crop.board.tween_rect(
+        tile_rect,
+        mudae_crop.board.AnimRect { x: 0.0, y: 0.0, w: layout.origin.w, h: layout.origin.h },
+        elapsed,
+        mudae_crop.board.SPOTLIGHT_MS,
+        s.reduced_motion,
+    )
+    let crop_now = mudae_crop.board.tween_rect(
+        tile_rect,
+        layout.crop,
+        elapsed,
+        mudae_crop.board.SPOTLIGHT_MS,
+        s.reduced_motion,
+    )
+    let sw: f32 = stage.w.to_f32()
+    let sh: f32 = stage.h.to_f32()
+    let cx0 = crop_now.x.to_f32()
+    let cy0 = crop_now.y.to_f32()
+    let cx1 = (crop_now.x + crop_now.w).to_f32()
+    let cy1 = (crop_now.y + crop_now.h).to_f32()
+    v.stack("tile-spotlight-stage", ui.Box {
+        w: .Fixed { pt: sw }
+        h: .Fixed { pt: sh }
+    }) { mut v =>
+        if tile.adj_has_texture {
+            let tex = tile.adj_tex_ids[tile.adj_tex_active]
+            v.image("tile-spotlight-preview", ui.Size { w: sw, h: sh }, tex)
+        } else {
+            v.canvas_static("tile-spotlight-frame", ui.Size { w: sw, h: sh }, |mut c| {
+                paint_empty_frame(mut c, sw, sh)
+            })
+        }
+        v.canvas("tile-spotlight-overlay", ui.Size { w: sw, h: sh }, |mut c, _t| {
+            paint_spotlight_overlay(mut c, sw, sh, cx0, cy0, cx1, cy1)
+        })
+        attach_tile_input(mut v, index)
+    }
 }
 
 /// Seção de exportação PNG do bloco (issue #48): tamanhos (E2), avisos,
@@ -4119,7 +4550,7 @@ priv fn badge_ink(badge: mudae_crop.board.Badge) -> ui.Color {
 /// Um bloco na prancheta (issue #54): palco na escala da vista, selo,
 /// nome e o X de remover. As ações de recorte e a linha do tempo são do
 /// bloco ativo — os demais mostram só o essencial da fileira.
-priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, mut v: ui.View<Msg>) {
+priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, now_ms: u64, mut v: ui.View<Msg>) {
 
     let name_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
@@ -4154,7 +4585,20 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
     let meta_w: f32 = if is_active && tile.anim is .Some(_) { TILE_META_W } else if is_active { TILE_META_W } else { zw }
     // Selo (P7) sobre o bloco, antes do palco, na cor do estado.
     let badge: Option<mudae_crop.board.Badge> = tile_badge(s, index)
-    v.col("tile-$index", ui.Box {
+    // A chave do bloco é o id estável e o estilo opta no FLIP do `pkg/ui`
+    // (issue #55): ao reordenar, cada bloco desliza da posição em que foi
+    // mostrado para o slot novo; com movimento reduzido vira `Snap`.
+    let tile_style = v.style(ui.Style {
+        animate: true
+        transition: if s.reduced_motion {
+            .Snap
+        } else {
+            .Curve(ui.motion.Spring { duration: 0.18, bounce: 0.0 })
+        }
+    })
+    let spotlight_on = is_spotlight_on(s, index)
+    v.col("tile-${tile.id}", ui.Box {
+        style: tile_style
         w: .Hug
         h: .Hug
         align: .Center
@@ -4167,13 +4611,15 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     color: .Some(badge_ink(b))
                 })
                 let label = badge_label(s, b)
-                v.text("tile-$index-badge", label, badge_style)
+                v.text("tile-badge", label, badge_style)
             },
             .None => {}
         }
         match tile.phase {
             .Ready => {
-                if is_active && tile.adjust {
+                if spotlight_on {
+                    draw_spotlight_stage(s, tile, index, zoom, now_ms, mut v)
+                } else if is_active && tile.adjust {
                     draw_adjust_stage(s, tile, index, mut v)
                 } else {
                     draw_normal_stage(s, tile, index, zoom, mut v)
@@ -4195,7 +4641,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
             h: .Hug
             align: .Center
         }) { mut v =>
-            let shown = if is_active {
+            let shown = if spotlight_on {
+                s.i18n.render(mudae_crop.i18n.TextRef.new(.BoardSpotlightLabel).text("name", tile.name.clone()))
+            } else if is_active {
                 s.i18n.render(mudae_crop.i18n.TextRef.new(.BoardTileLabelActive).text("name", tile.name.clone()))
             } else {
                 tile.name.clone()
@@ -4227,6 +4675,16 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                         gap: 8.0
                     }) { mut v =>
                         v.button_box("tile-adjust-btn", adjust_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleAdjust)
+                        v.button_box("tile-move-left-btn", "←", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileLeft)
+                        v.button_box("tile-move-right-btn", "→", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileRight)
+                        if spotlight_on {
+                            v.button_box("tile-spotlight-close-btn", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .CloseSpotlight)
+                        } else {
+                            let spot_label = s.i18n.render(
+                                mudae_crop.i18n.TextRef.new(.BoardSpotlightLabel).text("name", tile.name.clone()),
+                            )
+                            v.button_box("tile-spotlight-btn", spot_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
+                        }
                         v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
                         v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .EyedropperToggle)
                         v.button_box("tile-zoom-out", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
@@ -4242,6 +4700,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     // Chest (#62) só no bloco ativo: é o mundo multi-bloco
                     // da prancheta (#54) — os painéis operam sobre o ativo.
                     draw_export_section(s, tile, mut v)
+                    if spotlight_on {
+                        v.text("tile-spotlight-hint", s.i18n.text(.BoardSpotlightHint), meta_style)
+                    }
                     if tile.adjust {
                         v.text("tile-adjust-hint", s.i18n.text(.CropAdjustHint), meta_style)
                     }
@@ -4515,7 +4976,7 @@ priv fn draw_palette_entry(s: State, color: mudae_crop.pixels.PaletteColor, inde
 /// zoom nela (P3) — a roda sobre a imagem continua sendo a do recorte.
 priv fn attach_board_input(mut v: ui.View<Msg>) {
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
-        if ev.kind is ui.InputKind.Wheel { .. } {
+        if ev.kind is ui.InputKind.Wheel { .. } || ev.kind is ui.InputKind.Down { .. } {
             .Send(.BoardInput(ev))
         } else {
             .Pass
@@ -4558,8 +5019,16 @@ priv fn draw_board(s: State, mut v: ui.View<Msg>) {
                     })
                 }
                 for idx in visible.view_of() {
+                    // O lugar insinuado do arrasto (issue #55): uma fasquia
+                    // de foco no slot de destino, até o soltar deslizar.
+                    if s.drag_tile_id != 0u64 && s.drag_to == idx && s.drag_to != s.drag_from {
+                        v.canvas_static("tile-drop-hint", ui.Size { w: 6.0, h: tile_h_pt }, |mut c| {
+                            let ink = mudae_crop.theme.focus()
+                            fill_rect(mut c, 0.0, 0.0, 6.0, tile_h_pt, ink)
+                        })
+                    }
                     match tile_at(s, idx) {
-                        .Some(tile) => draw_tile(s, tile, idx, idx == active_idx, zoom, mut v),
+                        .Some(tile) => draw_tile(s, tile, idx, idx == active_idx, zoom, s.now_ms, mut v),
                         .None => {}
                     }
                 }
@@ -4623,6 +5092,14 @@ priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
         v.button_box("left-redo-btn", s.i18n.text(.BoardRedoLabel), .Fill, .Fixed { pt: 28.0 }, btn_style, .RedoBoard)
         let remove_label = s.i18n.text(.BoardRemoveLabel)
         v.button_box("left-remove-btn", remove_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .RemoveActiveTile)
+        // Modo Reordenar (issue #55): com ele ligado, arrastar um bloco na
+        // fileira o move de slot em vez de mexer no recorte do ativo.
+        let reorder_label = if s.reorder_mode {
+            s.i18n.text(.BoardReorderDone)
+        } else {
+            s.i18n.text(.BoardReorder)
+        }
+        v.button_box("left-reorder-btn", reorder_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ToggleReorderMode)
     }
 }
 
@@ -4713,6 +5190,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
         v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
         v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
+        // Esc global do destaque (issue #55): o foco pode ter ficado no nó
+        // do palco normal que o destaque substituiu; sem destaque aberto
+        // esta tecla não faz nada (guarda no `on`).
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseSpotlight)
+        v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .MoveActiveTileLeft)
+        v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .MoveActiveTileRight)
         v.row("topbar", ui.Box {
             w: .Fill
             h: .Fixed { pt: TOPBAR_H }
@@ -6490,6 +6973,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 .Some(until_pal) => if until_pal < wait_ms { until_pal } else { wait_ms },
                 .None => wait_ms,
             }
+            // Destaque em transição (issue #55): acordar a cada quadro até
+            // os 200 ms da caixa aberta, como na reprodução da animação.
+            let wait_ms: u64 = if spotlight_animating(state, now_poll_ms) && wait_ms > 16u64 { 16u64 } else { wait_ms }
             let n = sh.poll_window(wait_ms, mut into, mut w, poll_text)
             // n == 0 (espera esgotada) também drena e despacha: o estado pode
             // ter ganho trabalho sem evento novo (acorde de tarefa, hook).
@@ -6633,6 +7119,17 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             // Mudança de Doc (gesto, tecla, conta-gotas, campos) remarca o
             // debounce da paleta e acerta os textos dos painéis.
             let pal_sync_now_ms = ui.WindowHost.now_ns() / 1000000u64
+            state.now_ms = pal_sync_now_ms
+            // Destaque aberto pelo gesto/botão (sem relógio confiável no
+            // `on`): carimba o início da transição aqui e redesenha
+            // enquanto ela corre.
+            if state.spotlight_tile_id != 0u64 && state.spotlight_start_ms == SPOTLIGHT_UNSTAMPED {
+                state.spotlight_start_ms = pal_sync_now_ms
+                diag_log(diag, "spotlight stamped at=$pal_sync_now_ms")
+                ui.Scene.invalidate(mut w)
+            } else if spotlight_animating(state, pal_sync_now_ms) {
+                ui.Scene.invalidate(mut w)
+            }
             if sync_panels_with_doc(mut state, pal_sync_now_ms) {
                 diag_log(diag, "palette noted at=$pal_sync_now_ms")
                 ui.Scene.invalidate(mut w)

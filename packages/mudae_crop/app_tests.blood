@@ -137,8 +137,9 @@ test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
 
     // Doze atalhos na tela vazia: Ctrl+O/V, espaço (issue #49), Ctrl+S (#48),
-    // Ctrl+Enter de envio (#62) e os sete da prancheta (#54).
-    assert w.slab.v.decl.keys.len() == 12u64
+    // Ctrl+Enter de envio (#62), os sete da prancheta (#54), Alt+←/→ e o
+    // Esc global do destaque (#55).
+    assert w.slab.v.decl.keys.len() == 15u64
     w.input_with(
         mut state,
         .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } },
@@ -220,7 +221,7 @@ test "diálogo escolhido guarda o caminho e aparece na tela" {
         let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
         let text = decl_text(w)?
         assert text.contains("carta 9x14.png")
-        assert ui.Scene.rect_of(w, ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-name-row").child("tile-name")) is .Some(_)
+        assert ui.Scene.rect_of(w, ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-name-row").child("tile-name")) is .Some(_)
     }
 }
 
