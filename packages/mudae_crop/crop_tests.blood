@@ -333,7 +333,9 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
 }
 
 priv fn stage_rect(w: ui.Scene<mudae_crop.app.Msg>, name: str) -> ui.Rect {
-    let id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child(name)
+    // A chave do bloco é o id estável (issue #55); o primeiro bloco dos
+    // testes nasce da geração 1 da fila.
+    let id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child(name)
     match ui.Scene.rect_of(w, id) {
         .Some(rect) => rect,
         .None => {
@@ -368,6 +370,9 @@ test "arrastar o bloco move o recorte: Preview durante, Final ao soltar, bilhete
     let cx = frame.x + frame.w * 0.5
     let cy = frame.y + frame.h * 0.5
     let before = tile_clone(mut s).doc.crop.rect
+    // O relógio falso avança além da janela de 400 ms do duplo clique
+    // (issue #55): sem isto este Down seria o segundo clique do anterior.
+    w.input_with(mut s, .Tick { now_ns: 10_000_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
     w.input_with(mut s, .Down { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
     w.input_with(mut s, .Move { x: cx + 27.0, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
     let mid = tile_clone(mut s)
@@ -527,7 +532,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
     }
     let btn = stage_rect(w, "tile-actions")
     let _ = btn
-    let drop_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-actions").child("tile-eyedropper-btn")
+    let drop_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-actions").child("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,
