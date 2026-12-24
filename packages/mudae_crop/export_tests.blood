@@ -171,6 +171,7 @@ priv fn estimate_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         is_preview: false,
         preview_pixels: [],
         is_batch: false,
+        is_gif: false,
     }
 }
 
@@ -214,6 +215,7 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         is_preview: false,
         preview_pixels: [],
         is_batch: false,
+        is_gif: false,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move saved)
     let tile = tile_of(mut s)
@@ -236,6 +238,7 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         is_preview: false,
         preview_pixels: [],
         is_batch: false,
+        is_gif: false,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move failed)
     let tile2 = tile_of(mut s)
@@ -259,7 +262,7 @@ test "bloco pronto desenha tamanhos, estimativa e botão Exportar" {
     assert text.contains("Carta 2×")
     assert text.contains("Exportar PNG")
     assert text.contains("12 KiB")
-    let export_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-export")
+    let export_id = ui.key("root").child("stage").child("output-panel").child("tile-export")
     assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-btn")) is .Some(_)
     assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-estimate")) is .Some(_)
 }
@@ -270,7 +273,8 @@ test "Ctrl+S e Ctrl+Enter são registrados na raiz junto de Ctrl+O e Ctrl+V" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    assert w.slab.v.decl.keys.len() == 20u64
+    // 20 atalhos da raiz + o Enter do campo de caminho (issue #84).
+    assert w.slab.v.decl.keys.len() == 21u64
 }
 
 priv fn preview_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
@@ -288,6 +292,7 @@ priv fn preview_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         is_preview: true,
         preview_pixels: [10u8, 20u8, 30u8, 255u8].to_vec(),
         is_batch: false,
+        is_gif: false,
     }
 }
 

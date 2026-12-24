@@ -335,7 +335,7 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
 priv fn stage_rect(w: ui.Scene<mudae_crop.app.Msg>, name: str) -> ui.Rect {
     // A chave do bloco é o id estável (issue #55); o primeiro bloco dos
     // testes nasce da geração 1 da fila.
-    let id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child(name)
+    let id = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child(name)
     match ui.Scene.rect_of(w, id) {
         .Some(rect) => rect,
         .None => {
@@ -532,7 +532,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
     }
     let btn = stage_rect(w, "tile-actions")
     let _ = btn
-    let drop_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-actions").child("tile-eyedropper-btn")
+    let drop_id = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions").child("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,

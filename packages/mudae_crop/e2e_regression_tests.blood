@@ -33,7 +33,7 @@ priv fn e2e_ready(count: u64) -> mudae_crop.app.State {
 }
 
 priv fn e2e_tile_key(id: u64) -> ui.Id {
-    ui.key("root").child("stage").child("board").child("board-row").child("tile-${id}")
+    ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}")
 }
 
 priv fn e2e_rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
@@ -110,9 +110,10 @@ test "R1: destaque em 3 blocos tem a mesma geometria do bloco único e fica dent
     let w3 = e2e_scene(three, E2E_W, E2E_H)
     let tile = e2e_rect(w3, e2e_tile_key(3u64))
     let stage = e2e_rect(w3, e2e_tile_key(3u64).child("tile-spotlight-stage"))
-    // Mesma caixa do bloco único (origem encaixada no mesmo 640×540).
-    assert e2e_approx(stage.w, single.w)
-    assert e2e_approx(stage.h, single.h)
+    // Com a SAÍDA fixa (issue #84) o centro estreita: o palco encaixa no
+    // resto da fileira (nunca maior que o do bloco único) em vez de
+    // estourar a janela ou cobrir os vizinhos.
+    assert stage.w <= single.w + 0.5 && stage.h <= single.h + 0.5
     // Centralizada no bloco e inteira dentro da janela (não estoura nem desloca).
     assert e2e_approx(stage.x + stage.w * 0.5, tile.x + tile.w * 0.5)
     assert e2e_rect_inside(stage, E2E_W, E2E_H)
@@ -325,51 +326,54 @@ test "R3: anel de foco usa 2 px e o token focus do tema; Tab ancora o anel no fo
 
 // --- R4 (#80): overflow em altura ≤750 px e toolbar em 3 blocos ---
 
-test "R4: em 1200×750 a prancheta rola até waifu2x e a faixa não sobrepõe o board" {
+test "R4: em 1200x750 a SAIDA fixa rola ate waifu2x e a faixa nao sobrepoe o board (issue #84)" {
     let s = e2e_ready(1u64)
     let w = e2e_scene(s, E2E_W, E2E_H)
-    let board_id = ui.key("root").child("stage").child("board")
+    let board_id = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board")
     let board = e2e_rect(w, board_id)
     let panels = e2e_rect(w, ui.key("root").child("panels"))
     // A área do board termina antes da faixa (sem conteúdo passando por trás).
     assert board.y + board.h <= panels.y + 0.5
-    let waifu_id = e2e_tile_key(1u64).child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
-    let point_x = board.x + 4.0
-    let point_y = board.y + board.h * 0.5
+    let panel_id = ui.key("root").child("stage").child("output-panel")
+    let panel = e2e_rect(w, panel_id)
+    assert e2e_rect_inside(panel, E2E_W, E2E_H)
+    let waifu_id = ui.key("root").child("stage").child("output-panel").child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
+    let point_x = panel.x + panel.w * 0.5
+    let point_y = panel.y + panel.h * 0.5
     let tries: u64 = 0u64
     while tries < 40u64 {
         let r = e2e_rect(w, waifu_id)
-        if r.y >= board.y - 0.5 && r.y + r.h <= board.y + board.h + 0.5 { break }
+        if r.y >= panel.y - 0.5 && r.y + r.h <= panel.y + panel.h + 0.5 { break }
         e2e_wheel(mut w, mut s, point_x, point_y, 80.0)
         e2e_step(mut w, s)
         tries += 1u64
     }
-    assert ui.Scene.scroll_of(w, board_id) > 0.0
     let waifu = e2e_rect(w, waifu_id)
-    assert waifu.y >= board.y - 0.5 && waifu.y + waifu.h <= board.y + board.h + 0.5
-    assert waifu.x >= board.x - 0.5 && waifu.x + waifu.w <= board.x + board.w + 0.5
+    assert waifu.y >= panel.y - 0.5 && waifu.y + waifu.h <= panel.y + panel.h + 0.5
+    assert waifu.x >= panel.x - 0.5 && waifu.x + waifu.w <= panel.x + panel.w + 0.5
 }
 
 test "R4: 1200×750 com Configurações e Atalhos abertos: faixa não flutua e painéis cabem" {
     let s = e2e_ready(1u64)
     s.settings_open = true
     let w = e2e_scene(s, E2E_W, E2E_H)
-    let board = e2e_rect(w, ui.key("root").child("stage").child("board"))
+    let board = e2e_rect(w, ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board"))
     let panels = e2e_rect(w, ui.key("root").child("panels"))
-    let settings = e2e_rect(w, ui.key("root").child("settings-panel"))
+    let settings = e2e_rect(w, ui.key("root").child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("settings-panel"))
     assert board.y + board.h <= panels.y + 0.5
-    assert panels.y + panels.h <= settings.y + 0.5
+    // Modal (issue #84): o cartão vive dentro da área do palco.
+    assert settings.y >= board.y - 0.5 && settings.y + settings.h <= board.y + board.h + 0.5
     assert e2e_rect_inside(panels, E2E_W, E2E_H)
     assert e2e_rect_inside(settings, E2E_W, E2E_H)
 
     let s2 = e2e_ready(1u64)
     s2.shortcuts_open = true
     let w2 = e2e_scene(s2, E2E_W, E2E_H)
-    let board2 = e2e_rect(w2, ui.key("root").child("stage").child("board"))
+    let board2 = e2e_rect(w2, ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board"))
     let panels2 = e2e_rect(w2, ui.key("root").child("panels"))
-    let shortcuts = e2e_rect(w2, ui.key("root").child("shortcuts-panel"))
+    let shortcuts = e2e_rect(w2, ui.key("root").child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("shortcuts-panel"))
     assert board2.y + board2.h <= panels2.y + 0.5
-    assert panels2.y + panels2.h <= shortcuts.y + 0.5
+    assert shortcuts.y >= board2.y - 0.5 && shortcuts.y + shortcuts.h <= board2.y + board2.h + 0.5
     assert e2e_rect_inside(panels2, E2E_W, E2E_H)
     assert e2e_rect_inside(shortcuts, E2E_W, E2E_H)
 }
@@ -381,7 +385,7 @@ test "R4: toolbar do bloco ativo não trunca em 1200×750 com 3 blocos em qualqu
         mudae_crop.app.activate_tile(mut s, idx)
         let active_id = s.tiles[idx].id
         let w = e2e_scene(s, E2E_W, E2E_H)
-        let tkey = ui.key("root").child("stage").child("board").child("board-row").child("tile-${active_id}")
+        let tkey = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${active_id}")
         let tile = e2e_rect(w, tkey)
         let actions = e2e_rect(w, tkey.child("tile-actions"))
         // A coluna rola na vertical; horizontalmente tem de caber na janela.
@@ -729,13 +733,13 @@ test "E2E2 F4: tile inativo falho no lote mostra causa e próximo passo no bloco
     assert ui.Scene.rect_of(w, e2e_tile_key(id3).child("tile-upload-failed-note-row")) is .Some(_)
 }
 
-test "E2E2 #80: Tab revela a linha waifu2x dentro da prancheta rolável" {
+test "E2E2 #80/#84: Tab revela a linha waifu2x dentro da SAIDA rolavel" {
     let s = e2e_ready(1u64)
     s.viewport_w = E2E_W
     s.viewport_h = E2E_H
     let w = e2e_scene(s, E2E_W, E2E_H)
-    let board = e2e_rect(w, ui.key("root").child("stage").child("board"))
-    let target = e2e_tile_key(1u64).child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
+    let board = e2e_rect(w, ui.key("root").child("stage").child("output-panel"))
+    let target = ui.key("root").child("stage").child("output-panel").child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
     let tries: u64 = 0u64
     while tries < 120u64 {
         e2e_key(mut w, mut s, .Tab, ui.Mods {})

@@ -227,6 +227,7 @@ test "exportação entra no histórico com o arquivo como prévia; copiar/abrir/
         is_preview: false,
         preview_pixels: [],
         is_batch: false,
+        is_gif: false,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, outcome)
     assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 1u64

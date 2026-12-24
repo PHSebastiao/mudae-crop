@@ -170,9 +170,9 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
     let root = ui.key("root")
-    assert ui.Scene.rect_of(w, root.child("settings-panel")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("settings-panel").child("settings-languages")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("settings-panel").child("settings-motion-toggle")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("settings-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("settings-panel").child("settings-languages")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("settings-panel").child("settings-motion-toggle")) is .Some(_)
     assert ui.Scene.rect_of(w, root.child("topbar").child("top-settings")) is .Some(_)
     assert ui.Scene.rect_of(w, root.child("topbar").child("top-shortcuts")) is .Some(_)
 
@@ -183,8 +183,8 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let sh = ui.FakeShell {}
         let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel")) is .Some(_)
-    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel").child("shortcut-pair-undo-redo").child("shortcut-undo")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("shortcuts-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("stage").child("stage-center").child("stage-stack").child("modal-scrim").child("modal-card").child("shortcuts-panel").child("shortcut-pair-undo-redo").child("shortcut-undo")) is .Some(_)
 
     send(mut s, .OpenTour)
     let w3 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)

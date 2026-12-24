@@ -187,7 +187,7 @@ test "sem bloco e com erro a barra fica discreta, sem campos" {
     let panels_id = ui.key("root").child("panels")
     assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("palette-unavailable")) is .Some(_)
     assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .None
-    assert ui.Scene.rect_of(w, panels_id.child("palette-row")) is .None
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("palette-row")) is .None
 
     let s2 = mudae_crop.app.State.new(.PtBr)
     let gen = mudae_crop.app.begin_import_path(mut s2, "/fotos/quebrado.png")
@@ -236,7 +236,7 @@ test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
     assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .Some(_)
     assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("pad-hex")) is .Some(_)
     assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-width")) is .Some(_)
-    let swatch_id = panels_id.child("palette-row").child("palette-swatches").child("palette-swatches-1").child("palette-entry-1").child("palette-swatch-1")
+    let swatch_id = panels_id.child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
     assert ui.Scene.rect_of(w, swatch_id) is .Some(_)
 }
 
@@ -263,7 +263,7 @@ test "[ e ] no palco mudam a largura da borda, com piso em zero" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let stage_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-1").child("tile-stage")
+    let stage_id = ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-stage")
     let .Some(frame) = ui.Scene.rect_of(w, stage_id) else { assert false; return }
     let fx = frame.x + frame.w * 0.5
     let fy = frame.y + frame.h * 0.5
@@ -312,7 +312,7 @@ test "clique na cor pede a cópia do HEX e a Clip recebe o texto" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let swatch_id = ui.key("root").child("panels").child("palette-row").child("palette-swatches").child("palette-swatches-1").child("palette-entry-1").child("palette-swatch-1")
+    let swatch_id = ui.key("root").child("panels").child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
     let .Some(swatch) = ui.Scene.rect_of(w, swatch_id) else { assert false; return }
     let x = swatch.x + swatch.w * 0.5
     let y = swatch.y + swatch.h * 0.5

@@ -36,7 +36,7 @@ priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
 }
 
 priv fn tile_key(id: u64) -> ui.Id {
-    ui.key("root").child("stage").child("board").child("board-row").child("tile-${id}")
+    ui.key("root").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}")
 }
 
 priv fn stage_of(w: ui.Scene<mudae_crop.app.Msg>, id: u64, name: str) -> ui.Rect {

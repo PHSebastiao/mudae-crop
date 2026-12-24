@@ -260,7 +260,7 @@ test "janela estreita: coluna vira ícones e o ícone abre o painel (spec §12)"
     assert ui.Scene.rect_of(w2, panel) is .Some(_)
     // E a área da prancheta desconta ícones + painel aberto.
     let (vw, _) = mudae_crop.app.board_viewport_pt(s, 1000.0, 800.0)
-    assert vw == 1000.0 - mudae_crop.board.LEFT_ICONS_W - mudae_crop.board.LEFT_W
+    assert vw == 1000.0 - mudae_crop.board.LEFT_ICONS_W - mudae_crop.board.LEFT_W - mudae_crop.board.RIGHT_W
 }
 
 test "desfazer remoção durante a importação rearma o despacho" {

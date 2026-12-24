@@ -231,9 +231,9 @@ test "bloco animado desenha a linha do tempo com contagem, velocidade e trecho" 
     assert text.contains("Início aqui")
     assert text.contains("Fim aqui")
     assert text.contains("ver painel de quadros")
-    let stage = ui.key("root").child("stage").child("board").child("board-row").child("tile-1")
-    assert ui.Scene.rect_of(w, stage.child("timeline")) is .Some(_)
-    assert ui.Scene.rect_of(w, stage.child("timeline").child("timeline-main").child("timeline-bar")) is .Some(_)
+    let timeline_id = ui.key("root").child("timeline-fixed").child("timeline")
+    assert ui.Scene.rect_of(w, timeline_id) is .Some(_)
+    assert ui.Scene.rect_of(w, timeline_id.child("timeline-main").child("timeline-bar")) is .Some(_)
 }
 
 test "pedido pendente sai da fila quando o quadro chega" {
@@ -343,6 +343,7 @@ priv fn estimate_one_frame(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         est_bytes: 1000u64,
         preview_pixels: [],
         is_batch: false,
+        is_gif: false,
         error: .None,
     }
 }
