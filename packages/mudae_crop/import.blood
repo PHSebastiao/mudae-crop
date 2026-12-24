@@ -1,0 +1,273 @@
+/// Importação pelo conteúdo (spec §9, issue #45): identificar pelos magic
+/// bytes, conferir os tetos do núcleo (30 MB em `core.check_source_bytes`,
+/// 100 MP em `core.check_source_pixels`/`Caps.max_pixels`) e decodificar o
+/// primeiro quadro. Puro em relação ao disco: os bytes chegam prontos; quem
+/// lê arquivo ou clipboard é o laço da janela.
+///
+/// Vídeo (MP4/M4V/MOV/WebM) é identificado e conferido, mas o primeiro
+/// quadro dele depende do `ffmpeg` da etapa de vídeo (A5): por ora vira
+/// `ImportError.VideoKind`, um bloco de erro traduzido — nunca derruba o app.
+/// O link de rede entra no mesmo ponto em que a barra de caminho o reconhece
+/// (issue #60, HTTP).
+namespace mudae_crop.import
+
+/// Formatos reconhecidos pelo conteúdo (O5): PNG, JPG, GIF, WebP, APNG, MP4,
+/// M4V, MOV, WebM, mais BMP e QOI.
+@derive(Copy, Eq, Show)
+pub enum SourceKind {
+    Png
+    Jpeg
+    Gif
+    Webp
+    Apng
+    Mp4
+    M4v
+    Mov
+    Webm
+    Bmp
+    Qoi
+}
+
+/// Erros de importação como códigos pequenos do app; o mapeamento para chave
+/// de tradução mora em `mudae_crop.i18n.import_key`.
+@derive(Copy, Eq, Show)
+pub enum ImportError {
+    /// Acima de 30 MB (antes de decodificar).
+    SourceTooLarge
+    /// Acima de 100 megapixels (medido no cabeçalho, antes do raster).
+    SourceTooManyPixels
+    /// Conteúdo que nenhum formato O5 reconhece.
+    UnsupportedKind
+    /// Vídeo reconhecido; prévia pelo ffmpeg é etapa posterior.
+    VideoKind
+    /// Cabeçalho/decodificação do primeiro quadro falhou.
+    Corrupt
+    /// Zero bytes.
+    Empty
+    /// O arquivo não pôde ser lido (caminho inexistente, permissão…).
+    ReadFailed
+    /// Link de rede na barra: entra com o ticket de HTTP (#60).
+    LinkLater
+    /// Colar não trouxe imagem, arquivos nem caminho legível.
+    PasteEmpty
+}
+
+/// Primeiro quadro decodificado: pixels RGBA8 retos da origem.
+pub struct DecodedFirst {
+    pub kind: SourceKind
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+/// Prévia renderizada pronta para virar textura.
+pub struct PreviewPixels {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+priv fn bytes_eq_at(bytes: [u8], at: u64, want: [u8]) -> bool {
+    if at + want.len() > bytes.len() { return false }
+    for i in 0..want.len() {
+        if bytes[at + i] != want[i] { return false }
+    }
+    true
+}
+
+/// APNG é PNG com chunk `acTL` antes do primeiro `IDAT` (spec §7).
+@budget(max_heap_allocs: 0)
+priv fn png_is_apng(bytes: [u8]) -> bool {
+    let at: u64 = 8u64
+    while at + 8u64 <= bytes.len() {
+        let len: u64 = std.bytes.load_u32_be(bytes, at).to_u64()
+        if bytes_eq_at(bytes, at + 4u64, b"acTL") { return true }
+        if bytes_eq_at(bytes, at + 4u64, b"IDAT") { return false }
+        // len conta só os dados; pula tipo+cabeçalho+CRC sem estourar o teto.
+        if len > bytes.len() { return false }
+        let next = at + 12u64 + len
+        if next <= at { return false }
+        at = next
+    }
+    false
+}
+
+/// Identifica o formato só pelos magic bytes, sem olhar extensão nenhuma.
+/// Zero alocação: é o caminho quente chamado para cada origem que chega.
+@budget(max_heap_allocs: 0)
+pub fn sniff_kind(bytes: [u8]) -> Option<SourceKind> {
+    if bytes.len() >= 8u64 && bytes_eq_at(bytes, 0u64, b"\x89PNG\r\n\x1a\n") {
+        return .Some(if png_is_apng(bytes) { .Apng } else { .Png })
+    }
+    if bytes.len() >= 3u64 && bytes[0u64] == 0xffu8 && bytes[1u64] == 0xd8u8 && bytes[2u64] == 0xffu8 {
+        return .Some(.Jpeg)
+    }
+    if bytes.len() >= 6u64 && (bytes_eq_at(bytes, 0u64, b"GIF87a") || bytes_eq_at(bytes, 0u64, b"GIF89a")) {
+        return .Some(.Gif)
+    }
+    if bytes.len() >= 12u64 && bytes_eq_at(bytes, 0u64, b"RIFF") && bytes_eq_at(bytes, 8u64, b"WEBP") {
+        return .Some(.Webp)
+    }
+    if bytes.len() >= 2u64 && bytes_eq_at(bytes, 0u64, b"BM") { return .Some(.Bmp) }
+    if bytes.len() >= 4u64 && bytes_eq_at(bytes, 0u64, b"qoif") { return .Some(.Qoi) }
+    if bytes.len() >= 12u64 && bytes_eq_at(bytes, 4u64, b"ftyp") {
+        if bytes_eq_at(bytes, 8u64, b"qt  ") { return .Some(.Mov) }
+        if bytes_eq_at(bytes, 8u64, b"M4V ") { return .Some(.M4v) }
+        return .Some(.Mp4)
+    }
+    if bytes.len() >= 4u64 && bytes[0u64] == 0x1au8 && bytes[1u64] == 0x45u8 && bytes[2u64] == 0xdfu8 && bytes[3u64] == 0xa3u8 {
+        return .Some(.Webm)
+    }
+    .None
+}
+
+pub fn is_video_kind(kind: SourceKind) -> bool {
+    match kind {
+        .Mp4 | .M4v | .Mov | .Webm => true,
+        .Png | .Jpeg | .Gif | .Webp | .Apng | .Bmp | .Qoi => false,
+    }
+}
+
+/// Etiqueta curta do formato, para a meta do bloco (sem tradução própria:
+/// siglas de formato são iguais nos seis idiomas).
+pub fn kind_label(kind: SourceKind) -> str {
+    match kind {
+        .Png => "PNG",
+        .Jpeg => "JPG",
+        .Gif => "GIF",
+        .Webp => "WebP",
+        .Apng => "APNG",
+        .Mp4 => "MP4",
+        .M4v => "M4V",
+        .Mov => "MOV",
+        .Webm => "WebM",
+        .Bmp => "BMP",
+        .Qoi => "QOI",
+    }
+}
+
+priv fn import_caps() -> image.Caps {
+    image.Caps { max_pixels: mudae_crop.core.MAX_SOURCE_PIXELS }
+}
+
+/// Confere os tetos e decodifica o primeiro quadro de `bytes`.
+///
+/// Ordem da spec §9: identificar → cabeçalho → limites → decodificar.
+/// Os 30 MB são conferidos sobre o vetor já lido (o chamador confere o
+/// tamanho do arquivo antes de ler); os 100 MP são cobrados duas vezes —
+/// no `inspect` via `Caps` e no núcleo — antes de qualquer raster.
+pub fn prepare_first_frame(bytes: Vec<u8>) -> Result<DecodedFirst, ImportError> {
+    if bytes.is_empty() { return .Err(.Empty) }
+    match mudae_crop.core.check_source_bytes(bytes.len()) {
+        .Some(_) => return .Err(.SourceTooLarge),
+        .None => {}
+    }
+    let view: [u8] = bytes.view_of()
+    let kind: SourceKind = match sniff_kind(view) {
+        .Some(found) => found,
+        .None => return .Err(.UnsupportedKind),
+    }
+    if is_video_kind(kind) { return .Err(.VideoKind) }
+    let caps = import_caps()
+    let header: Option<image.Header> = try {
+        .Some(image.inspect(view, caps)?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
+    // PixelLimit vira teto de pixels; qualquer outra recusa de cabeçalho é
+    // arquivo corrompido para efeitos desta etapa.
+    let header = match header {
+        .Some(value) => value,
+        .None => {
+            let pixel_limited = try {
+                let _ = image.inspect(view, caps)?
+                false
+            } catch {
+                image.Error.PixelLimit { .. } => true,
+                image.Error.Malformed | image.Error.Unsupported => false,
+            }
+            if pixel_limited { return .Err(.SourceTooManyPixels) }
+            return .Err(.Corrupt)
+        },
+    }
+    match mudae_crop.core.check_source_pixels(header.w, header.h) {
+        .Some(_) => return .Err(.SourceTooManyPixels),
+        .None => {}
+    }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(view, caps)?)
+    } catch {
+        image.Error.PixelLimit { .. } => return .Err(.SourceTooManyPixels),
+        image.Error.Malformed | image.Error.Unsupported => .None,
+    }
+    match decoded {
+        .Some(img) => {
+            if img.w == 0u32 || img.h == 0u32 { return .Err(.Corrupt) }
+            .Ok(DecodedFirst { kind, width: img.w, height: img.h, pixels: img.pixels })
+        },
+        .None => .Err(.Corrupt),
+    }
+}
+
+/// Renderiza o primeiro quadro decodificado no tamanho exato pedido pela
+/// prévia, pelo mesmo caminho de `packages/pixels` da exportação
+/// (amostragem → nitidez → borda). Serial de propósito: quem chama já está
+/// numa tarefa da fila, e faixas paralelas são do `render_frame` do gesto.
+pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, out_w: u32, out_h: u32) -> PreviewPixels {
+    let info = mudae_crop.core.SourceInfo.still(first.width, first.height)
+    let clean = doc.normalize(info)
+    let src = mudae_crop.pixels.Pixels.new(first.width, first.height, move first.pixels)
+    let pyramid = mudae_crop.pixels.Pyramid.new(src)
+    let pl = mudae_crop.pixels.plan_quality(clean, info, out_w, out_h, .Final)
+    pyramid.ensure(pl.lod)
+    let view = pyramid.view_at(pl.lod)
+    let out = mudae_crop.pixels.Pixels.empty(pl.out_w, pl.out_h)
+    mudae_crop.pixels.render_frame_serial(pl, view, mut out)
+    PreviewPixels { width: pl.out_w, height: pl.out_h, pixels: out.pixels }
+}
+
+/// O que a barra de caminho aceita (O4): caminho local, com aspas e `<>`
+/// ao redor tolerados. Link de rede é reconhecido aqui e recusado com a
+/// chave própria — a entrada dele é o ticket de HTTP (#60), que vai
+/// baixar para a mesma fila de tarefas antes de chamar
+/// `prepare_first_frame` com os bytes baixados.
+pub enum PathInput {
+    Local { path: str }
+    LinkLater
+    Empty
+}
+
+pub fn classify_path_input(raw: str) -> PathInput {
+    let text: str = raw.trim().clone()
+    // <> de autolink e aspas coladas de outros programas (spec §3, O4).
+    if text.len() >= 2u64 && text.starts_with("<") && text.ends_with(">") {
+        text = text[1..text.len() - 1u64].clone()
+        text = text.trim().clone()
+    }
+    if text.len() >= 2u64
+        && ((text.starts_with("\"") && text.ends_with("\"")) || (text.starts_with("'") && text.ends_with("'"))) {
+        text = text[1..text.len() - 1u64].clone()
+        text = text.trim().clone()
+    }
+    if text.is_empty() { return .Empty }
+    if text.starts_with("http://") || text.starts_with("https://")
+        || text.starts_with("HTTP://") || text.starts_with("HTTPS://") {
+        return .LinkLater
+    }
+    .Local { path: text }
+}
+
+/// Nome do arquivo de um caminho, para a etiqueta do bloco (spec §12).
+/// Aceita separador `/` e, em caminhos vindos do Windows, `\`.
+pub fn display_name(path: str) -> str {
+    let trimmed = path.trim()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47u8 || b == 92u8 { start = i + 1u64 }
+        i += 1u64
+    }
+    if start >= trimmed.len() { return trimmed.clone() }
+    trimmed[start..trimmed.len()].clone()
+}

@@ -631,5 +631,14 @@ priv fn en(key: Key) -> str {
         // --- plataforma Linux (issue #44) ---
         .EmptyInviteNoDrop => "Paste or open an image",
         .PlatformLinuxLimitations => "On Linux, this build has no screen reader; under Wayland there is no Japanese/Chinese input (IME).",
+        // --- import and view (issue #45) ---
+        .ImportVideoKind => "This is a video. The first-frame preview arrives with video support.",
+        .ImportLinkLater => "Network links arrive with the HTTP step; for now paste a local path.",
+        .ImportPasteEmpty => "Nothing useful was pasted: copy an image, files or a path.",
+        .ImportStageReading => "Reading file…",
+        .ImportStageDecoding => "Decoding first frame…",
+        .ImportStageRendering => "Rendering preview…",
+        .ImportProgressPercent => "{percent} %",
+        .ImportPastedImage => "pasted image",
     }
 }

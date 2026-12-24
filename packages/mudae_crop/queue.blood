@@ -1,0 +1,102 @@
+/// Fila de tarefas com bilhete de geração (spec §4, issue #45).
+///
+/// Cada peça de trabalho pesado (decodificar, renderizar a prévia) carrega o
+/// número de geração do bloco. Mudar a origem ou cancelar incrementa a
+/// geração: qualquer resultado de bilhete vencido é descartado por quem
+/// aplica, sem corrida — é o molde da inbox do `ui`, trazido para o estado
+/// do app e testado sem janela nenhuma.
+///
+/// O teto de tarefas simultâneas é `cap` (montado no laço como
+/// `Tasks.width() - 1`, nunca acima dos núcleos menos um); a prioridade dá
+/// a prévia do bloco ativo na frente: o chamador despacha primeiro os
+/// bilhetes de menor `priority`.
+namespace mudae_crop.queue
+
+/// Bilhete de uma peça de trabalho: geração dona + prioridade (0 = prévia
+/// do bloco ativo, despacha primeiro).
+@derive(Copy, Eq, Show)
+pub struct Ticket {
+    pub generation: u64
+    pub priority: u32
+}
+
+pub struct TaskQueue {
+    pub generation: u64
+    pub cap: u64
+    in_flight: Vec<u64>
+}
+
+/// Teto padrão da fila a partir da largura do pool de tarefas: núcleos − 1,
+/// com piso de 1 para pools degenerados (`width() == 0/1` em teste/VM).
+pub fn cap_from_width(width: u64) -> u64 {
+    if width <= 1u64 { 1u64 } else { width - 1u64 }
+}
+
+pub fn TaskQueue.new(cap: u64) -> TaskQueue {
+    TaskQueue { generation: 0u64, cap: if cap == 0u64 { 1u64 } else { cap }, in_flight: [] }
+}
+
+/// Começa uma geração nova (origem nova no bloco): bilhetes antigos vencem
+/// na hora. Devolve o bilhete da geração nova.
+pub fn TaskQueue.begin(mut q: TaskQueue) -> Ticket {
+    q.generation += 1u64
+    q.in_flight.clear()
+    Ticket { generation: q.generation, priority: 0u32 }
+}
+
+/// Invalida a geração corrente sem começar outra (cancelar a importação):
+/// o resultado em voo passa a ser descartado na aplicação.
+pub fn TaskQueue.invalidate(mut q: TaskQueue) -> u64 {
+    q.generation += 1u64
+    q.generation
+}
+
+/// O bilhete ainda é o da geração viva?
+pub fn TaskQueue.is_current(q: TaskQueue, generation: u64) -> bool {
+    generation != 0u64 && generation == q.generation
+}
+
+/// Há vaga para despachar mais uma tarefa pesada?
+pub fn TaskQueue.can_dispatch(q: TaskQueue) -> bool {
+    q.in_flight.len() < q.cap
+}
+
+pub fn TaskQueue.in_flight_count(q: TaskQueue) -> u64 {
+    q.in_flight.len()
+}
+
+/// Registra o despacho de um bilhete corrente. `false` quando o bilhete
+/// venceu ou a fila está cheia — quem chama espera o próximo acorde.
+pub fn TaskQueue.mark_started(mut q: TaskQueue, ticket: Ticket) -> bool {
+    if !q.is_current(ticket.generation) { return false }
+    if !q.can_dispatch() { return false }
+    q.in_flight.push(ticket.generation)
+    true
+}
+
+/// Libera a vaga de um bilhete terminado (corrente ou vencido).
+pub fn TaskQueue.finish(mut q: TaskQueue, generation: u64) {
+    let kept: Vec<u64> = []
+    for g in q.in_flight.view_of() {
+        if g != generation { kept.push(g) }
+    }
+    q.in_flight = kept
+}
+
+/// Escolhe o próximo bilhete a despachar: menor prioridade primeiro; no
+/// empate, a geração mais nova (a prévia mais recente vence a antiga).
+pub fn next_ticket(tickets: [Ticket]) -> Option<Ticket> {
+    let best: Option<Ticket> = .None
+    for ticket in tickets {
+        match best {
+            .None => best = .Some(ticket),
+            .Some(current) => {
+                if ticket.priority < current.priority
+                    || (ticket.priority == current.priority && ticket.generation > current.generation) {
+                    best = .Some(ticket)
+                }
+            },
+        }
+    }
+    best
+}

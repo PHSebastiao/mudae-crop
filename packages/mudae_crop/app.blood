@@ -1,15 +1,122 @@
-/// Primeira tela real do app: a tela vazia da mesa de luz (spec §12).
+/// Primeira tela real do app e o bloco com prévia (spec §9/§12, issue #45).
 ///
-/// O estado é só o que a tela vazia precisa: o idioma ativo, o caminho escolhido
-/// no diálogo nativo e o erro de abertura, quando houver. `on` é puro; o efeito
-/// do botão Abrir (o diálogo de `mudae_crop.os.Dialogs`) roda no laço da janela,
-/// na função que tem o serviço. Parada, a janela não desenha quadro nenhum: o
-/// laço só chama `step_host_with`/`present` depois de um evento.
+/// A tela vazia dá lugar ao bloco assim que uma origem chega — pelo diálogo,
+/// por Ctrl+V ou pelo caminho digitado na barra do topo. O trabalho pesado
+/// (ler, identificar pelo conteúdo, conferir os tetos, decodificar o
+/// primeiro quadro e renderizar a prévia) roda numa tarefa de
+/// `std.tasks` com bilhete de geração (`mudae_crop.queue`): resultado de
+/// bilhete vencido é descartado na aplicação, e a tarefa acorda a janela
+/// com `post_event` (molde do portão G5, issue #33) quando entrega o
+/// resultado pelo canal. A prévia entra numa textura no tamanho exato em
+/// pixels do bloco, alternando três slots para nunca escrever na textura
+/// em uso.
+///
+/// Ressalva registrada (issue #72): com a portal XDG aberta, o loop GIO
+/// bloqueia a thread do app e o compositor pode marcar não-responsivo;
+/// dispensar em Esperar conclui. O botão Abrir usa esse caminho mesmo
+/// assim — os reservas (zenity/kdialog) não têm o problema.
 namespace mudae_crop.app
 
-@derive(Copy, Eq)
+/// Acordo de janela vindo de uma tarefa de importação (fora da faixa
+/// reservada 1..18 do host, como no harness do G5).
+pub const EV_IMPORT_WAKE: u32 = 0x494Du32
+
+/// `blood_ui_post_event`: a entrada thread-safe do host que
+/// `ui.Window.post_event` usa por dentro. O serviço `ui.WindowHost` não é
+/// `shareable`, então a tarefa recebe o handle cru da janela e chama esta
+/// entrada direto, exatamente como o harness do G5.
+pub shareable extern service HostPostSys {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
 pub enum Msg {
     Open
+    Paste
+    CancelImport
+    SubmitPath
+    PathChanged(str)
+}
+
+/// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
+@derive(Copy, Eq, Show)
+pub enum TilePhase {
+    Importing
+    Ready
+    Failed
+}
+
+/// O bloco que aparece na tela: nome da origem, fase, erro traduzível e a
+/// prévia renderizada com suas três texturas rotativas.
+pub struct Tile {
+    pub name: str
+    pub phase: TilePhase
+    pub generation: u64
+    pub kind: Option<mudae_crop.import.SourceKind>
+    pub src_w: u32
+    pub src_h: u32
+    pub error: Option<mudae_crop.import.ImportError>
+    pub error_detail: str
+    /// Estágio da importação: 0 lendo, 1 decodificando, 2 renderizando.
+    pub stage: u8
+    /// Progresso exibido, em percentos ponderados por estágio.
+    pub progress: u64
+    pub dispatched: bool
+    /// Origem por caminho (o arquivo é lido na tarefa) ou por bytes
+    /// (imagem colada, já em memória).
+    pub source_path: str
+    pub source_bytes: Vec<u8>
+    pub has_bytes: bool
+    pub preview_pixels: Vec<u8>
+    pub preview_w: u32
+    pub preview_h: u32
+    pub tex_ids: [ui.ImageId; 3]
+    pub tex_active: u64
+    pub tex_next: u64
+    pub has_texture: bool
+    pub tex_generation: u64
+}
+
+priv fn fresh_tile(move name: str, generation: u64) -> Tile {
+    Tile {
+        name,
+        phase: .Importing,
+        generation,
+        kind: .None,
+        src_w: 0u32,
+        src_h: 0u32,
+        error: .None,
+        error_detail: "",
+        stage: 0u8,
+        progress: 0u64,
+        dispatched: false,
+        source_path: "",
+        source_bytes: [],
+        has_bytes: false,
+        preview_pixels: [],
+        preview_w: 0u32,
+        preview_h: 0u32,
+        tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+        tex_active: 0u64,
+        tex_next: 0u64,
+        has_texture: false,
+        tex_generation: 0u64,
+    }
+}
+
+/// Resultado de uma tarefa de importação, entregue pelo canal à thread da
+/// janela. `generation` é o bilhete: vencido, o resultado é descartado.
+pub enum ImportOutcome {
+    Progress { generation: u64, stage: u8, percent: u64 }
+    Done {
+        generation: u64
+        kind: mudae_crop.import.SourceKind
+        src_w: u32
+        src_h: u32
+        preview_w: u32
+        preview_h: u32
+        pixels: Vec<u8>
+    }
+    Failed { generation: u64, error: mudae_crop.import.ImportError, detail: str }
 }
 
 pub struct State {
@@ -17,6 +124,15 @@ pub struct State {
     pub picked_path: str
     pub error_reason: str
     pub open_requested: bool
+    pub paste_requested: bool
+    pub path_submit_requested: bool
+    pub cancel_requested: bool
+    /// Texto vivo da barra de caminho do topo.
+    pub path_text: str
+    /// Fila de tarefas com bilhete de geração.
+    pub queue: mudae_crop.queue.TaskQueue
+    /// O bloco único desta etapa; `None` é a tela vazia.
+    pub tile: Option<Tile>
     /// Soltar arquivos sobre a janela é suportado nesta plataforma. O
     /// `run()` preenche com `mudae_crop.os.supports_file_drop()`; o padrão
     /// aqui é o histórico (Windows), para os testes sem janela.
@@ -32,8 +148,14 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         picked_path: "",
         error_reason: "",
         open_requested: false,
+        paste_requested: false,
+        path_submit_requested: false,
+        cancel_requested: false,
+        path_text: "",
+        queue: mudae_crop.queue.TaskQueue.new(1u64),
+        tile: .None,
         drop_supported: true,
-        show_limitations: false
+        show_limitations: false,
     }
 }
 
@@ -43,12 +165,16 @@ pub const WINDOW_H: f32 = 800.0
 pub const MIN_W: f32 = 960.0
 pub const MIN_H: f32 = 640.0
 
-/// O retângulo vazio é 9:14 (270×420), centralizado na prancheta.
+/// O retângulo vazio é 9:14 (270×420), centralizado na prancheta. O bloco
+/// com prévia usa o mesmo retângulo: é ele que define o tamanho em pixels
+/// da textura (sem segunda reamostragem depois do upload).
 pub const FRAME_W: f32 = 270.0
 pub const FRAME_H: f32 = 420.0
 pub const FRAME_STROKE_W: f32 = 1.5
 pub const FRAME_DASH_PERIOD: f32 = 9.0
 pub const FRAME_DASH_DUTY: f32 = 0.55
+pub const TILE_META_W: f32 = 420.0
+pub const TOPBAR_H: f32 = 34.0
 
 /// Espera longa entre eventos: acordar só por evento deixa o repouso com zero
 /// quadros apresentados (o host ainda limita a espera internamente a 2 s).
@@ -62,17 +188,185 @@ pub const OPEN_EXTENSIONS: [str; 12] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "qoi", "ppm", "apng", "mp4", "mov", "webm",
 ]
 
-/// O botão Abrir só pede o diálogo; o estado muda no laço, não aqui.
+/// Os pedidos de efeito colateral (Abrir, Colar, caminho, cancelar) só
+/// marcam o estado; quem tem os serviços executa no laço da janela.
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Open => s.open_requested = true
+        .Open => s.open_requested = true,
+        .Paste => s.paste_requested = true,
+        .CancelImport => s.cancel_requested = true,
+        .SubmitPath => s.path_submit_requested = true,
+        .PathChanged(text) => s.path_text = text,
     }
     cmds
+}
+
+/// Começa a importação de um caminho local: bloco novo em `Importing`, com
+/// bilhete da geração nova (o resultado de qualquer importação anterior
+/// passa a ser descartável).
+pub fn begin_import_path(mut s: State, move path: str) -> u64 {
+    let ticket = s.queue.begin()
+    let tile = fresh_tile(move mudae_crop.import.display_name(path), ticket.generation)
+    tile.source_path = path.clone()
+    s.picked_path = path
+    s.tile = .Some(tile)
+    ticket.generation
+}
+
+/// Começa a importação de bytes já em memória (imagem colada pelo Clip).
+pub fn begin_import_bytes(mut s: State, move name: str, move bytes: Vec<u8>) -> u64 {
+    let ticket = s.queue.begin()
+    let tile = fresh_tile(move name, ticket.generation)
+    tile.source_bytes = bytes
+    tile.has_bytes = true
+    s.tile = .Some(tile)
+    ticket.generation
+}
+
+priv fn begin_failed_tile(mut s: State, move name: str, error: mudae_crop.import.ImportError) -> u64 {
+    let ticket = s.queue.begin()
+    let tile = fresh_tile(move name, ticket.generation)
+    tile.phase = .Failed
+    tile.error = .Some(error)
+    s.tile = .Some(tile)
+    ticket.generation
+}
+
+/// Aplica o texto da barra de caminho: caminho local importa, link de rede
+/// vira bloco de erro próprio (a entrada dele é o ticket de HTTP, #60) e
+/// barra vazia não faz nada. Puro — quem lê o arquivo é a tarefa.
+pub fn submit_path_text(mut s: State) {
+    match mudae_crop.import.classify_path_input(s.path_text) {
+        .Local { path } => {
+            let _ = begin_import_path(mut s, move path)
+        },
+        .LinkLater => {
+            let name = mudae_crop.import.display_name(s.path_text)
+            let _ = begin_failed_tile(mut s, move name, .LinkLater)
+        },
+        .Empty => {}
+    }
+}
+
+/// Cancela o que está em curso e volta à tela vazia: a geração anda, então
+/// o resultado da tarefa em voo é descartado na aplicação.
+pub fn cancel_import(mut s: State) {
+    let _ = s.queue.invalidate()
+    s.tile = .None
+}
+
+/// Texto traduzido de um erro do bloco, com o nome da origem e o detalhe
+/// técnico (quando houver) já interpolados — nunca texto cru na tela.
+pub fn import_error_text(s: State, error: mudae_crop.import.ImportError, name: str, detail: str) -> str {
+    let reason = if detail.len() > 0u64 { detail.clone() } else { name.clone() }
+    s.i18n.render(
+        mudae_crop.i18n.TextRef.new(mudae_crop.i18n.import_key(error))
+            .text("name", name)
+            .text("reason", reason),
+    )
+}
+
+/// Aplica um resultado de tarefa ao estado. Bilhete vencido (ou de outro
+/// bloco) é descartado e devolve `false`; o chamador libera a vaga da fila
+/// nos dois casos.
+pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
+    let generation: u64 = match outcome {
+        .Progress { generation, .. } => generation,
+        .Done { generation, .. } => generation,
+        .Failed { generation, .. } => generation,
+    }
+    if !s.queue.is_current(generation) {
+        s.queue.finish(generation)
+        return false
+    }
+    let same_tile: bool = match s.tile {
+        .Some(tile) => tile.generation == generation,
+        .None => false,
+    }
+    if !same_tile {
+        s.queue.finish(generation)
+        return false
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            match outcome {
+                .Progress { stage, percent, .. } => {
+                    if percent > tile.progress { tile.progress = percent }
+                    tile.stage = stage
+                },
+                .Done { kind, src_w, src_h, preview_w, preview_h, pixels, .. } => {
+                    tile.phase = .Ready
+                    tile.kind = .Some(kind)
+                    tile.src_w = src_w
+                    tile.src_h = src_h
+                    tile.preview_w = preview_w
+                    tile.preview_h = preview_h
+                    tile.preview_pixels = pixels
+                    tile.source_bytes = []
+                    tile.has_bytes = false
+                    tile.error = .None
+                    tile.error_detail = ""
+                    tile.progress = 100u64
+                },
+                .Failed { error, detail, .. } => {
+                    tile.phase = .Failed
+                    tile.error = .Some(error)
+                    tile.error_detail = detail
+                    tile.source_bytes = []
+                    tile.has_bytes = false
+                },
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+    s.queue.finish(generation)
+    true
+}
+
+/// Próximo slot de textura a escrever: o que está em uso nunca é o próximo,
+/// então a rotação de três nunca sobrescreve a textura na tela.
+pub fn next_tex_slot(tile: Tile) -> u64 {
+    tile.tex_next % 3u64
+}
+
+/// Registra uma textura recém-enviada no slot `slot` e avança a rotação:
+/// o próximo envio usa outro slot, nunca o que está na tela. Devolve
+/// `false` quando não há bloco ou o host devolveu imagem nenhuma.
+pub fn mark_texture_uploaded(mut s: State, slot: u64, img: ui.ImageId) -> bool {
+    if img.is_none() { return false }
+    let slot = slot % 3u64
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.tex_ids[slot] = img
+            tile.tex_active = slot
+            tile.tex_next = slot + 1u64
+            tile.has_texture = true
+            tile.tex_generation = tile.generation
+            s.tile = .Some(tile)
+            true
+        },
+        .None => false,
+    }
 }
 
 /// Pinta o retângulo 9:14 tracejado com `line_control` (linha de 1,5 pt, traço
 /// de 9 pt com 55% preenchido). Coordenadas no quadro do próprio canvas.
 pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    paint_frame_styled(mut c, w, h, mudae_crop.theme.line_control(), 0.55)
+}
+
+/// Moldura do bloco em erro: contorno cheio em `danger`, para o estado ser
+/// visível mesmo sem ler o texto.
+pub fn paint_error_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    paint_frame_styled(mut c, w, h, mudae_crop.theme.danger(), 1.0)
+}
+
+priv fn paint_frame_styled(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color, duty: f32) {
     let inset: f32 = FRAME_STROKE_W * 0.5
     let x0: f32 = inset
     let y0: f32 = inset
@@ -80,9 +374,9 @@ pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
     let y1: f32 = h - inset
     let stroke = ui.canvas.StrokeStyle {
         width: FRAME_STROKE_W
-        ink: mudae_crop.theme.line_control()
+        ink
         dash_period: FRAME_DASH_PERIOD
-        dash_duty: FRAME_DASH_DUTY
+        dash_duty: duty
         caps: ui.CAP_DASH
     }
     let a = ui.canvas.Pt.new(x0, y0)
@@ -95,13 +389,174 @@ pub fn paint_empty_frame(mut c: ui.canvas.Ctx, w: f32, h: f32) {
     ui.canvas.Ctx.line(mut c, e, a, stroke)
 }
 
+priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
+    let invite_style = v.style(ui.Style {
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let accent = mudae_crop.theme.accent()
+    let accent_ink = mudae_crop.theme.accent_ink()
+    let open_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(accent)
+        hover_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.16))
+        color: .Some(accent_ink)
+        hover_color: .Some(accent_ink)
+        pressed_color: .Some(accent_ink)
+        radius: 8.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    v.col("empty", ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        gap: 16.0
+    }) { mut v =>
+        v.canvas_static("empty-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+            paint_empty_frame(mut c, FRAME_W, FRAME_H)
+        })
+        let invite_key = if s.drop_supported { mudae_crop.i18n.Key.EmptyInvite } else { mudae_crop.i18n.Key.EmptyInviteNoDrop }
+        v.text("invite", s.i18n.text(invite_key), invite_style)
+        v.button_box("open", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: OPEN_BUTTON_H }, open_style, .Open)
+        if s.show_limitations {
+            let limitations_style = v.style(ui.Style {
+                font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                color: .Some(mudae_crop.theme.text_faint())
+            })
+            v.col("limitations-row", ui.Box {
+                w: .Fixed { pt: EMPTY_COPY_W }
+                h: .Hug
+                align: .Center
+            }) { mut v =>
+                v.text_box("platform-limitations", s.i18n.text(.PlatformLinuxLimitations), .Fill, .Hug, limitations_style)
+            }
+        }
+        if s.error_reason.len() > 0u64 {
+            let error_style = v.style(ui.Style {
+                font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+                color: .Some(mudae_crop.theme.danger())
+            })
+            let notice = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
+            )
+            v.text("open-error", notice, error_style)
+        }
+    }
+}
+
+priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
+    let name_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.text_faint())
+    })
+    let error_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.danger())
+    })
+    let accent = mudae_crop.theme.accent()
+    let accent_ink = mudae_crop.theme.accent_ink()
+    let cancel_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let _ = accent
+    let _ = accent_ink
+    v.col("tile", ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        gap: 12.0
+    }) { mut v =>
+        match tile.phase {
+            .Ready => {
+                if tile.has_texture {
+                    let tex = tile.tex_ids[tile.tex_active]
+                    v.image("tile-preview", ui.Size { w: FRAME_W, h: FRAME_H }, tex)
+                } else {
+                    v.canvas_static("tile-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+                        paint_empty_frame(mut c, FRAME_W, FRAME_H)
+                    })
+                }
+            },
+            .Failed => {
+                v.canvas_static("tile-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+                    paint_error_frame(mut c, FRAME_W, FRAME_H)
+                })
+            },
+            .Importing => {
+                v.canvas_static("tile-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+                    paint_empty_frame(mut c, FRAME_W, FRAME_H)
+                })
+            },
+        }
+        v.col("tile-name-row", ui.Box {
+            w: .Fixed { pt: TILE_META_W }
+            h: .Hug
+            align: .Center
+        }) { mut v =>
+            v.text_box("tile-name", tile.name.clone(), .Fill, .Hug, name_style)
+        }
+        match tile.phase {
+            .Ready => {
+                let kind_label = match tile.kind {
+                    .Some(kind) => mudae_crop.import.kind_label(kind),
+                    .None => "",
+                }
+                let meta = if kind_label.len() > 0u64 {
+                    "$kind_label · ${tile.src_w}×${tile.src_h}"
+                } else {
+                    "${tile.src_w}×${tile.src_h}"
+                }
+                v.text("tile-meta", meta, meta_style)
+            },
+            .Importing => {
+                let stage_text = s.i18n.text(mudae_crop.i18n.import_stage_key(tile.stage))
+                let percent = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ImportProgressPercent).uint("percent", tile.progress),
+                )
+                v.text("tile-progress", "$stage_text $percent", meta_style)
+                v.button_box("tile-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, cancel_style, .CancelImport)
+            },
+            .Failed => {
+                match tile.error {
+                    .Some(error) => {
+                        let notice = import_error_text(s, error, tile.name.clone(), tile.error_detail.clone())
+                        v.col("tile-error-row", ui.Box {
+                            w: .Fixed { pt: TILE_META_W }
+                            h: .Hug
+                            align: .Center
+                        }) { mut v =>
+                            v.text_box("tile-error", notice, .Fill, .Hug, error_style)
+                        }
+                    },
+                    .None => {}
+                }
+                v.button_box("tile-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, cancel_style, .CancelImport)
+            },
+        }
+    }
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root_style = v.style(ui.Style {
         bg: .Some(mudae_crop.theme.bg())
     })
-    let invite_style = v.style(ui.Style {
-        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+    let field_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        bg: .Some(mudae_crop.theme.raised())
         color: .Some(mudae_crop.theme.text())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 8.0)
     })
     let accent = mudae_crop.theme.accent()
     let accent_ink = mudae_crop.theme.accent_ink()
@@ -122,64 +577,44 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         w: .Fill
         h: .Fill
         align: .Center
-        justify: .Center
+        justify: .Start
+        gap: 12.0
         style: root_style
     }) { mut v =>
         v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
-        v.col("empty", ui.Box {
-            w: .Hug
-            h: .Hug
+        v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
+        v.row("topbar", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: TOPBAR_H }
             align: .Center
-            gap: 16.0
+            gap: 8.0
+            pad: ui.Insets.xy(12.0, 0.0)
         }) { mut v =>
-            v.canvas_static("empty-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
-                paint_empty_frame(mut c, FRAME_W, FRAME_H)
-            })
-            let invite_key = if s.drop_supported { mudae_crop.i18n.Key.EmptyInvite } else { mudae_crop.i18n.Key.EmptyInviteNoDrop }
-            v.text("invite", s.i18n.text(invite_key), invite_style)
-            v.button_box("open", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: OPEN_BUTTON_H }, open_style, .Open)
-            if s.show_limitations {
-                let limitations_style = v.style(ui.Style {
-                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
-                    color: .Some(mudae_crop.theme.text_faint())
-                })
-                v.col("limitations-row", ui.Box {
-                    w: .Fixed { pt: EMPTY_COPY_W }
-                    h: .Hug
-                    align: .Center
-                }) { mut v =>
-                    v.text_box("platform-limitations", s.i18n.text(.PlatformLinuxLimitations), .Fill, .Hug, limitations_style)
-                }
-            }
-            if s.picked_path.len() > 0u64 {
-                let picked_style = v.style(ui.Style {
-                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
-                    color: .Some(mudae_crop.theme.text_faint())
-                })
-                v.col("picked-row", ui.Box {
-                    w: .Fixed { pt: EMPTY_COPY_W }
-                    h: .Hug
-                    align: .Center
-                }) { mut v =>
-                    v.text_box("picked-path", s.picked_path.clone(), .Fill, .Hug, picked_style)
-                }
-            }
-            if s.error_reason.len() > 0u64 {
-                let error_style = v.style(ui.Style {
-                    font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
-                    color: .Some(mudae_crop.theme.danger())
-                })
-                let notice = s.i18n.render(
-                    mudae_crop.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
-                )
-                v.text("open-error", notice, error_style)
+            v.field(
+                "path",
+                s.i18n.text(.AppLinkLabel),
+                s.path_text.clone(),
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: TOPBAR_H }, style: field_style },
+                |move text: str| -> Msg { .PathChanged(text) },
+            )
+            v.button_box("open-path", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: TOPBAR_H }, open_style, .SubmitPath)
+        }
+        v.col("stage", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            match s.tile {
+                .Some(tile) => draw_tile(s, tile, mut v),
+                .None => draw_empty(s, mut v),
             }
         }
     }
 }
 
-/// Abre o diálogo nativo e guarda o primeiro caminho escolhido. Cancelar mantém
-/// o caminho anterior; uma falha do host vira uma frase traduzida na tela.
+/// Abre o diálogo nativo. Cancelar mantém o estado; uma falha do host vira
+/// uma frase traduzida na tela vazia. Escolha vira importação pelo caminho.
 pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
     let title = s.i18n.text(.DialogOpenMedia)
     let filter_label = s.i18n.text(.DialogMediaFilter)
@@ -200,7 +635,60 @@ pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
     if failed { return }
     s.error_reason = ""
     if picked is .Some(path) {
-        s.picked_path = path.clone()
+        let _ = begin_import_path(mut s, move path)
+    }
+}
+
+/// Colar (O3): imagem do clipboard primeiro, depois arquivos, depois texto
+/// como caminho. Nada disso vira o bloco de erro `PasteEmpty` — o app não
+/// derruba por causa de um clipboard vazio.
+pub fn request_paste(mut s: State) needs { mudae_crop.os.Clip } {
+    let pasted_image: Option<Vec<u8>> = try {
+        mudae_crop.os.Clip.read_image()?
+    } catch {
+        mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => .None
+    }
+    if pasted_image is .Some(bytes) {
+        if bytes.len() > 0u64 {
+            let name = s.i18n.text(.ImportPastedImage)
+            let _ = begin_import_bytes(mut s, name, bytes)
+            return
+        }
+    }
+    let files: Vec<str> = try {
+        mudae_crop.os.Clip.read_files()?
+    } catch {
+        mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => []
+    }
+    if files.len() > 0u64 {
+        let _ = begin_import_path(mut s, move files[0u64].clone())
+        return
+    }
+    let text: Option<str> = try {
+        mudae_crop.os.Clip.read_text()?
+    } catch {
+        mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => .None
+    }
+    match text {
+        .Some(raw) => {
+            match mudae_crop.import.classify_path_input(raw) {
+                .Local { path } => {
+                    let _ = begin_import_path(mut s, move path)
+                },
+                .LinkLater => {
+                    let name = s.i18n.text(.ImportPastedImage)
+                    let _ = begin_failed_tile(mut s, move name, .LinkLater)
+                },
+                .Empty => {
+                    let name = s.i18n.text(.ImportPastedImage)
+                    let _ = begin_failed_tile(mut s, move name, .PasteEmpty)
+                },
+            }
+        },
+        .None => {
+            let name = s.i18n.text(.ImportPastedImage)
+            let _ = begin_failed_tile(mut s, move name, .PasteEmpty)
+        },
     }
 }
 
@@ -226,9 +714,188 @@ priv fn startup_locale() -> mudae_crop.i18n.Locale needs { mudae_crop.os.Native,
     }
 }
 
+priv fn gen_is_current(atomic: std.sync.Shared<std.sync.Atomic<u64>>, generation: u64) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(atomic, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    }) == generation
+}
+
+priv fn wake_window(host: u64) needs { HostPostSys } {
+    let _ = HostPostSys.post_event(host, EV_IMPORT_WAKE.to_u64(), 0u64, 0i64, 0i64)
+}
+
+priv fn send_outcome(sink: std.sync.Sink<ImportOutcome>, move outcome: ImportOutcome, host: u64) needs { HostPostSys } {
+    let sent = std.sync.Sink.send(sink, move outcome)
+    match sent {
+        .Ok(()) => wake_window(host),
+        .Err(_) => {}
+    }
+}
+
+/// Pacote do trabalho pesado, transferido à tarefa pela caixa
+/// compartilhada: `fork` não move local não-`Copy`, então o job atravessa
+/// por `Shared<Mutex>` e a tarefa o retira de lá.
+pub struct ImportJob {
+    pub generation: u64
+    pub path: str
+    pub bytes: Vec<u8>
+    pub has_bytes: bool
+    pub doc: mudae_crop.core.Doc
+    pub tex_w: u32
+    pub tex_h: u32
+}
+
+/// Tarefa pesada da importação: lê (se for caminho), identifica pelo
+/// conteúdo, confere tetos, decodifica o primeiro quadro e renderiza a
+/// prévia no tamanho pedido. Cada estágio confere o bilhete no átomo
+/// compartilhado antes de continuar — cancelou, o resto nem roda.
+priv fn import_worker(
+    jobs: std.sync.Channel<ImportJob>,
+    move sink: std.sync.Sink<ImportOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { std.sys.Fs, HostPostSys } {
+    let job: ImportJob = match std.sync.Channel.try_recv(jobs) {
+        .Ok(value) => value,
+        .Err(_) => {
+            std.sync.Sink.release(move sink)
+            std.sync.Shared.release_atomic<u64>(move live_gen)
+            return
+        },
+    }
+    let generation = job.generation
+    let path = job.path
+    let bytes = job.bytes
+    let has_bytes = job.has_bytes
+    let doc = job.doc
+    let tex_w = job.tex_w
+    let tex_h = job.tex_h
+    if !gen_is_current(live_gen, generation) {
+        std.sync.Sink.release(move sink)
+        std.sync.Shared.release_atomic<u64>(move live_gen)
+        return
+    }
+    let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 0u8, percent: 0u64 })
+    wake_window(host)
+    let payload: Vec<u8> = if has_bytes {
+        bytes
+    } else {
+        let size: Option<u64> = try {
+            .Some(std.sys.Fs.stat(path.clone())?.len)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        match size {
+            .Some(len) => {
+                match mudae_crop.core.check_source_bytes(len) {
+                    .Some(_) => {
+                        send_outcome(sink, .Failed { generation, error: .SourceTooLarge, detail: "" }, host)
+                        std.sync.Sink.release(move sink)
+                        std.sync.Shared.release_atomic<u64>(move live_gen)
+                        return
+                    },
+                    .None => {}
+                }
+            },
+            .None => {
+                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone() }, host)
+                std.sync.Sink.release(move sink)
+                std.sync.Shared.release_atomic<u64>(move live_gen)
+                return
+            },
+        }
+        let read: Option<Vec<u8>> = try {
+            .Some(std.sys.Fs.read(path.clone())?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        match read {
+            .Some(value) => value,
+            .None => {
+                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone() }, host)
+                std.sync.Sink.release(move sink)
+                std.sync.Shared.release_atomic<u64>(move live_gen)
+                return
+            },
+        }
+    }
+    if !gen_is_current(live_gen, generation) {
+        std.sync.Sink.release(move sink)
+        std.sync.Shared.release_atomic<u64>(move live_gen)
+        return
+    }
+    let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 1u8, percent: 33u64 })
+    wake_window(host)
+    let first = match mudae_crop.import.prepare_first_frame(payload) {
+        .Ok(value) => value,
+        .Err(error) => {
+            let detail = if error is .ReadFailed { path.clone() } else { "" }
+            send_outcome(sink, .Failed { generation, error, detail }, host)
+            std.sync.Sink.release(move sink)
+            std.sync.Shared.release_atomic<u64>(move live_gen)
+            return
+        },
+    }
+    if !gen_is_current(live_gen, generation) {
+        std.sync.Sink.release(move sink)
+        std.sync.Shared.release_atomic<u64>(move live_gen)
+        return
+    }
+    let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 2u8, percent: 66u64 })
+    wake_window(host)
+    let kind = first.kind
+    let src_w = first.width
+    let src_h = first.height
+    let preview = mudae_crop.import.render_first_preview(first, doc, tex_w, tex_h)
+    if !gen_is_current(live_gen, generation) {
+        std.sync.Sink.release(move sink)
+        std.sync.Shared.release_atomic<u64>(move live_gen)
+        return
+    }
+    send_outcome(
+        sink,
+        .Done {
+            generation,
+            kind,
+            src_w,
+            src_h,
+            preview_w: preview.width,
+            preview_h: preview.height,
+            pixels: preview.pixels,
+        },
+        host,
+    )
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_atomic<u64>(move live_gen)
+}
+
+/// Tamanho em pixels da textura da prévia: o retângulo do bloco (pt)
+/// multiplicado pela escala física atual da janela. Sem isso o host
+/// reamostraria a textura ao desenhar, e a spec cobra alinhamento ao pixel.
+/// Janela redimensionada depois do upload é retrabalhada na próxima
+/// importação — o redesenho contínuo ao resize é da prancheta (#46+).
+priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } {
+    let px = sh.pixel_size()
+    let scale_x: f64 = if px.w > 0u32 && WINDOW_W > 0.0 {
+        px.w.to_f64() / WINDOW_W.to_f64()
+    } else {
+        1.0
+    }
+    let scale_y: f64 = if px.h > 0u32 && WINDOW_H > 0.0 {
+        px.h.to_f64() / WINDOW_H.to_f64()
+    } else {
+        1.0
+    }
+    let raw_w = std.f64.round(FRAME_W.to_f64() * scale_x)
+    let raw_h = std.f64.round(FRAME_H.to_f64() * scale_y)
+    let w: u32 = if raw_w < 1.0 { 1u32 } else if raw_w > 4096.0 { 4096u32 } else { raw_w.to_u32() }
+    let h: u32 = if raw_h < 1.0 { 1u32 } else if raw_h > 4096.0 { 4096u32 } else { raw_h.to_u32() }
+    (w, h)
+}
+
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.Runner, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -250,13 +917,20 @@ pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.R
     let state = State.new(locale)
     state.drop_supported = mudae_crop.os.supports_file_drop()
     state.show_limitations = mudae_crop.os.is_linux() && mudae_crop.os.wayland_display_present(std.sys.Env.var("WAYLAND_DISPLAY"))
-    diag_log(diag, "platform linux=${mudae_crop.os.is_linux()} drop=${state.drop_supported} limitations=${state.show_limitations}")
+    let width = std.tasks.Tasks.width()
+    state.queue.cap = mudae_crop.queue.cap_from_width(width)
+    diag_log(diag, "platform linux=${mudae_crop.os.is_linux()} drop=${state.drop_supported} limitations=${state.show_limitations} tasks_width=$width queue_cap=${state.queue.cap}")
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
         EVENT_BUF_CAP,
         ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
     )
     let poll_text = ui.OutlineText {}
     let frames: u64 = 0u64
+    let host_handle = sh.host_handle()
+    let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
+    let jobs = std.sync.Channel.unbounded<ImportJob>()
+    let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
+    let dispatch_ns: u64 = 0u64
 
     let first_kind = w.step_host_with(state, mut sh, draw)
     if !(first_kind is ui.engine.FrameKind.Idle) {
@@ -266,40 +940,208 @@ pub fn run() -> u8 needs { ui.WindowHost, mudae_crop.os.Dialogs, mudae_crop.os.R
         diag_log(diag, "present n=$frames first_frame_ms=$first_ms")
     }
 
-    let running = true
-    while running {
-        if !sh.is_open() { break }
-        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EVENT_BUF_CAP)
-        let n = sh.poll_window(IDLE_WAIT_MS, mut into, mut w, poll_text)
-        if n == 0u64 { continue }
-        let opened = false
-        for i in 0..n {
-            let ev = ev_buf.get(i)
-            let alive = sh.route_event_with(ev, mut w, mut state, draw, on)
-            if state.open_requested && alive {
+    let scoped_result = scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let running = true
+        while running {
+            if !sh.is_open() { break }
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EVENT_BUF_CAP)
+            let n = sh.poll_window(IDLE_WAIT_MS, mut into, mut w, poll_text)
+            // n == 0 (espera esgotada) também drena e despacha: o estado pode
+            // ter ganho trabalho sem evento novo (acorde de tarefa, hook).
+            let muted = false
+            let wake = false
+            for i in 0..n {
+                let ev = ev_buf.get(i)
+                if ev.kind == EV_IMPORT_WAKE {
+                    wake = true
+                    continue
+                }
+                let alive = sh.route_event_with(ev, mut w, mut state, draw, on)
+                if !alive {
+                    running = false
+                    break
+                }
+            }
+            if !running { break }
+            let _ = wake
+            let _ = muted
+
+            let changed = false
+            if state.open_requested {
                 state.open_requested = false
-                opened = true
+                request_open(mut state)
+                changed = true
             }
-            if !alive {
-                running = false
-                break
+            if state.paste_requested {
+                state.paste_requested = false
+                request_paste(mut state)
+                changed = true
             }
+            if state.path_submit_requested {
+                state.path_submit_requested = false
+                submit_path_text(mut state)
+                changed = true
+            }
+            if state.cancel_requested {
+                state.cancel_requested = false
+                cancel_import(mut state)
+                changed = true
+            }
+            if changed {
+                let gen_now = state.queue.generation
+                std.sync.Shared.with<std.sync.Atomic<u64>, ()>(live_gen, |a: std.sync.Atomic<u64>| -> () {
+                    a.store(gen_now, std.sync.Ordering.Release)
+                })
+                ui.Scene.invalidate(mut w)
+            }
+
+            // Drena resultados das tarefas (mdash; o acorde pode ter vindo de
+            // qualquer evento, então drenar sempre é o caminho simples).
+            let drained: Vec<ImportOutcome> = []
+            let got = std.sync.Channel.drain(outcomes, mut drained)
+            let applied_any = false
+            let drain_i: u64 = 0u64
+            while drain_i < drained.len() {
+                let outcome: ImportOutcome = std.mem.replace(mut drained[drain_i], .Progress { generation: 0u64, stage: 0u8, percent: 0u64 })
+                drain_i += 1u64
+                let gen_of = match outcome {
+                    .Progress { generation, .. } => generation,
+                    .Done { generation, .. } => generation,
+                    .Failed { generation, .. } => generation,
+                }
+                if apply_import_outcome(mut state, move outcome) {
+                    applied_any = true
+                    diag_log(diag, "import applied gen=$gen_of")
+                } else {
+                    diag_log(diag, "import discarded stale gen=$gen_of")
+                }
+            }
+            if got > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+
+            // Sobe a prévia pronta para uma textura nova, no próximo slot.
+            let needs_upload = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.tex_generation != tile.generation && tile.preview_w > 0u32,
+                .None => false,
+            }
+            if needs_upload {
+                let slot: u64 = match state.tile {
+                    .Some(tile) => next_tex_slot(tile),
+                    .None => 0u64,
+                }
+                let prev_id: ui.ImageId = match state.tile {
+                    .Some(tile) => tile.tex_ids[slot],
+                    .None => ui.ImageId.none(),
+                }
+                let preview_w: u32 = match state.tile {
+                    .Some(tile) => tile.preview_w,
+                    .None => 0u32,
+                }
+                let preview_h: u32 = match state.tile {
+                    .Some(tile) => tile.preview_h,
+                    .None => 0u32,
+                }
+                let pixels: Vec<u8> = match state.tile {
+                    .Some(tile) => tile.preview_pixels.clone(),
+                    .None => [],
+                }
+                let up0 = ui.WindowHost.now_ns()
+                let view: [u8] = pixels.view_of()
+                let img = sh.replace_image(prev_id, view, preview_w.to_u64(), preview_h.to_u64())
+                let up_ms = elapsed_ms(up0, ui.WindowHost.now_ns())
+                let done_ms = elapsed_ms(dispatch_ns, ui.WindowHost.now_ns())
+                diag_log(diag, "import preview uploaded slot=$slot ${preview_w}x${preview_h} upload_ms=$up_ms since_dispatch_ms=$done_ms")
+                if mark_texture_uploaded(mut state, slot, img) {
+                    ui.Scene.invalidate(mut w)
+                }
+            }
+
+            // Despacha a importação pendente se houver vaga na fila. Um
+            // bloco só nesta etapa — o bilhete da prévia do ativo é o único
+            // pendente, e ele é também o de maior prioridade.
+            let dispatch_now = match state.tile {
+                .Some(tile) => tile.phase is .Importing && !tile.dispatched,
+                .None => false,
+            }
+            if dispatch_now && state.queue.can_dispatch() {
+                let gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let job_path: str = match state.tile {
+                    .Some(tile) => tile.source_path.clone(),
+                    .None => "",
+                }
+                let job_bytes: Vec<u8> = match state.tile {
+                    .Some(tile) => tile.source_bytes.clone(),
+                    .None => [],
+                }
+                let job_has_bytes: bool = match state.tile {
+                    .Some(tile) => tile.has_bytes,
+                    .None => false,
+                }
+                let ticket = mudae_crop.queue.Ticket { generation: gen, priority: 0u32 }
+                if state.queue.mark_started(ticket) {
+                    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(live_gen, |a: std.sync.Atomic<u64>| -> () {
+                        a.store(gen, std.sync.Ordering.Release)
+                    })
+                    let taken2: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                    match taken2 {
+                        .Some(tile) => {
+                            let tile = tile
+                            tile.dispatched = true
+                            state.tile = .Some(tile)
+                        },
+                        .None => {}
+                    }
+                    let (tex_w, tex_h) = preview_pixel_size(sh)
+                    dispatch_ns = ui.WindowHost.now_ns()
+                    diag_log(diag, "import dispatched gen=$gen tex=${tex_w}x${tex_h} path=$job_path bytes=$job_has_bytes")
+                    let job = ImportJob {
+                        generation: gen,
+                        path: job_path,
+                        bytes: job_bytes,
+                        has_bytes: job_has_bytes,
+                        doc: mudae_crop.core.Doc.default(),
+                        tex_w,
+                        tex_h,
+                    }
+                    let queued = std.sync.Channel.send(jobs, move job)
+                    match queued {
+                        .Ok(()) => {}
+                        .Err(_) => {}
+                    }
+                    let task = fork {
+                        import_worker(jobs, outcomes.sink(), host_handle, live_gen.share())
+                    }
+                    tasks.push(task)
+                    ui.Scene.invalidate(mut w)
+                }
+            }
+
+            let _ = applied_any
+            let kind = w.step_host_with(state, mut sh, draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+                frames += 1u64
+                let at_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
+                diag_log(diag, "present n=$frames elapsed_ms=$at_ms")
+            }
+            let _ = first_kind
         }
-        if !running { break }
-        if opened {
-            request_open(mut state)
-            ui.Scene.invalidate(mut w)
+        for task in move tasks {
+            let _ = std.tasks.Task.join_ok(move task)
         }
-        let kind = w.step_host_with(state, mut sh, draw)
-        if !(kind is ui.engine.FrameKind.Idle) {
-            let _ = sh.present(mut w, kind, w.wants_frame())
-            frames += 1u64
-            let at_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
-            diag_log(diag, "present n=$frames elapsed_ms=$at_ms")
-        }
+        0u8
     }
 
+    std.sync.Channel.release(jobs)
+    std.sync.Channel.release(outcomes)
+    std.sync.Shared.release_atomic<u64>(move live_gen)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
     diag_log(diag, "exit frames=$frames elapsed_ms=$total_ms")
-    0u8
+    scoped_result
 }
+
