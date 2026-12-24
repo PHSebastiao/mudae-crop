@@ -1,0 +1,256 @@
+/// Grade de quadros (spec §12, issue #50): estado puro da seleção e da
+/// rolagem, e as edições (`FrameEdit` do núcleo) que remover, retomar e
+/// trocar a duração produzem. Sem janela: quem desenha é o `draw` do app
+/// sobre estas constantes; quem pede as ações é o laço, com o relógio.
+///
+/// A grade é VIRTUALIZADA: a janela visível é no máximo
+/// `GRID_COLS × GRID_VIEW_ROWS` células — mil quadros não alocam mil
+/// miniaturas, só as visíveis são materializadas no `draw`.
+///
+/// Os índices aqui são os da lista de quadros unidos da origem
+/// (`source_merged` do bloco), o mesmo espaço do trecho da linha do
+/// tempo. Remover não apaga o quadro da lista: ele continua na grade,
+/// marcado, e pode ser retomado — é o `FrameEdit.Remove` do documento
+/// que diz o que sai da reprodução.
+namespace mudae_crop.frames_grid
+
+/// Colunas da grade e linhas visíveis de uma vez (a virtualização).
+pub const GRID_COLS: u64 = 6u64
+pub const GRID_MAX_ROWS: u64 = 4u64
+
+/// Teto de células materializadas de uma vez: 24, não importa o total.
+pub const GRID_MAX_CELLS: u64 = GRID_COLS * GRID_MAX_ROWS
+
+/// Tamanho da célula em pontos (miniatura + número/duração embaixo).
+pub const GRID_CELL_W: f32 = 68.0
+pub const GRID_CELL_H: f32 = 76.0
+
+/// Tamanho da miniatura desenhada dentro da célula.
+pub const GRID_SWATCH_W: f32 = 60.0
+pub const GRID_SWATCH_H: f32 = 44.0
+
+/// Estado da grade: aberta ou não, a linha do topo visível, o quadro
+/// âncora do Shift+clique e o intervalo selecionado (fechado dos dois
+/// lados; `None` é seleção nenhuma).
+@derive(Copy)
+pub struct GridState {
+    pub open: bool
+    pub scroll_row: u64
+    pub anchor: Option<u32>
+    pub sel_lo: Option<u32>
+    pub sel_hi: Option<u32>
+}
+
+pub fn GridState.new() -> GridState {
+    GridState { open: false, scroll_row: 0u64, anchor: .None, sel_lo: .None, sel_hi: .None }
+}
+
+/// Quantos quadros a seleção cobre (0 quando não há seleção).
+pub fn selected_count(grid: GridState) -> u64 {
+    match grid.sel_lo {
+        .Some(lo) => match grid.sel_hi {
+            .Some(hi) => hi.to_u64() - lo.to_u64() + 1u64,
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+}
+
+/// O quadro está no intervalo selecionado?
+pub fn is_selected(grid: GridState, index: u32) -> bool {
+    match grid.sel_lo {
+        .Some(lo) => match grid.sel_hi {
+            .Some(hi) => index >= lo && index <= hi,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Clique numa célula: sem Shift a seleção vira só esse quadro (e ele
+/// vira a âncora); com Shift, o intervalo vai da âncora ao clique.
+/// Clique fora da lista não muda nada.
+pub fn click(mut grid: GridState, index: u32, shift: bool, total: u32) -> GridState {
+    if total == 0u32 || index >= total { return grid }
+    let anchored: Option<u32> = if shift { grid.anchor } else { .None }
+    match anchored {
+        .Some(anchor) => {
+            let lo = if anchor < index { anchor } else { index }
+            let hi = if anchor < index { index } else { anchor }
+            grid.sel_lo = .Some(lo)
+            grid.sel_hi = .Some(hi)
+        },
+        _ => {
+            grid.anchor = .Some(index)
+            grid.sel_lo = .Some(index)
+            grid.sel_hi = .Some(index)
+        },
+    }
+    grid
+}
+
+/// Maior rolagem válida (linha do topo), dado o total de quadros.
+pub fn max_scroll_row(total: u32) -> u64 {
+    if total == 0u32 { return 0u64 }
+    let rows: u64 = (total.to_u64() + GRID_COLS - 1u64) / GRID_COLS
+    if rows <= GRID_MAX_ROWS { 0u64 } else { rows - GRID_MAX_ROWS }
+}
+
+/// Rola `delta` linhas (positivo para baixo), preso nas pontas.
+pub fn scroll_by(mut grid: GridState, delta: i64, total: u32) -> GridState {
+    let max_row = max_scroll_row(total)
+    if delta >= 0i64 {
+        let next: u64 = grid.scroll_row + delta.to_u64()
+        grid.scroll_row = if next > max_row { max_row } else { next }
+    } else {
+        let down: u64 = (0i64 - delta).to_u64()
+        grid.scroll_row = if down >= grid.scroll_row { 0u64 } else { grid.scroll_row - down }
+    }
+    grid
+}
+
+/// Garante o quadro visível: a rolagem anda o mínimo para ele entrar.
+pub fn ensure_visible(mut grid: GridState, index: u32) -> GridState {
+    let row: u64 = index.to_u64() / GRID_COLS
+    if row < grid.scroll_row {
+        grid.scroll_row = row
+    } else if row >= grid.scroll_row + GRID_MAX_ROWS {
+        grid.scroll_row = row - GRID_MAX_ROWS + 1u64
+    }
+    grid
+}
+
+/// A janela materializada: primeiro índice e quantos (no máximo
+/// `GRID_MAX_CELLS`), com a rolagem já presa no fim da lista.
+pub fn visible_range(total: u32, scroll_row: u64) -> (u32, u64) {
+    if total == 0u32 { return (0u32, 0u64) }
+    let max_row = max_scroll_row(total)
+    let row = if scroll_row > max_row { max_row } else { scroll_row }
+    let start: u64 = row * GRID_COLS
+    if start >= total.to_u64() { return (0u32, 0u64) }
+    let remaining: u64 = total.to_u64() - start
+    let count: u64 = if remaining < GRID_MAX_CELLS { remaining } else { GRID_MAX_CELLS }
+    (start.to_u32(), count)
+}
+
+/// Que célula está sob o ponto `(x, y)` da grade (coordenadas em pontos
+/// a partir do canto superior esquerdo), já com a rolagem aplicada.
+pub fn cell_at(x: f64, y: f64, scroll_row: u64, total: u32) -> Option<u32> {
+    if !(x >= 0.0) || !(y >= 0.0) { return .None }
+    let col: u64 = (x / GRID_CELL_W.to_f64()).to_u64()
+    if col >= GRID_COLS { return .None }
+    let row: u64 = scroll_row + (y / GRID_CELL_H.to_f64()).to_u64()
+    let index: u64 = row * GRID_COLS + col
+    if index >= total.to_u64() { return .None }
+    .Some(index.to_u32())
+}
+
+/// O quadro tem edição de remoção?
+pub fn frame_removed(edits: [mudae_crop.core.FrameEdit], index: u32) -> bool {
+    for edit in edits {
+        match edit {
+            mudae_crop.core.FrameEdit.Remove { index: at } => {
+                if at == index { return true }
+            },
+            mudae_crop.core.FrameEdit.Delay { .. } => {}
+        }
+    }
+    false
+}
+
+/// A duração efetiva do quadro: a última troca de duração, ou a da origem.
+pub fn frame_delay(edits: [mudae_crop.core.FrameEdit], index: u32, fallback: u32) -> u32 {
+    let delay: u32 = fallback
+    for edit in edits {
+        match edit {
+            mudae_crop.core.FrameEdit.Delay { index: at, delay_ms } => {
+                if at == index { delay = delay_ms }
+            },
+            mudae_crop.core.FrameEdit.Remove { .. } => {}
+        }
+    }
+    delay
+}
+
+/// Acrescenta a remoção do quadro (se ainda não removido).
+pub fn with_remove(edits: Vec<mudae_crop.core.FrameEdit>, index: u32) -> Vec<mudae_crop.core.FrameEdit> {
+    let out: Vec<mudae_crop.core.FrameEdit> = edits.clone()
+    if !frame_removed(edits.view_of(), index) {
+        out.push(mudae_crop.core.FrameEdit.Remove { index })
+    }
+    out
+}
+
+/// Tira a remoção do quadro (retomar): as trocas de duração ficam.
+pub fn with_restored(edits: Vec<mudae_crop.core.FrameEdit>, index: u32) -> Vec<mudae_crop.core.FrameEdit> {
+    let out: Vec<mudae_crop.core.FrameEdit> = []
+    for edit in edits.view_of() {
+        match edit {
+            mudae_crop.core.FrameEdit.Remove { index: at } => {
+                if at != index { out.push(edit) }
+            },
+            mudae_crop.core.FrameEdit.Delay { .. } => out.push(edit),
+        }
+    }
+    out
+}
+
+/// Troca a duração do quadro, já presa no corredor do núcleo (a troca
+/// anterior do mesmo quadro sai — vale a última).
+pub fn with_delay(edits: Vec<mudae_crop.core.FrameEdit>, index: u32, delay_ms: u32) -> Vec<mudae_crop.core.FrameEdit> {
+    let clamped = std.num.clamp<u32>(delay_ms, mudae_crop.core.MIN_FRAME_DELAY_MS, mudae_crop.core.MAX_FRAME_DELAY_MS)
+    let out: Vec<mudae_crop.core.FrameEdit> = []
+    for edit in edits.view_of() {
+        match edit {
+            mudae_crop.core.FrameEdit.Delay { index: at, .. } => {
+                if at != index { out.push(edit) }
+            },
+            mudae_crop.core.FrameEdit.Remove { .. } => out.push(edit),
+        }
+    }
+    out.push(mudae_crop.core.FrameEdit.Delay { index, delay_ms: clamped })
+    out
+}
+
+/// Os quadros que sobram para a reprodução: os não removidos, com a
+/// duração trocada onde houver edição. Origem e ordem preservadas.
+pub fn effective_merged(source: Vec<mudae_crop.anim.MergedInfo>, edits: Vec<mudae_crop.core.FrameEdit>) -> Vec<mudae_crop.anim.MergedInfo> {
+    let out: Vec<mudae_crop.anim.MergedInfo> = []
+    let i: u32 = 0u32
+    while i.to_u64() < source.len() {
+        if !frame_removed(edits.view_of(), i) {
+            let info: mudae_crop.anim.MergedInfo = source[i.to_u64()]
+            info.delay_ms = frame_delay(edits.view_of(), i, info.delay_ms)
+            out.push(info)
+        }
+        i += 1u32
+    }
+    out
+}
+
+/// Índice efetivo (na lista que reproduz) do quadro `index` da origem;
+/// `None` quando ele está removido ou fora dela.
+pub fn effective_index(edits: [mudae_crop.core.FrameEdit], total: u32, index: u32) -> Option<u32> {
+    if index >= total || frame_removed(edits, index) { return .None }
+    let at: u32 = 0u32
+    let i: u32 = 0u32
+    while i < index {
+        if !frame_removed(edits, i) { at += 1u32 }
+        i += 1u32
+    }
+    .Some(at)
+}
+
+/// Índice da origem dono do quadro efetivo `effective` (o inverso).
+pub fn source_index_of(edits: [mudae_crop.core.FrameEdit], total: u32, effective: u32) -> Option<u32> {
+    let seen: u32 = 0u32
+    let i: u32 = 0u32
+    while i < total {
+        if !frame_removed(edits, i) {
+            if seen == effective { return .Some(i) }
+            seen += 1u32
+        }
+        i += 1u32
+    }
+    .None
+}

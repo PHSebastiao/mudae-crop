@@ -690,6 +690,13 @@ pub enum Key {
     ChestCheckPost,
     ChestSensitive,
     ChestConfirmNothing,
+    // --- grade de quadros (issue #50) ---
+    FramesGridRemove,
+    FramesGridRestore,
+    FramesGridDuration,
+    FramesGridSelected,
+    FramesGridShiftHint,
+    FramesGridRemoved,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1379,5 +1386,12 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ChestCheckPost)
     keys.push(Key.ChestSensitive)
     keys.push(Key.ChestConfirmNothing)
+    // --- grade de quadros (issue #50) ---
+    keys.push(Key.FramesGridRemove)
+    keys.push(Key.FramesGridRestore)
+    keys.push(Key.FramesGridDuration)
+    keys.push(Key.FramesGridSelected)
+    keys.push(Key.FramesGridShiftHint)
+    keys.push(Key.FramesGridRemoved)
     keys
 }

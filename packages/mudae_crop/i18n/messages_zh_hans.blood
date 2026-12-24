@@ -686,5 +686,12 @@ priv fn zh_hans(key: Key) -> str {
         .ChestCheckPost => "检查发布",
         .ChestSensitive => "敏感内容",
         .ChestConfirmNothing => "已检查发布“{postId}”：没有出现新图片。仍未确认。",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "删除",
+        .FramesGridRestore => "恢复",
+        .FramesGridDuration => "时长",
+        .FramesGridSelected => "已选 {count} 帧",
+        .FramesGridShiftHint => "Shift+点击选择范围",
+        .FramesGridRemoved => "已删除",
     }
 }

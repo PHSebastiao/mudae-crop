@@ -46,8 +46,16 @@ pub enum Msg {
     /// Redução da taxa do vídeo (issue #53): degraus da escada do anim.
     VideoFpsDown
     VideoFpsUp
-    /// O botão Quadros: gancho do painel de quadros do ticket #50.
+    /// O botão Quadros: abre/fecha a grade de quadros (issue #50).
     ToggleFramesGrid
+    /// Grade de quadros (issue #50): clique/Shift/roda sobre a grade.
+    FramesGridInput(ui.InputEvent)
+    /// Ações da grade sobre a seleção, executadas no laço com o relógio
+    /// (remover, retomar, duração −/+): só marcam o pedido aqui.
+    FrameRemoveSelected
+    FrameRestoreSelected
+    FrameDelayDown
+    FrameDelayUp
     /// Entrada crua do palco do bloco (ponteiro, roda), via `View.on_input`.
     TileInput(ui.InputEvent)
     /// Tecla de recorte (setas, +/-, R, C, Esc), via `View.on_key` no palco focado.
@@ -114,6 +122,9 @@ pub enum TilePhase {
 /// bloco renderiza cada quadro pedido pela mesma porta da prévia parada.
 pub struct AnimTile {
     pub merged: Vec<mudae_crop.anim.MergedInfo>
+    /// Lista unida da origem, como o índice entregou (a grade edita sobre
+    /// ela; `merged` é a lista efetiva, já sem os removidos).
+    pub source_merged: Vec<mudae_crop.anim.MergedInfo>
     pub delays: Vec<u32>
     pub loop_count: Option<u32>
     pub timeline: mudae_crop.anim.Timeline
@@ -403,6 +414,11 @@ pub struct State {
     pub video_fps_up_requested: bool
     pub video_fps_down_requested: bool
     pub frames_grid_requested: bool
+    /// Grade de quadros (issue #50): estado puro da seleção/rolagem e o
+    /// pedido de ação sobre a seleção (1 remover, 2 retomar, 3/4 duração),
+    /// executado no laço com o relógio.
+    pub grid: mudae_crop.frames_grid.GridState
+    pub grid_action_requested: u8
     /// Texto vivo da barra de caminho do topo.
     pub path_text: str
     /// Fila de tarefas com bilhete de geração.
@@ -476,6 +492,8 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         video_fps_up_requested: false,
         video_fps_down_requested: false,
         frames_grid_requested: false,
+        grid: mudae_crop.frames_grid.GridState.new(),
+        grid_action_requested: 0u8,
         path_text: "",
         queue: mudae_crop.queue.TaskQueue.new(1u64),
         tile: .None,
@@ -552,6 +570,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .VideoFpsUp => s.video_fps_up_requested = true,
         .VideoFpsDown => s.video_fps_down_requested = true,
         .ToggleFramesGrid => s.frames_grid_requested = true,
+        .FramesGridInput(ev) => handle_frames_grid_input(mut s, ev),
+        .FrameRemoveSelected => s.grid_action_requested = 1u8,
+        .FrameRestoreSelected => s.grid_action_requested = 2u8,
+        .FrameDelayDown => s.grid_action_requested = 3u8,
+        .FrameDelayUp => s.grid_action_requested = 4u8,
         .SubmitPath => s.path_submit_requested = true,
         .PathChanged(text) => s.path_text = text,
         .TileInput(ev) => handle_tile_input(mut s, ev),
@@ -1812,9 +1835,10 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.est_kind = 0u8
                     // A prévia da importação é a primeira a subir: seq 1.
                     tile.crop_applied_seq += 1u64
-                    // GIF animado: os bytes ficam para decodificar os
-                    // próximos quadros (issue #49); parada é liberada.
-                    if !(kind is .Gif) {
+                    // Animado (GIF/WebP/APNG): os bytes ficam para
+                    // decodificar os próximos quadros (issues #49/#50);
+                    // parada é liberada.
+                    if !(kind is .Gif) && !(kind is .Webp) && !(kind is .Apng) {
                         tile.source_bytes = []
                         tile.has_bytes = false
                     }
@@ -1847,8 +1871,10 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             cache.insert(0u32, tile.preview_pixels.clone())
                         }
                         tile.preview_frame = 0u32
+                        let source_merged: Vec<mudae_crop.anim.MergedInfo> = merged.clone()
                         tile.anim = .Some(AnimTile {
                             merged,
+                            source_merged,
                             delays,
                             loop_count,
                             timeline,
@@ -1884,8 +1910,10 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             cache.insert(0u32, tile.preview_pixels.clone())
                         }
                         tile.preview_frame = 0u32
+                        let source_merged_video: Vec<mudae_crop.anim.MergedInfo> = merged.clone()
                         tile.anim = .Some(AnimTile {
                             merged,
+                            source_merged: source_merged_video,
                             delays,
                             loop_count: .None,
                             timeline,
@@ -2116,6 +2144,7 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
                             let anim = anim
                             anim.fps_milli = target
                             anim.merged = index.merged
+                            anim.source_merged = anim.merged.clone()
                             anim.delays = delays
                             anim.trim_start = 0u32
                             anim.trim_end = if index.frame_count > 0u32 { index.frame_count - 1u32 } else { 0u32 }
@@ -2131,6 +2160,7 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
                             let player = anim.player
                             player.seek_frame(anim.timeline, 0u32, now_ms)
                             anim.player = player
+                            tile.doc.frame_edits = []
                             tile.anim = .Some(anim)
                             tile.est_dirty = true
                         } else {
@@ -2249,6 +2279,396 @@ pub fn anim_mark_pending(mut s: State, frame: u32) {
             s.tile = .Some(tile)
         },
         .None => {}
+    }
+}
+
+
+/// Total de quadros da grade: a lista da origem (`source_merged`); nos
+/// estados antigos sem ela, a lista efetiva é a única conhecida.
+priv fn frames_grid_total_of(anim: AnimTile) -> u32 {
+    if anim.source_merged.len() > 0u64 {
+        anim.source_merged.len().to_u32()
+    } else {
+        anim.merged.len().to_u32()
+    }
+}
+
+/// A lista da origem de um bloco animado (cópia para a grade redesenhar
+/// a efetiva sem tocar na lista guardada).
+priv fn frames_grid_source_of(anim: AnimTile) -> Vec<mudae_crop.anim.MergedInfo> {
+    if anim.source_merged.len() > 0u64 {
+        anim.source_merged.clone()
+    } else {
+        anim.merged.clone()
+    }
+}
+
+/// Abre/fecha a grade (botão Quadros, issue #50). Ao abrir, a seleção
+/// nasce no quadro que está na tela e a rolagem mostra ele.
+pub fn frames_grid_toggle(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let total = frames_grid_total_of(anim)
+                    let grid = s.grid
+                    grid.open = !grid.open
+                    if grid.open && total > 0u32 {
+                        let edits: Vec<mudae_crop.core.FrameEdit> = tile.doc.frame_edits.clone()
+                        let current: u32 = match mudae_crop.frames_grid.source_index_of(edits.view_of(), total, anim.displayed_frame) {
+                            .Some(index) => index,
+                            .None => 0u32,
+                        }
+                        let has_selection: bool = match grid.sel_lo {
+                            .Some(lo) => lo < total,
+                            .None => false,
+                        }
+                        if !has_selection {
+                            grid = mudae_crop.frames_grid.click(mut grid, current, false, total)
+                        }
+                        grid = mudae_crop.frames_grid.ensure_visible(mut grid, current)
+                        let max_row = mudae_crop.frames_grid.max_scroll_row(total)
+                        if grid.scroll_row > max_row { grid.scroll_row = max_row }
+                    }
+                    s.grid = grid
+                    tile.anim = .Some(anim)
+                },
+                .None => {
+                    let grid = s.grid
+                    grid.open = false
+                    s.grid = grid
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Entrada crua da grade: clique (com Shift, intervalo a partir da
+/// âncora) e roda (rola uma linha) sobre as células visíveis.
+pub fn handle_frames_grid_input(mut s: State, ev: ui.InputEvent) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let total = frames_grid_total_of(anim)
+                    let grid = s.grid
+                    match ev.kind {
+                        ui.InputKind.Down { button, .. } => {
+                            if button is .Left {
+                                match mudae_crop.frames_grid.cell_at(ev.x.to_f64(), ev.y.to_f64(), grid.scroll_row, total) {
+                                    .Some(index) => grid = mudae_crop.frames_grid.click(mut grid, index, ev.mods.shift, total),
+                                    .None => {}
+                                }
+                            }
+                        },
+                        ui.InputKind.Wheel { dy, .. } => {
+                            if dy > 0.0 {
+                                grid = mudae_crop.frames_grid.scroll_by(mut grid, 1i64, total)
+                            } else if dy < 0.0 {
+                                grid = mudae_crop.frames_grid.scroll_by(mut grid, -1i64, total)
+                            }
+                        },
+                        _ => {}
+                    }
+                    s.grid = grid
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Ações da grade sobre a seleção (1 remover, 2 retomar, 3/4 duração
+/// −/+10 ms), executadas no laço com o relógio. Cada uma vira
+/// `FrameEdit` no documento e redesenha a lista efetiva: a linha do
+/// tempo, o cache e o trecho nascem outra vez, do quadro 0 — remover
+/// todos é recusado (sempre fica ao menos um quadro).
+pub fn frames_grid_apply_action(mut s: State, action: u8, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let anim = anim
+                    let total = frames_grid_total_of(anim)
+                    if total == 0u32 {
+                        tile.anim = .Some(anim)
+                        s.tile = .Some(tile)
+                        return
+                    }
+                    let source = frames_grid_source_of(anim)
+                    let grid = s.grid
+                    let edit_now: Vec<mudae_crop.core.FrameEdit> = tile.doc.frame_edits.clone()
+                    let first_target: u32 = match grid.sel_lo {
+                        .Some(lo) => lo,
+                        .None => match grid.anchor {
+                            .Some(index) => index,
+                            .None => match mudae_crop.frames_grid.source_index_of(edit_now.view_of(), total, anim.displayed_frame) {
+                                .Some(index) => index,
+                                .None => 0u32,
+                            },
+                        },
+                    }
+                    let last_target: u32 = match grid.sel_hi {
+                        .Some(hi) => hi,
+                        .None => first_target,
+                    }
+                    let candidate: Vec<mudae_crop.core.FrameEdit> = edit_now.clone()
+                    if action == 1u8 {
+                        let at: u32 = first_target
+                        while at <= last_target {
+                            candidate = mudae_crop.frames_grid.with_remove(candidate.clone(), at)
+                            at += 1u32
+                        }
+                    } else if action == 2u8 {
+                        let at: u32 = first_target
+                        while at <= last_target {
+                            candidate = mudae_crop.frames_grid.with_restored(candidate.clone(), at)
+                            at += 1u32
+                        }
+                    } else if action == 3u8 || action == 4u8 {
+                        let base: u32 = mudae_crop.frames_grid.frame_delay(candidate.view_of(), first_target, source[first_target.to_u64()].delay_ms)
+                        let stepped: u64 = if action == 3u8 {
+                            if base > 10u32 { base.to_u64() - 10u64 } else { 0u64 }
+                        } else {
+                            base.to_u64() + 10u64
+                        }
+                        let target: u32 = mudae_crop.anim.normalize_delay_ms(std.num.clamp<u64>(stepped, 0u64, mudae_crop.anim.MAX_FRAME_MS.to_u64()).to_u32())
+                        let at: u32 = first_target
+                        while at <= last_target {
+                            candidate = mudae_crop.frames_grid.with_delay(candidate.clone(), at, target)
+                            at += 1u32
+                        }
+                    }
+                    let effective = mudae_crop.frames_grid.effective_merged(source.clone(), candidate.clone())
+                    if effective.len() == 0u64 {
+                        tile.anim = .Some(anim)
+                        s.tile = .Some(tile)
+                        return
+                    }
+                    tile.doc.frame_edits = candidate
+                    let anim = anim
+                    anim.merged = effective
+                    let delays: Vec<u32> = []
+                    for info in anim.merged.view_of() {
+                        delays.push(info.delay_ms)
+                    }
+                    anim.delays = delays
+                    anim.trim_start = 0u32
+                    anim.trim_end = (anim.merged.len() - 1u64).to_u32()
+                    anim.displayed_frame = 0u32
+                    anim.cache = mudae_crop.anim.FrameCache.default()
+                    if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
+                        let cache = anim.cache
+                        cache.insert(0u32, tile.preview_pixels.clone())
+                        anim.cache = cache
+                    }
+                    anim.pending = []
+                    let anim = anim_rebuild(move anim)
+                    let player = anim.player
+                    player.seek_frame(anim.timeline, 0u32, now_ms)
+                    anim.player = player
+                    tile.anim = .Some(anim)
+                    tile.est_dirty = true
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Cor média da miniatura desenhada na célula: a média dos pixels do
+/// quadro já no cache (as amostras da prévia renderizada); sem ele, o
+/// tom elevado do tema — a célula continua legível pelo número/duração.
+priv fn frames_thumb_color(anim: AnimTile, edits: [mudae_crop.core.FrameEdit], total: u32, index: u32) -> ui.Color {
+    match mudae_crop.frames_grid.effective_index(edits, total, index) {
+        .Some(effective) => {
+            match anim.cache.pixels(effective) {
+                .Some(px) => {
+                    if px.len() < 4u64 { return mudae_crop.theme.raised() }
+                    let step: u64 = 4004u64
+                    let at: u64 = 0u64
+                    let sum_r: u64 = 0u64
+                    let sum_g: u64 = 0u64
+                    let sum_b: u64 = 0u64
+                    let seen: u64 = 0u64
+                    while at + 3u64 < px.len() {
+                        if px[at + 3u64] > 0u8 {
+                            sum_r += px[at].to_u64()
+                            sum_g += px[at + 1u64].to_u64()
+                            sum_b += px[at + 2u64].to_u64()
+                            seen += 1u64
+                        }
+                        at += step
+                    }
+                    if seen == 0u64 { return mudae_crop.theme.raised() }
+                    let r: u32 = (sum_r / seen).to_u32()
+                    let g: u32 = (sum_g / seen).to_u32()
+                    let b: u32 = (sum_b / seen).to_u32()
+                    ui.Color.from_rgb((r << 16u32) | (g << 8u32) | b, 1.0)
+                },
+                .None => mudae_crop.theme.raised(),
+            }
+        },
+        .None => mudae_crop.theme.raised(),
+    }
+}
+
+/// Entrada da grade, ligada ao contêiner das células logo depois que
+/// ele fecha (molde do palco): as coordenadas chegam na origem da grade
+/// — é isso que `frames_grid.cell_at` espera — e clique/roda viram
+/// `FramesGridInput` para o estado.
+priv fn attach_frames_input(mut v: ui.View<Msg>) {
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let live = ev.kind is ui.InputKind.Down { .. }
+            || ev.kind is ui.InputKind.Wheel { .. }
+        if live { .Send(.FramesGridInput(ev)) } else { .Pass }
+    })
+}
+
+/// A grade de quadros (spec §12, issue #50): virtualizada — só as
+/// células da janela visível (`frames_grid.visible_range`, no máximo
+/// 24) são desenhadas, cada uma com miniatura (cor média do quadro no
+/// cache), número e duração; removidos aparecem marcados e podem ser
+/// retomados. Abaixo ficam remover/retomar e o passo da duração.
+priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.FrameEdit>, mut v: ui.View<Msg>) {
+    let total = frames_grid_total_of(anim)
+    if total == 0u32 { return }
+    let small_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let picked_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Center)
+        color: .Some(mudae_crop.theme.focus())
+    })
+    let removed_word = s.i18n.text(.FramesGridRemoved)
+    let duration_word = s.i18n.text(.FramesGridDuration)
+    let selected_text = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.FramesGridSelected).uint("count", mudae_crop.frames_grid.selected_count(s.grid)),
+    )
+    let (first, count) = mudae_crop.frames_grid.visible_range(total, s.grid.scroll_row)
+    let source: Vec<mudae_crop.anim.MergedInfo> = frames_grid_source_of(anim)
+    v.col("frames-grid", ui.Box {
+        w: .Fixed { pt: TILE_META_W }
+        h: .Hug
+        align: .Center
+        gap: 6.0
+    }) { mut v =>
+        v.text("frames-grid-title", s.i18n.text(.FramesTitle), meta_style)
+        v.text("frames-grid-selected", selected_text.clone(), meta_style)
+        v.text("frames-grid-hint", s.i18n.text(.FramesGridShiftHint), meta_style)
+        v.stack("frames-grid-stack", ui.Box {
+            w: .Fixed { pt: TILE_META_W }
+            h: .Hug
+        }) { mut v =>
+            v.col("frames-grid-cells", ui.Box {
+                w: .Fixed { pt: TILE_META_W }
+                h: .Hug
+                align: .Center
+                gap: 4.0
+            }) { mut v =>
+                let row: u64 = 0u64
+                while row < mudae_crop.frames_grid.GRID_MAX_ROWS {
+                    let row_start: u64 = first.to_u64() + row * mudae_crop.frames_grid.GRID_COLS
+                    if row_start < first.to_u64() + count {
+                        v.row("frames-grid-row-$row", ui.Box {
+                            w: .Fixed { pt: TILE_META_W }
+                            h: .Fixed { pt: mudae_crop.frames_grid.GRID_CELL_H }
+                            align: .Center
+                            gap: 4.0
+                        }) { mut v =>
+                            let col: u64 = 0u64
+                            while col < mudae_crop.frames_grid.GRID_COLS {
+                                let idx64: u64 = row_start + col
+                                if idx64 < first.to_u64() + count {
+                                    let index: u32 = idx64.to_u32()
+                                    let removed = mudae_crop.frames_grid.frame_removed(edits.view_of(), index)
+                                    let picked = mudae_crop.frames_grid.is_selected(s.grid, index)
+                                    let delay: u32 = mudae_crop.frames_grid.frame_delay(edits.view_of(), index, source[index.to_u64()].delay_ms)
+                                    let thumb = frames_thumb_color(anim, edits.view_of(), total, index)
+                                    let cell_style = if picked { picked_style } else { meta_style }
+                                    let label: str = if removed {
+                                        "#${index + 1u32} · $removed_word"
+                                    } else {
+                                        "#${index + 1u32} · ${delay} ms"
+                                    }
+                                    v.col("fg-cell-$idx64", ui.Box {
+                                        w: .Fixed { pt: mudae_crop.frames_grid.GRID_CELL_W }
+                                        h: .Fixed { pt: mudae_crop.frames_grid.GRID_CELL_H }
+                                        align: .Center
+                                        gap: 2.0
+                                    }) { mut v =>
+                                        v.canvas_static("fg-thumb-$idx64", ui.Size { w: mudae_crop.frames_grid.GRID_SWATCH_W, h: mudae_crop.frames_grid.GRID_SWATCH_H }, |mut c| {
+                                            paint_frames_thumb(mut c, mudae_crop.frames_grid.GRID_SWATCH_W, mudae_crop.frames_grid.GRID_SWATCH_H, thumb, picked, removed)
+                                        })
+                                        v.text("fg-label-$idx64", label.clone(), cell_style)
+                                    }
+                                }
+                                col += 1u64
+                            }
+                        }
+                    }
+                    row += 1u64
+                }
+            }
+            attach_frames_input(mut v)
+        }
+        v.row("frames-grid-tools", ui.Box {
+            w: .Fixed { pt: TILE_META_W }
+            h: .Hug
+            align: .Center
+            justify: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.button_box("frames-grid-remove", s.i18n.text(.FramesGridRemove), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRemoveSelected)
+            v.button_box("frames-grid-restore", s.i18n.text(.FramesGridRestore), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRestoreSelected)
+            v.button_box("frames-grid-delay-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayDown)
+            v.text("frames-grid-duration", duration_word.clone(), meta_style)
+            v.button_box("frames-grid-delay-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayUp)
+        }
+    }
+}
+
+/// Pinta a miniatura da célula: fundo elevado, a cor média do quadro na
+/// maior parte, contorno de foco na seleção e uma cruz no removido.
+priv fn paint_frames_thumb(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color, picked: bool, removed: bool) {
+    fill_rect(mut c, 0.0, 0.0, w, h, mudae_crop.theme.raised())
+    fill_rect(mut c, 3.0, 3.0, w - 6.0, h - 6.0, ink)
+    if picked {
+        let focus = mudae_crop.theme.focus()
+        stroke_line(mut c, 1.0, 1.0, w - 1.0, 1.0, 2.0, focus)
+        stroke_line(mut c, w - 1.0, 1.0, w - 1.0, h - 1.0, 2.0, focus)
+        stroke_line(mut c, w - 1.0, h - 1.0, 1.0, h - 1.0, 2.0, focus)
+        stroke_line(mut c, 1.0, h - 1.0, 1.0, 1.0, 2.0, focus)
+    }
+    if removed {
+        let danger = mudae_crop.theme.danger()
+        stroke_line(mut c, 4.0, 4.0, w - 4.0, h - 4.0, 2.0, danger)
+        stroke_line(mut c, w - 4.0, 4.0, 4.0, h - 4.0, 2.0, danger)
     }
 }
 
@@ -3201,8 +3621,21 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 v.button_box("tile-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, cancel_style, .CancelImport)
             },
         }
+        let grid_edits: Vec<mudae_crop.core.FrameEdit> = tile.doc.frame_edits.clone()
+        let grid_anim: Option<AnimTile> = match tile.anim {
+            .Some(anim) => .Some(anim.clone()),
+            .None => .None,
+        }
         match tile.anim {
             .Some(anim) => draw_timeline(s, anim, mut v),
+            .None => {}
+        }
+        match grid_anim {
+            .Some(anim) => {
+                if s.grid.open {
+                    draw_frames_grid(s, anim, grid_edits, mut v)
+                }
+            },
             .None => {}
         }
     }
@@ -3687,6 +4120,9 @@ pub struct AnimJob {
     /// trabalhador decodifica por janelas do trecho, na taxa e no
     /// tamanho que estes campos dizem.
     pub is_video: bool
+    /// Formato do produtor não-vídeo (issue #50): 0 GIF, 1 WebP animado,
+    /// 2 APNG — o trabalhador mantém o produtor do formato da geração.
+    pub anim_kind: u8
     pub video_path: str
     pub ffmpeg: str
     pub ffprobe: str
@@ -3713,6 +4149,8 @@ priv fn anim_worker(
     // Worker permanente (issue #49, molde da integração #46): laço com
     // recv_timeout + flag de parada, um fork só por sessão.
     let producer: Option<mudae_crop.anim.GifProducer> = .None
+    let webp_producer: Option<mudae_crop.anim.WebpProducer> = .None
+    let apng_producer: Option<mudae_crop.anim.ApngProducer> = .None
     let video_producer: Option<mudae_crop.anim.VideoProducer> = .None
     let cur_gen: u64 = 0u64
     loop {
@@ -3749,10 +4187,24 @@ priv fn anim_worker(
                         }
                         match loaded {
                             .Some(bytes) => {
-                                producer = .Some(mudae_crop.anim.GifProducer.new(move bytes))
+                                if job.anim_kind == 1u8 {
+                                    webp_producer = .Some(mudae_crop.anim.WebpProducer.new(move bytes))
+                                    producer = .None
+                                    apng_producer = .None
+                                } else if job.anim_kind == 2u8 {
+                                    apng_producer = .Some(mudae_crop.anim.ApngProducer.new(move bytes))
+                                    producer = .None
+                                    webp_producer = .None
+                                } else {
+                                    producer = .Some(mudae_crop.anim.GifProducer.new(move bytes))
+                                    webp_producer = .None
+                                    apng_producer = .None
+                                }
                             },
                             .None => {
                                 producer = .None
+                                webp_producer = .None
+                                apng_producer = .None
                             },
                         }
                     }
@@ -3841,51 +4293,86 @@ priv fn anim_worker(
                             },
                         }
                     } else {
-                    let taken: Option<mudae_crop.anim.GifProducer> = std.mem.replace(mut producer, .None)
-                    match taken {
-                        .Some(producer_in) => {
-                            let producer_in = producer_in
-                            let decoded: Option<mudae_crop.anim.RawFrame> = try {
-                                mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
-                            } catch {
-                                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
-                            }
-                            let src_w = producer_in.width
-                            let src_h = producer_in.height
-                            producer = .Some(producer_in)
-                            match decoded {
-                                .Some(raw) => {
-                                    if gen_is_current(live_gen, generation) {
-                                        let preview = mudae_crop.import.render_preview_pixels(
-                                            src_w,
-                                            src_h,
-                                            raw.pixels,
-                                            job.doc,
-                                            job.tex_w,
-                                            job.tex_h,
-                                        )
-                                        send_outcome(
-                                            sink,
-                                            .AnimFrame {
-                                                generation,
-                                                frame,
-                                                preview_w: preview.width,
-                                                preview_h: preview.height,
-                                                pixels: preview.pixels,
-                                            },
-                                            host,
-                                        )
+                        let decoded: Option<mudae_crop.anim.RawFrame> = .None
+                        let src_w: u32 = job.src_w
+                        let src_h: u32 = job.src_h
+                        if job.anim_kind == 1u8 {
+                            let taken_w: Option<mudae_crop.anim.WebpProducer> = std.mem.replace(mut webp_producer, .None)
+                            match taken_w {
+                                .Some(producer_in) => {
+                                    let producer_in = producer_in
+                                    decoded = try {
+                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
+                                    } catch {
+                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
                                     }
+                                    src_w = producer_in.width
+                                    src_h = producer_in.height
+                                    webp_producer = .Some(producer_in)
                                 },
-                                .None => {
-                                    send_outcome(sink, .AnimFailed { generation, frame }, host)
-                                },
+                                .None => {}
                             }
-                        },
-                        .None => {
-                            send_outcome(sink, .AnimFailed { generation, frame }, host)
-                        },
-                    }
+                        } else if job.anim_kind == 2u8 {
+                            let taken_a: Option<mudae_crop.anim.ApngProducer> = std.mem.replace(mut apng_producer, .None)
+                            match taken_a {
+                                .Some(producer_in) => {
+                                    let producer_in = producer_in
+                                    decoded = try {
+                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
+                                    } catch {
+                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+                                    }
+                                    src_w = producer_in.width
+                                    src_h = producer_in.height
+                                    apng_producer = .Some(producer_in)
+                                },
+                                .None => {}
+                            }
+                        } else {
+                            let taken_g: Option<mudae_crop.anim.GifProducer> = std.mem.replace(mut producer, .None)
+                            match taken_g {
+                                .Some(producer_in) => {
+                                    let producer_in = producer_in
+                                    decoded = try {
+                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
+                                    } catch {
+                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+                                    }
+                                    src_w = producer_in.width
+                                    src_h = producer_in.height
+                                    producer = .Some(producer_in)
+                                },
+                                .None => {}
+                            }
+                        }
+                        match decoded {
+                            .Some(raw) => {
+                                if gen_is_current(live_gen, generation) {
+                                    let preview = mudae_crop.import.render_preview_pixels(
+                                        src_w,
+                                        src_h,
+                                        raw.pixels,
+                                        job.doc,
+                                        job.tex_w,
+                                        job.tex_h,
+                                    )
+                                    send_outcome(
+                                        sink,
+                                        .AnimFrame {
+                                            generation,
+                                            frame,
+                                            preview_w: preview.width,
+                                            preview_h: preview.height,
+                                            pixels: preview.pixels,
+                                        },
+                                        host,
+                                    )
+                                }
+                            },
+                            .None => {
+                                send_outcome(sink, .AnimFailed { generation, frame }, host)
+                            },
+                        }
                     }
                 }
             },
@@ -3903,6 +4390,47 @@ priv fn worker_stopped(stop: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
         a.load(std.sync.Ordering.Acquire)
     })
     v == 1u64
+}
+
+/// O índice de uma origem animada pelo formato (issues #49/#50): GIF,
+/// WebP animado e APNG entregam o mesmo `AnimReady` à janela. Falha de
+/// leitura (inclui WebP parado e PNG comum) vira `None` — a prévia do
+/// primeiro quadro já está na tela como parada.
+priv fn animated_index_of(kind: mudae_crop.import.SourceKind, bytes: [u8]) -> Option<mudae_crop.anim.AnimIndex> {
+    match kind {
+        .Gif => {
+            let got: Option<mudae_crop.anim.AnimIndex> = try {
+                let index = mudae_crop.anim.index_gif(bytes)?
+                .Some(mudae_crop.anim.AnimIndex {
+                    width: index.width,
+                    height: index.height,
+                    raw_count: index.raw_count,
+                    merged: index.merged,
+                    loop_count: index.loop_count,
+                })
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+            }
+            got
+        },
+        .Webp => {
+            let got: Option<mudae_crop.anim.AnimIndex> = try {
+                .Some(mudae_crop.anim.index_webp(bytes)?)
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+            }
+            got
+        },
+        .Apng => {
+            let got: Option<mudae_crop.anim.AnimIndex> = try {
+                .Some(mudae_crop.anim.index_apng(bytes)?)
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+            }
+            got
+        },
+        .Png | .Jpeg | .Mp4 | .M4v | .Mov | .Webm | .Bmp | .Qoi => .None,
+    }
 }
 
 priv fn import_worker(
@@ -4200,15 +4728,12 @@ priv fn import_worker(
         },
         host,
     )
-    // GIF com mais de um quadro: mede o índice (uma passada, sem pixels) e
-    // avisa a janela — a linha do tempo nasce desse índice (issue #49).
-    if kind is .Gif && gen_is_current(live_gen, generation) {
-        let indexed: Option<mudae_crop.anim.GifIndex> = try {
-            .Some(mudae_crop.anim.index_gif(payload_keep.view_of())?)
-        } catch {
-            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
-        }
-        match indexed {
+    // Animação com mais de um quadro unido: mede o índice (uma passada) e
+    // avisa a janela — a linha do tempo nasce desse índice (GIF issue
+    // #49; WebP animado e APNG issue #50, mesma costura `AnimReady`).
+    let is_animated_kind: bool = kind is .Gif || kind is .Webp || kind is .Apng
+    if is_animated_kind && gen_is_current(live_gen, generation) {
+        match animated_index_of(kind, payload_keep.view_of()) {
             .Some(index) => {
                 if index.merged.len() > 1u64 && gen_is_current(live_gen, generation) {
                     send_outcome(
@@ -5204,8 +5729,15 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 changed = true
             }
             if state.frames_grid_requested {
-                // Gancho do painel de quadros (#50): por ora só consome.
                 state.frames_grid_requested = false
+                frames_grid_toggle(mut state)
+                changed = true
+            }
+            if state.grid_action_requested != 0u8 {
+                let grid_action: u8 = state.grid_action_requested
+                state.grid_action_requested = 0u8
+                frames_grid_apply_action(mut state, grid_action, anim_now_ms)
+                changed = true
             }
             if changed {
                 let gen_now = state.queue.generation
@@ -5473,9 +6005,22 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                             },
                             .None => 0u32,
                         }
+                        let job_anim_kind: u8 = match state.tile {
+                            .Some(tile) => {
+                                let kind_now = tile.kind
+                                if kind_now is .Some(.Webp) { 1u8 } else if kind_now is .Some(.Apng) { 2u8 } else { 0u8 }
+                            },
+                            .None => 0u8,
+                        }
                         let job_frame_count: u32 = match state.tile {
                             .Some(tile) => match tile.anim {
-                                .Some(anim) => anim.merged.len().to_u32(),
+                                .Some(anim) => {
+                                    if anim.is_video && anim.source_merged.len() > 0u64 {
+                                        anim.source_merged.len().to_u32()
+                                    } else {
+                                        anim.merged.len().to_u32()
+                                    }
+                                },
                                 .None => 0u32,
                             },
                             .None => 0u32,
@@ -5499,6 +6044,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                             tex_w: preview_pixel_size(sh).0,
                             tex_h: preview_pixel_size(sh).1,
                             is_video: job_is_video,
+                            anim_kind: job_anim_kind,
                             video_path: job_video_path,
                             ffmpeg: job_ffmpeg,
                             ffprobe: job_ffprobe,

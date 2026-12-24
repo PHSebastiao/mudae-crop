@@ -1,0 +1,285 @@
+/// Testes do leitor de APNG (issue #50): fábrica em Blood (PNGs sólidos
+/// do `png_encode` do `image` remontados como APNG à mão, com CRC
+/// calculado aqui), composição/descarte, imagem padrão fora da animação,
+/// salto pelo ponto de retomada e dados hostis.
+namespace mudae_crop.anim
+
+/// CRC-32 da fábrica (independente do do leitor, de propósito).
+priv fn apng_test_crc(data: [u8]) -> u32 {
+    let crc: u32 = 0xffffffffu32
+    let i: u64 = 0u64
+    while i < data.len() {
+        crc = crc ^ data[i].to_u32()
+        let bit: u32 = 0u32
+        while bit < 8u32 {
+            if crc & 1u32 != 0u32 {
+                crc = (crc >> 1u32) ^ 0xedb88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+            bit += 1u32
+        }
+        i += 1u64
+    }
+    crc ^ 0xffffffffu32
+}
+
+priv fn apng_test_push_be32(mut out: Vec<u8>, value: u32) {
+    out.push(((value >> 24u32) & 0xffu32).to_u8())
+    out.push(((value >> 16u32) & 0xffu32).to_u8())
+    out.push(((value >> 8u32) & 0xffu32).to_u8())
+    out.push((value & 0xffu32).to_u8())
+}
+
+priv fn apng_test_push_chunk(mut out: Vec<u8>, typ: [u8], payload: [u8]) {
+    apng_test_push_be32(mut out, payload.len().to_u32())
+    out.push_bytes(typ)
+    out.push_bytes(payload)
+    let crc_data: Vec<u8> = []
+    crc_data.push_bytes(typ)
+    crc_data.push_bytes(payload)
+    apng_test_push_be32(mut out, apng_test_crc(crc_data.view_of()))
+}
+
+priv fn apng_test_solid(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let p: u64 = 0u64
+    while p < pixels.len() {
+        pixels[p] = r
+        pixels[p + 1u64] = g
+        pixels[p + 2u64] = b
+        pixels[p + 3u64] = 255u8
+        p += 4u64
+    }
+    image.png_encode(image.Image { w, h, pixels })?
+}
+
+/// Os dados IDAT concatenados de um PNG parado (o miolo zlib de um quadro).
+priv fn apng_test_idat_of(png: [u8]) -> Vec<u8> {
+    let zlib: Vec<u8> = []
+    let at: u64 = 8u64
+    while at + 8u64 <= png.len() {
+        let len: u64 = png[at].to_u64() * 16777216u64 + png[at + 1u64].to_u64() * 65536u64 + png[at + 2u64].to_u64() * 256u64 + png[at + 3u64].to_u64()
+        let is_idat: bool = png[at + 4u64] == 73u8 && png[at + 5u64] == 68u8 && png[at + 6u64] == 65u8 && png[at + 7u64] == 84u8
+        if is_idat {
+            zlib.push_bytes(png[at + 8u64..at + 8u64 + len])
+        }
+        at = at + 12u64 + len
+    }
+    zlib
+}
+
+/// O payload de 26 bytes de um fcTL da fábrica.
+priv fn apng_test_fctl(seq: u32, w: u32, h: u32, x: u32, y: u32, num: u32, den: u32, dispose: u8, blend: u8) -> Vec<u8> {
+    let data: Vec<u8> = []
+    apng_test_push_be32(mut data, seq)
+    apng_test_push_be32(mut data, w)
+    apng_test_push_be32(mut data, h)
+    apng_test_push_be32(mut data, x)
+    apng_test_push_be32(mut data, y)
+    data.push(((num >> 8u32) & 0xffu32).to_u8())
+    data.push((num & 0xffu32).to_u8())
+    data.push(((den >> 8u32) & 0xffu32).to_u8())
+    data.push((den & 0xffu32).to_u8())
+    data.push(dispose)
+    data.push(blend)
+    data
+}
+
+priv fn apng_test_actl(num_frames: u32, plays: u32) -> Vec<u8> {
+    let data: Vec<u8> = []
+    apng_test_push_be32(mut data, num_frames)
+    apng_test_push_be32(mut data, plays)
+    data
+}
+
+/// APNG de 4 quadros sobre tela 4x2, com o primeiro quadro sendo a
+/// imagem padrão: vermelho, vermelho de novo (funde), azul 2x1 no topo
+/// direito que se descarta, branco 1x1 no canto de baixo.
+priv fn apng_sample() -> Vec<u8> fails { image.Error } {
+    let red = apng_test_solid(4u32, 2u32, 255u8, 0u8, 0u8)?
+    let blue = apng_test_solid(2u32, 1u32, 0u8, 0u8, 255u8)?
+    let white = apng_test_solid(1u32, 1u32, 255u8, 255u8, 255u8)?
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    // IHDR como veio no PNG do vermelho (25 bytes com comprimento e CRC).
+    out.push_bytes(red[8..33])
+    apng_test_push_chunk(mut out, b"acTL", apng_test_actl(4u32, 2u32).view_of())
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(0u32, 4u32, 2u32, 0u32, 0u32, 1u32, 10u32, 0u8, 0u8).view_of())
+    apng_test_push_chunk(mut out, b"IDAT", apng_test_idat_of(red.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(1u32, 4u32, 2u32, 0u32, 0u32, 1u32, 10u32, 0u8, 0u8).view_of())
+    // O segundo quadro vem em dois fdAT de propósito.
+    let zlib1 = apng_test_idat_of(red.view_of())
+    let half: u64 = zlib1.len() / 2u64
+    let fd1: Vec<u8> = []
+    apng_test_push_be32(mut fd1, 2u32)
+    fd1.push_bytes(zlib1[0..half])
+    apng_test_push_chunk(mut out, b"fdAT", fd1.view_of())
+    let fd2: Vec<u8> = []
+    apng_test_push_be32(mut fd2, 3u32)
+    fd2.push_bytes(zlib1[half..zlib1.len()])
+    apng_test_push_chunk(mut out, b"fdAT", fd2.view_of())
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(4u32, 2u32, 1u32, 2u32, 0u32, 1u32, 20u32, 1u8, 1u8).view_of())
+    let fd3: Vec<u8> = []
+    apng_test_push_be32(mut fd3, 5u32)
+    fd3.push_bytes(apng_test_idat_of(blue.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fdAT", fd3.view_of())
+    // Denominador 0 = 100 (1/100 s = 10 ms, normalizado para 20).
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(6u32, 1u32, 1u32, 0u32, 1u32, 1u32, 0u32, 0u8, 0u8).view_of())
+    let fd4: Vec<u8> = []
+    apng_test_push_be32(mut fd4, 7u32)
+    fd4.push_bytes(apng_test_idat_of(white.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fdAT", fd4.view_of())
+    apng_test_push_chunk(mut out, b"IEND", b"")
+    out
+}
+
+/// APNG em que a imagem padrão (amarela) NÃO faz parte da animação:
+/// o primeiro quadro entregue é o vermelho do primeiro fdAT.
+priv fn apng_poster_sample() -> Vec<u8> fails { image.Error } {
+    let yellow = apng_test_solid(4u32, 2u32, 255u8, 255u8, 0u8)?
+    let red = apng_test_solid(4u32, 2u32, 255u8, 0u8, 0u8)?
+    let blue = apng_test_solid(4u32, 2u32, 0u8, 0u8, 255u8)?
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    out.push_bytes(yellow[8..33])
+    apng_test_push_chunk(mut out, b"acTL", apng_test_actl(2u32, 0u32).view_of())
+    apng_test_push_chunk(mut out, b"IDAT", apng_test_idat_of(yellow.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(0u32, 4u32, 2u32, 0u32, 0u32, 1u32, 10u32, 0u8, 0u8).view_of())
+    let fd1: Vec<u8> = []
+    apng_test_push_be32(mut fd1, 1u32)
+    fd1.push_bytes(apng_test_idat_of(red.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fdAT", fd1.view_of())
+    apng_test_push_chunk(mut out, b"fcTL", apng_test_fctl(2u32, 4u32, 2u32, 0u32, 0u32, 1u32, 10u32, 0u8, 0u8).view_of())
+    let fd2: Vec<u8> = []
+    apng_test_push_be32(mut fd2, 3u32)
+    fd2.push_bytes(apng_test_idat_of(blue.view_of()).view_of())
+    apng_test_push_chunk(mut out, b"fdAT", fd2.view_of())
+    apng_test_push_chunk(mut out, b"IEND", b"")
+    out
+}
+
+priv fn apng_index_fails(bytes: [u8]) -> bool {
+    let failed = try {
+        let _ = index_apng(bytes)?
+        false
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => true,
+    }
+    failed
+}
+
+priv fn apng_pixel(frame: RawFrame, x: u32, y: u32, w: u32) -> (u8, u8, u8, u8) {
+    let at: u64 = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+    (frame.pixels[at], frame.pixels[at + 1u64], frame.pixels[at + 2u64], frame.pixels[at + 3u64])
+}
+
+test "APNG da fábrica: índice une iguais, guarda repetições e trata denominador 0" {
+    let bytes = apng_sample()?
+    let index = index_apng(bytes.view_of())?
+    assert index.width == 4u32
+    assert index.height == 2u32
+    assert index.raw_count == 4u32
+    assert index.loop_count == .Some(2u32)
+    assert index.merged.len() == 3u64
+    assert index.merged[0].delay_ms == 200u32
+    assert index.merged[0].source_count == 2u32
+    assert index.merged[1].delay_ms == 50u32
+    assert index.merged[1].source_start == 2u32
+    // 1/0 vira 1/100 = 10 ms, que a grade prende no mínimo de 20.
+    assert index.merged[2].delay_ms == 20u32
+}
+
+test "APNG reproduz com composição e descarte, e o salto entrega o mesmo quadro" {
+    let bytes = apng_sample()?
+    let producer = ApngProducer.new(bytes.clone())
+    let f2 = decode_at(mut producer, 2u32)?
+    let f3 = decode_at(mut producer, 3u32)?
+    match f2 {
+        .Some(fr) => {
+            assert apng_pixel(fr, 2u32, 0u32, 4u32) == (0u8, 0u8, 255u8, 255u8)
+            assert apng_pixel(fr, 0u32, 0u32, 4u32) == (255u8, 0u8, 0u8, 255u8)
+        },
+        .None => assert false,
+    }
+    match f3 {
+        .Some(fr) => {
+            // O azul se descartou para o fundo transparente.
+            assert apng_pixel(fr, 2u32, 0u32, 4u32) == (0u8, 0u8, 0u8, 0u8)
+            assert apng_pixel(fr, 0u32, 1u32, 4u32) == (255u8, 255u8, 255u8, 255u8)
+            assert apng_pixel(fr, 1u32, 1u32, 4u32) == (255u8, 0u8, 0u8, 255u8)
+        },
+        .None => assert false,
+    }
+    let jumped = decode_apng_frame_at(bytes.clone(), 2u32)?
+    match jumped {
+        .Some(fr) => assert apng_pixel(fr, 3u32, 0u32, 4u32) == (0u8, 0u8, 255u8, 255u8),
+        .None => assert false,
+    }
+    match decode_apng_frame_at(bytes.clone(), 9u32)? {
+        .Some(_) => assert false,
+        .None => {}
+    }
+}
+
+test "imagem padrão fora da animação não entra como quadro" {
+    let bytes = apng_poster_sample()?
+    let index = index_apng(bytes.view_of())?
+    assert index.raw_count == 2u32
+    let producer = ApngProducer.new(bytes.clone())
+    let f0 = decode_at(mut producer, 0u32)?
+    let f1 = decode_at(mut producer, 1u32)?
+    match f0 {
+        .Some(fr) => assert apng_pixel(fr, 0u32, 0u32, 4u32) == (255u8, 0u8, 0u8, 255u8),
+        .None => assert false,
+    }
+    match f1 {
+        .Some(fr) => assert apng_pixel(fr, 0u32, 0u32, 4u32) == (0u8, 0u8, 255u8, 255u8),
+        .None => assert false,
+    }
+}
+
+test "dados hostis não quebram o leitor de APNG" {
+    let good = apng_sample()?
+    let empty: Vec<u8> = []
+    assert apng_index_fails(empty.view_of())
+    assert apng_index_fails(b"\x89PNG\r\n\x1a\n")
+    assert apng_index_fails(b"esta nao e uma imagem de verdade, so texto qualquer aqui dentro")
+    // Aleatório determinístico com a assinatura certa.
+    let random: Vec<u8> = Vec.filled(512u64, 0u8)
+    random.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let i: u64 = 8u64
+    let seed: u64 = 99991u64
+    while i < random.len() {
+        seed = (seed * 1103515245u64 + 12345u64) & 0xffffffffu64
+        random[i] = ((seed >> 16u64) & 0xffu64).to_u8()
+        i += 1u64
+    }
+    assert apng_index_fails(random.view_of())
+    // Truncamentos: ou falha limpo, ou índice são mais curto.
+    let cuts: [u64; 6] = [10u64, 20u64, 33u64, 50u64, 80u64, 120u64]
+    for cut in cuts {
+        let at: u64 = if cut < good.len() { cut } else { good.len() }
+        let piece: Vec<u8> = good[0..at].to_vec()
+        let failed = apng_index_fails(piece.view_of())
+        if !failed {
+            let index = index_apng(piece.view_of())?
+            assert index.raw_count >= 1u32
+        }
+    }
+    // Contagem do acTL mentindo (9 quadros anunciados, 4 fcTL).
+    let lying: Vec<u8> = good.clone()
+    // acTL: assinatura(8) + IHDR(25) + comprimento/tipo(8) + dado.
+    lying[44u64] = 9u8
+    assert apng_index_fails(lying.view_of())
+    // Largura do IHDR gigante estoura o teto de pixels.
+    let giant: Vec<u8> = good.clone()
+    giant[16u64] = 0xffu8
+    giant[17u64] = 0xffu8
+    giant[18u64] = 0xffu8
+    giant[19u64] = 0xffu8
+    assert apng_index_fails(giant.view_of())
+    // PNG parado (sem acTL) não é APNG.
+    let still = apng_test_solid(4u32, 2u32, 10u8, 20u8, 30u8)?
+    assert apng_index_fails(still.view_of())
+}

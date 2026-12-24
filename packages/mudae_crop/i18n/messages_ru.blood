@@ -686,5 +686,12 @@ priv fn ru(key: Key) -> str {
         .ChestCheckPost => "Проверить публикацию",
         .ChestSensitive => "Чувствительный контент",
         .ChestConfirmNothing => "Публикация \"{postId}\" проверена: новое изображение не появилось. Она всё ещё не подтверждена.",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "Удалить",
+        .FramesGridRestore => "Вернуть",
+        .FramesGridDuration => "Длительность",
+        .FramesGridSelected => "Выбрано: {count}",
+        .FramesGridShiftHint => "Shift+клик выбирает диапазон",
+        .FramesGridRemoved => "удалён",
     }
 }

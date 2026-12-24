@@ -13,8 +13,8 @@
 ///   Reproduzir em sequência custa um `gif_next` por quadro; pular usa os
 ///   pontos de retomada a cada 16 (`decode_at` em `cache.blood`).
 ///
-/// WebP animado e APNG são o ticket #50 — entrarão como outros produtores
-/// atrás da mesma costura `SequentialProducer`.
+/// WebP animado e APNG (ticket #50) são outros produtores atrás da
+/// mesma costura `SequentialProducer`, em `webp.blood`/`apng.blood`.
 namespace mudae_crop.anim
 
 /// Informação de um quadro unido, sem pixels: onde começa na origem,

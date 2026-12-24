@@ -1,0 +1,187 @@
+/// Costura comum dos leitores de contêiner (issue #50): WebP animado e
+/// APNG. Os dois são arquivos de pedaços (chunks) com quadros menores que
+/// se compõem sobre uma tela do tamanho da animação — este arquivo guarda
+/// a leitura dos inteiros dos cabeçalhos, a composição do retângulo de um
+/// quadro sobre a tela (sobrescrever ou alpha-sobre) e a limpeza do
+/// retângulo no descarte, tudo com conferência de limites antes de tocar
+/// nos bytes: arquivo hostil (truncado, comprimento mentiroso, aleatório)
+/// vira `image.Error.Malformed`, nunca quebra o processo.
+///
+/// O índice comum (`AnimIndex`) tem o mesmo formato do índice do GIF —
+/// quadros unidos com iguais seguidos somando duração, já normalizada na
+/// grade — para a linha do tempo e o cache consumirem os três leitores
+/// sem saber qual deles os produziu.
+namespace mudae_crop.anim
+
+/// O índice completo de uma animação de contêiner, no formato do GIF.
+pub struct AnimIndex {
+    pub width: u32
+    pub height: u32
+    pub raw_count: u32
+    pub merged: Vec<MergedInfo>
+    pub loop_count: Option<u32>
+}
+
+priv const CONT_MALFORMED: image.Error = image.Error.Malformed
+
+/// Inteiro de 24 bits little-endian (WebP). O chamador já conferiu os
+/// limites do pedaço; aqui só o deslocamento dentro dele.
+priv fn cont_le24(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1u64].to_u32() << 8u32) | (bytes[at + 2u64].to_u32() << 16u32)
+}
+
+priv fn cont_le16(bytes: [u8], at: u64) -> u32 {
+    std.bytes.load_u16_le(bytes, at).to_u32()
+}
+
+priv fn cont_le32(bytes: [u8], at: u64) -> u32 {
+    std.bytes.load_u32_le(bytes, at)
+}
+
+priv fn cont_be32(bytes: [u8], at: u64) -> u32 {
+    std.bytes.load_u32_be(bytes, at)
+}
+
+priv fn cont_eq_at(bytes: [u8], at: u64, want: [u8]) -> bool {
+    if at + want.len() > bytes.len() { return false }
+    std.bytes.eq(bytes[at..at + want.len()], want)
+}
+
+/// Confere que largura × altura cabe no teto de pixels da origem; o
+/// produto é em u64 para não estourar com dimensão hostil.
+priv fn cont_check_pixels(width: u32, height: u32) -> bool {
+    if width == 0u32 || height == 0u32 { return false }
+    width.to_u64() * height.to_u64() <= mudae_crop.core.MAX_SOURCE_PIXELS
+}
+
+/// Composição "sobre" (alpha-over) de um pixel sobre o outro, em u32 por
+/// canal: fora = dentro + fora_do_fundo × (1 − alfa_dentro).
+priv fn cont_over_pixel(src_r: u32, src_g: u32, src_b: u32, src_a: u32, dst_r: u32, dst_g: u32, dst_b: u32, dst_a: u32) -> (u32, u32, u32, u32) {
+    if src_a == 255u32 { return (src_r, src_g, src_b, src_a) }
+    if src_a == 0u32 { return (dst_r, dst_g, dst_b, dst_a) }
+    let inv: u32 = 255u32 - src_a
+    let out_a: u32 = src_a + (dst_a * inv + 127u32) / 255u32
+    if out_a == 0u32 { return (0u32, 0u32, 0u32, 0u32) }
+    let denom: u32 = out_a * 255u32
+    let r: u32 = (src_r * src_a * 255u32 + dst_r * dst_a * inv + denom / 2u32) / denom
+    let g: u32 = (src_g * src_a * 255u32 + dst_g * dst_a * inv + denom / 2u32) / denom
+    let b: u32 = (src_b * src_a * 255u32 + dst_b * dst_a * inv + denom / 2u32) / denom
+    (r, g, b, out_a)
+}
+
+/// Compõe o retângulo de um quadro decodificado sobre a tela. Com
+/// `blend_over`, os pixels entram por alpha-over; sem ele, substituem
+/// a tela (inclusive o alfa). O chamador já conferiu que o retângulo
+/// cabe na tela e que `src` tem exatamente `fw × fh × 4` bytes.
+priv fn cont_compose_rect(mut canvas: Vec<u8>, canvas_w: u32, x: u32, y: u32, fw: u32, fh: u32, src: [u8], blend_over: bool) {
+    let row: u32 = 0u32
+    while row < fh {
+        let col: u32 = 0u32
+        while col < fw {
+            let src_at: u64 = (row.to_u64() * fw.to_u64() + col.to_u64()) * 4u64
+            let dst_at: u64 = ((y + row).to_u64() * canvas_w.to_u64() + (x + col).to_u64()) * 4u64
+            if blend_over {
+                let (r, g, b, a) = cont_over_pixel(
+                    src[src_at].to_u32(),
+                    src[src_at + 1u64].to_u32(),
+                    src[src_at + 2u64].to_u32(),
+                    src[src_at + 3u64].to_u32(),
+                    canvas[dst_at].to_u32(),
+                    canvas[dst_at + 1u64].to_u32(),
+                    canvas[dst_at + 2u64].to_u32(),
+                    canvas[dst_at + 3u64].to_u32(),
+                )
+                canvas[dst_at] = r.to_u8()
+                canvas[dst_at + 1u64] = g.to_u8()
+                canvas[dst_at + 2u64] = b.to_u8()
+                canvas[dst_at + 3u64] = a.to_u8()
+            } else {
+                canvas[dst_at] = src[src_at]
+                canvas[dst_at + 1u64] = src[src_at + 1u64]
+                canvas[dst_at + 2u64] = src[src_at + 2u64]
+                canvas[dst_at + 3u64] = src[src_at + 3u64]
+            }
+            col += 1u32
+        }
+        row += 1u32
+    }
+}
+
+/// Limpa o retângulo com uma cor (descarte para o fundo). Cor com alfa 0
+/// é o transparente do APNG.
+priv fn cont_clear_rect(mut canvas: Vec<u8>, canvas_w: u32, x: u32, y: u32, fw: u32, fh: u32, bg_r: u8, bg_g: u8, bg_b: u8, bg_a: u8) {
+    let row: u32 = 0u32
+    while row < fh {
+        let col: u32 = 0u32
+        while col < fw {
+            let dst_at: u64 = ((y + row).to_u64() * canvas_w.to_u64() + (x + col).to_u64()) * 4u64
+            canvas[dst_at] = bg_r
+            canvas[dst_at + 1u64] = bg_g
+            canvas[dst_at + 2u64] = bg_b
+            canvas[dst_at + 3u64] = bg_a
+            col += 1u32
+        }
+        row += 1u32
+    }
+}
+
+/// Guarda o retângulo da tela (descarte para o estado anterior do APNG).
+priv fn cont_save_rect(canvas: [u8], canvas_w: u32, x: u32, y: u32, fw: u32, fh: u32) -> Vec<u8> {
+    let saved: Vec<u8> = Vec.with_capacity_u8(fw.to_u64() * fh.to_u64() * 4u64)
+    let row: u32 = 0u32
+    while row < fh {
+        let from: u64 = ((y + row).to_u64() * canvas_w.to_u64() + x.to_u64()) * 4u64
+        saved.push_bytes(canvas[from..from + fw.to_u64() * 4u64])
+        row += 1u32
+    }
+    saved
+}
+
+/// Restaura um retângulo guardado por `cont_save_rect`.
+priv fn cont_restore_rect(mut canvas: Vec<u8>, canvas_w: u32, x: u32, y: u32, fw: u32, fh: u32, saved: [u8]) {
+    let row: u32 = 0u32
+    while row < fh {
+        let dst_at: u64 = ((y + row).to_u64() * canvas_w.to_u64() + x.to_u64()) * 4u64
+        let src_at: u64 = row.to_u64() * fw.to_u64() * 4u64
+        let col: u64 = 0u64
+        while col < fw.to_u64() * 4u64 {
+            canvas[dst_at + col] = saved[src_at + col]
+            col += 1u64
+        }
+        row += 1u32
+    }
+}
+
+/// Uma passada sequencial pelo produtor, unindo iguais, medindo o índice
+/// sem reter pixel além do quadro anterior. É o mesmo laço do índice do
+/// GIF, agora sobre a costura comum dos três leitores.
+pub fn index_from_producer<P: SequentialProducer>(mut p: P, width: u32, height: u32, loop_count: Option<u32>) -> AnimIndex fails { image.Error } {
+    let merged: Vec<MergedInfo> = []
+    let prev_pixels: Vec<u8> = []
+    let raw_count: u32 = 0u32
+    let done = false
+    while !done {
+        let step = p.producer_advance()?
+        match step {
+            .Some(frame) => {
+                let delay = normalize_delay_ms(frame.delay_ms)
+                let pixels: Vec<u8> = frame.pixels.clone()
+                if prev_pixels.len() > 0u64 && prev_pixels == pixels && merged.len() > 0u64 {
+                    let last: u64 = merged.len() - 1u64
+                    let summed = merged[last].delay_ms.to_u64() + delay.to_u64()
+                    merged[last].delay_ms = std.num.clamp<u64>(summed, 0u64, MAX_FRAME_MS.to_u64()).to_u32()
+                    merged[last].source_count += 1u32
+                } else {
+                    merged.push(MergedInfo { delay_ms: delay, source_start: raw_count, source_count: 1u32 })
+                }
+                prev_pixels = pixels
+                raw_count += 1u32
+            },
+            .None => {
+                done = true
+            },
+        }
+    }
+    if raw_count == 0u32 { fail CONT_MALFORMED }
+    AnimIndex { width, height, raw_count, merged, loop_count }
+}

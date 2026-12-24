@@ -6,9 +6,10 @@
 /// (`cache.blood`), e a linha do tempo com trecho, velocidade sobre o tempo
 /// acumulado e reprodução pelo relógio injetado (`timeline.blood`).
 ///
-/// Ficam para depois: leitores de WebP animado e APNG (#50, mesma costura
-/// `SequentialProducer`), vídeo via `ffprobe`/`ffmpeg` (#53) e o feedback
-/// de programa auxiliar ausente (§13, etapa 6).
+/// Issue #50: os leitores de WebP animado e APNG (`webp.blood`/
+/// `apng.blood`, sobre a costura comum de `container.blood`) produzem o
+/// mesmo índice e o mesmo produtor sequencial do GIF. Fica para depois
+/// o feedback de programa auxiliar ausente (§13, etapa 6).
 namespace mudae_crop.anim
 
 /// Duração mínima de um quadro na linha do tempo (spec §7).

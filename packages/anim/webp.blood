@@ -1,0 +1,263 @@
+/// Leitor de WebP animado (spec §7, issue #50).
+///
+/// O `image` do Blood decodifica um WebP parado (VP8/VP8L) e lê só o
+/// primeiro quadro do animado; aqui quem separa os quadros do contêiner
+/// é nosso: `VP8X`/`ANIM` dão a tela e as repetições, cada `ANMF` traz
+/// o retângulo, a duração e o quadro codificado (com `ALPH` antes do
+/// `VP8` quando há alfa separado). Cada quadro vira um WebP parado
+/// montado na mão — `VP8X` mínimo quando há `ALPH`, senão o pedaço de
+/// imagem como está — e é decodificado pelo `image`; a composição sobre
+/// a tela segue as flags do `ANMF` (misturar ou sobrescrever no quadro,
+/// descartar para a cor de fundo do `ANIM` depois dele).
+///
+/// Produtor sequencial como o do GIF: para a frente descarta quadros à
+/// medida que avança; para trás (ou no salto do ponto de retomada)
+/// reabre a tela do zero e avança até o ponto. Dado hostil — pedaço
+/// truncado, comprimento mentiroso, retângulo fora da tela, aleatório —
+/// vira `image.Error`, nunca acesso fora dos bytes. Os limites de cada
+/// conferência estão neste arquivo e no `probe` do pacote `image`
+/// (mesmas regras de cabeçalho), que é a fonte dos deslocamentos.
+namespace mudae_crop.anim
+
+/// O WebP é animado? Só o cabeçalho `VP8X`: bit de animação aceso num
+/// arquivo RIFF/WEBP são. Não valida o resto — quem chama de verdade é
+/// o índice, que decodifica tudo.
+pub fn webp_is_animated(bytes: [u8]) -> bool {
+    if bytes.len() < 21u64 { return false }
+    if !cont_eq_at(bytes, 0u64, b"RIFF") || !cont_eq_at(bytes, 8u64, b"WEBP") { return false }
+    if !cont_eq_at(bytes, 12u64, b"VP8X") { return false }
+    if cont_le32(bytes, 16u64) != 10u32 { return false }
+    bytes[20u64] & 0x02u8 != 0u8
+}
+
+/// Produtor sequencial de WebP animado: dono dos bytes, da tela corrente
+/// e do cursor no próximo `ANMF` a entregar.
+pub struct WebpProducer {
+    priv bytes: Vec<u8>
+    priv canvas: Vec<u8>
+    priv cursor: u32
+    priv next_at: u64
+    priv riff_end: u64
+    priv bg_r: u8
+    priv bg_g: u8
+    priv bg_b: u8
+    priv bg_a: u8
+    priv done: bool
+    priv opened: bool
+    pub width: u32
+    pub height: u32
+    pub loop_count: Option<u32>
+}
+
+pub fn WebpProducer.new(move bytes: Vec<u8>) -> WebpProducer {
+    WebpProducer {
+        bytes,
+        canvas: [],
+        cursor: 0u32,
+        next_at: 0u64,
+        riff_end: 0u64,
+        bg_r: 0u8,
+        bg_g: 0u8,
+        bg_b: 0u8,
+        bg_a: 255u8,
+        done: false,
+        opened: false,
+        width: 0u32,
+        height: 0u32,
+        loop_count: .None,
+    }
+}
+
+/// Emite um pedaço RIFF (tipo + comprimento + dados + preenchimento).
+priv fn webp_push_chunk(mut out: Vec<u8>, fourcc: [u8], payload: [u8]) {
+    out.push_bytes(fourcc)
+    let len: u32 = payload.len().to_u32()
+    out.push((len & 0xffu32).to_u8())
+    out.push(((len >> 8u32) & 0xffu32).to_u8())
+    out.push(((len >> 16u32) & 0xffu32).to_u8())
+    out.push(((len >> 24u32) & 0xffu32).to_u8())
+    out.push_bytes(payload)
+    if len & 1u32 == 1u32 { out.push(0u8) }
+}
+
+/// Monta o WebP parado de um quadro `ANMF`: com `ALPH`, um `VP8X` mínimo
+/// (alfa ligado, tela = retângulo) antes dos pedaços; sem ele, só o
+/// pedaço de imagem. O `RIFF` sai com o tamanho já fechado no fim.
+priv fn webp_frame_still(bytes: [u8], alph_at: u64, alph_len: u64, img_at: u64, img_len: u64, img_fourcc: [u8], fw: u32, fh: u32) -> Vec<u8> {
+    let still: Vec<u8> = []
+    still.push_bytes(b"RIFF")
+    still.push_bytes([0u8, 0u8, 0u8, 0u8])
+    still.push_bytes(b"WEBP")
+    if alph_len > 0u64 {
+        let vp8x: Vec<u8> = [0x10u8, 0u8, 0u8, 0u8]
+        let w1: u32 = fw - 1u32
+        let h1: u32 = fh - 1u32
+        vp8x.push((w1 & 0xffu32).to_u8())
+        vp8x.push(((w1 >> 8u32) & 0xffu32).to_u8())
+        vp8x.push(((w1 >> 16u32) & 0xffu32).to_u8())
+        vp8x.push((h1 & 0xffu32).to_u8())
+        vp8x.push(((h1 >> 8u32) & 0xffu32).to_u8())
+        vp8x.push(((h1 >> 16u32) & 0xffu32).to_u8())
+        webp_push_chunk(mut still, b"VP8X", vp8x.view_of())
+        webp_push_chunk(mut still, b"ALPH", bytes[alph_at..alph_at + alph_len])
+    }
+    webp_push_chunk(mut still, img_fourcc, bytes[img_at..img_at + img_len])
+    // Fecha o tamanho do RIFF: total menos os 8 bytes iniciais.
+    let total: u32 = still.len().to_u32()
+    let riff: u32 = total - 8u32
+    still[4u64] = (riff & 0xffu32).to_u8()
+    still[5u64] = ((riff >> 8u32) & 0xffu32).to_u8()
+    still[6u64] = ((riff >> 16u32) & 0xffu32).to_u8()
+    still[7u64] = ((riff >> 24u32) & 0xffu32).to_u8()
+    still
+}
+
+/// Lê o cabeçalho até o `ANIM` e zera a tela. Falha em qualquer
+/// divergência do contêiner (inclusive WebP parado, sem bit de animação).
+priv fn WebpProducer.producer_open(mut p: WebpProducer) fails { image.Error } {
+    let bytes: [u8] = p.bytes.view_of()
+    if bytes.len() < 20u64 { fail CONT_MALFORMED }
+    if !cont_eq_at(bytes, 0u64, b"RIFF") || !cont_eq_at(bytes, 8u64, b"WEBP") { fail CONT_MALFORMED }
+    let riff_size: u64 = cont_le32(bytes, 4u64).to_u64()
+    if riff_size < 12u64 || riff_size > bytes.len() - 8u64 { fail CONT_MALFORMED }
+    let riff_end: u64 = 8u64 + riff_size
+    if !cont_eq_at(bytes, 12u64, b"VP8X") { fail CONT_MALFORMED }
+    if cont_le32(bytes, 16u64) != 10u32 { fail CONT_MALFORMED }
+    if 30u64 > riff_end { fail CONT_MALFORMED }
+    let flags: u8 = bytes[20u64]
+    if flags & 0x02u8 == 0u8 { fail CONT_MALFORMED }
+    if flags & 0xc1u8 != 0u8 || bytes[21u64] != 0u8 || bytes[22u64] != 0u8 || bytes[23u64] != 0u8 { fail CONT_MALFORMED }
+    let w: u32 = cont_le24(bytes, 24u64) + 1u32
+    let h: u32 = cont_le24(bytes, 27u64) + 1u32
+    if !cont_check_pixels(w, h) { fail CONT_MALFORMED }
+    p.width = w
+    p.height = h
+    p.riff_end = riff_end
+    // O próximo pedaço depois do VP8X (10 bytes, sem preenchimento) é o ANIM.
+    let at: u64 = 30u64
+    if at + 8u64 > riff_end || !cont_eq_at(bytes, at, b"ANIM") { fail CONT_MALFORMED }
+    if cont_le32(bytes, at + 4u64) != 6u32 { fail CONT_MALFORMED }
+    let payload: u64 = at + 8u64
+    if payload + 6u64 > riff_end { fail CONT_MALFORMED }
+    // Cor de fundo gravada em B, G, R, A; repetições no fim do trecho.
+    p.bg_b = bytes[payload]
+    p.bg_g = bytes[payload + 1u64]
+    p.bg_r = bytes[payload + 2u64]
+    p.bg_a = bytes[payload + 3u64]
+    p.loop_count = .Some(cont_le16(bytes, payload + 4u64))
+    p.next_at = payload + 6u64
+    p.canvas = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    p.cursor = 0u32
+    p.done = false
+    p.opened = true
+}
+
+priv fn WebpProducer.producer_discard_to(mut p: WebpProducer, frame: u32) fails { image.Error } {
+    while p.cursor < frame && !p.done {
+        let _ = p.producer_advance()?
+    }
+}
+
+impl SequentialProducer for WebpProducer {
+    fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
+        let forward: bool = p.opened && p.cursor <= frame && !p.done
+        if forward {
+            p.producer_discard_to(frame)?
+        } else {
+            p.producer_open()?
+            p.producer_discard_to(frame)?
+        }
+    }
+
+    fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error } {
+        if !p.opened {
+            p.producer_open()?
+        }
+        if p.done { return .None }
+        let bytes: [u8] = p.bytes.view_of()
+        let at: u64 = p.next_at
+        if at >= p.riff_end {
+            p.done = true
+            return .None
+        }
+        if at + 8u64 > p.riff_end || !cont_eq_at(bytes, at, b"ANMF") { fail CONT_MALFORMED }
+        let len: u64 = cont_le32(bytes, at + 4u64).to_u64()
+        let payload: u64 = at + 8u64
+        if len <= 16u64 || payload + len > p.riff_end { fail CONT_MALFORMED }
+        let flags: u8 = bytes[payload + 15u64]
+        if flags & 0xfcu8 != 0u8 { fail CONT_MALFORMED }
+        let x: u32 = cont_le24(bytes, payload) * 2u32
+        let y: u32 = cont_le24(bytes, payload + 3u64) * 2u32
+        let fw: u32 = cont_le24(bytes, payload + 6u64) + 1u32
+        let fh: u32 = cont_le24(bytes, payload + 9u64) + 1u32
+        let duration: u32 = cont_le24(bytes, payload + 12u64)
+        if x.to_u64() + fw.to_u64() > p.width.to_u64() || y.to_u64() + fh.to_u64() > p.height.to_u64() { fail CONT_MALFORMED }
+        if !cont_check_pixels(fw, fh) { fail CONT_MALFORMED }
+        // Pedaços do quadro: um ALPH opcional e um VP8/VP8L, nessa ordem.
+        let frame_end: u64 = payload + len
+        let child_at: u64 = payload + 16u64
+        let alph_at: u64 = 0u64
+        let alph_len: u64 = 0u64
+        let img_at: u64 = 0u64
+        let img_len: u64 = 0u64
+        let img_is_vp8l = false
+        let found_image = false
+        while child_at < frame_end {
+            if child_at + 8u64 > frame_end { fail CONT_MALFORMED }
+            let child_len: u64 = cont_le32(bytes, child_at + 4u64).to_u64()
+            let child: u64 = child_at + 8u64
+            let padded: u64 = child_len + (child_len & 1u64)
+            if child + padded > frame_end { fail CONT_MALFORMED }
+            if !found_image && alph_len == 0u64 && cont_eq_at(bytes, child_at, b"ALPH") {
+                if child_len == 0u64 { fail CONT_MALFORMED }
+                alph_at = child
+                alph_len = child_len
+            } else if !found_image && (cont_eq_at(bytes, child_at, b"VP8 ") || cont_eq_at(bytes, child_at, b"VP8L")) {
+                if alph_len > 0u64 && cont_eq_at(bytes, child_at, b"VP8L") { fail CONT_MALFORMED }
+                img_at = child
+                img_len = child_len
+                img_is_vp8l = cont_eq_at(bytes, child_at, b"VP8L")
+                found_image = true
+            } else if found_image && (cont_eq_at(bytes, child_at, b"ALPH") || cont_eq_at(bytes, child_at, b"VP8 ") || cont_eq_at(bytes, child_at, b"VP8L")) {
+                fail CONT_MALFORMED
+            }
+            child_at = child + padded
+        }
+        if !found_image { fail CONT_MALFORMED }
+        let fourcc = if img_is_vp8l { b"VP8L" } else { b"VP8 " }
+        let still = webp_frame_still(bytes, alph_at, alph_len, img_at, img_len, fourcc, fw, fh)
+        let decoded = image.decode(still.view_of(), image.Caps { max_pixels: mudae_crop.core.MAX_SOURCE_PIXELS })?
+        if decoded.w != fw || decoded.h != fh { fail CONT_MALFORMED }
+        let blend_over: bool = flags & 0x02u8 == 0u8
+        cont_compose_rect(mut p.canvas, p.width, x, y, fw, fh, decoded.pixels.view_of(), blend_over)
+        let out: Vec<u8> = p.canvas.clone()
+        if flags & 0x01u8 != 0u8 {
+            cont_clear_rect(mut p.canvas, p.width, x, y, fw, fh, p.bg_r, p.bg_g, p.bg_b, p.bg_a)
+        }
+        p.next_at = payload + len + (len & 1u64)
+        p.cursor += 1u32
+        .Some(RawFrame { pixels: out, delay_ms: duration })
+    }
+}
+
+/// Decodifica o quadro de origem `target` de um WebP animado em memória,
+/// usando o ponto de retomada dele (reabre a tela e avança descartando).
+pub fn decode_webp_frame_at(move bytes: Vec<u8>, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let producer = WebpProducer.new(move bytes)
+    let frame = decode_at(mut producer, target)?
+    frame
+}
+
+/// Mede o WebP animado inteiro numa passada sequencial, sem reter pixel
+/// além do quadro anterior. Falha quando o arquivo não é um WebP animado
+/// são ou não tem quadro nenhum.
+pub fn index_webp(bytes: [u8]) -> AnimIndex fails { image.Error } {
+    let producer = WebpProducer.new(bytes.to_vec())
+    let opened = producer
+    opened.producer_seek(0u32)?
+    let w: u32 = opened.width
+    let h: u32 = opened.height
+    let loops: Option<u32> = opened.loop_count
+    let index = index_from_producer(mut opened, w, h, loops)?
+    index
+}

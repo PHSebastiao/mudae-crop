@@ -686,5 +686,12 @@ priv fn en(key: Key) -> str {
         .ChestCheckPost => "Check post",
         .ChestSensitive => "Sensitive content",
         .ChestConfirmNothing => "Post \"{postId}\" checked: no new image appeared. It is still unconfirmed.",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "Remove",
+        .FramesGridRestore => "Restore",
+        .FramesGridDuration => "Duration",
+        .FramesGridSelected => "{count} selected",
+        .FramesGridShiftHint => "Shift+click selects a range",
+        .FramesGridRemoved => "removed",
     }
 }

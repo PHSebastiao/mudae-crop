@@ -686,5 +686,12 @@ priv fn es(key: Key) -> str {
         .ChestCheckPost => "Comprobar publicación",
         .ChestSensitive => "Contenido sensible",
         .ChestConfirmNothing => "Publicación \"{postId}\" comprobada: no apareció ninguna imagen nueva. Sigue sin confirmarse.",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "Quitar",
+        .FramesGridRestore => "Restablecer",
+        .FramesGridDuration => "Duración",
+        .FramesGridSelected => "{count} seleccionado(s)",
+        .FramesGridShiftHint => "Mayús+clic selecciona un intervalo",
+        .FramesGridRemoved => "eliminado",
     }
 }

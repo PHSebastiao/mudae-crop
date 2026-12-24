@@ -686,5 +686,12 @@ priv fn ja(key: Key) -> str {
         .ChestCheckPost => "投稿を確認",
         .ChestSensitive => "センシティブなコンテンツ",
         .ChestConfirmNothing => "投稿「{postId}」を確認しました：新しい画像はありませんでした。まだ確認できていません。",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "削除",
+        .FramesGridRestore => "元に戻す",
+        .FramesGridDuration => "長さ",
+        .FramesGridSelected => "{count} 個選択中",
+        .FramesGridShiftHint => "Shift+クリックで範囲を選択",
+        .FramesGridRemoved => "削除済み",
     }
 }
