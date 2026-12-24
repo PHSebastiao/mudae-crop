@@ -666,6 +666,14 @@ pub enum Key {
     PanelsSwatchShare,
     PanelsSwatchShareWhite,
     PanelsUnavailable,
+    // --- otimizar GIF: painel do alvo (issue #52) ---
+    OptimizePanelBeforeAfter,
+    OptimizePanelCompressionColors,
+    OptimizePanelTargetMet,
+    OptimizePanelTargetMissed,
+    OptimizePanelNoTarget,
+    OptimizePanelShowBefore,
+    OptimizePanelShowAfter,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1331,5 +1339,13 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.PanelsSwatchShare)
     keys.push(Key.PanelsSwatchShareWhite)
     keys.push(Key.PanelsUnavailable)
+    // --- otimizar GIF: painel do alvo (issue #52) ---
+    keys.push(Key.OptimizePanelBeforeAfter)
+    keys.push(Key.OptimizePanelCompressionColors)
+    keys.push(Key.OptimizePanelTargetMet)
+    keys.push(Key.OptimizePanelTargetMissed)
+    keys.push(Key.OptimizePanelNoTarget)
+    keys.push(Key.OptimizePanelShowBefore)
+    keys.push(Key.OptimizePanelShowAfter)
     keys
 }

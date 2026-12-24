@@ -662,5 +662,13 @@ priv fn es(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Con una imagen lista, el borde y la paleta estarán aquí.",
+        // --- optimizar GIF: panel del objetivo (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "compresión {compression} · {colors} colores",
+        .OptimizePanelTargetMet => "objetivo alcanzado",
+        .OptimizePanelTargetMissed => "objetivo no alcanzado",
+        .OptimizePanelNoTarget => "sin objetivo",
+        .OptimizePanelShowBefore => "Mostrar antes",
+        .OptimizePanelShowAfter => "Mostrar después",
     }
 }

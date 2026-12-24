@@ -662,5 +662,13 @@ priv fn ja(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "画像の準備ができると、境界線とパレットがここに表示されます。",
+        // --- GIF 最適化: 目標パネル (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "圧縮 {compression} · {colors} 色",
+        .OptimizePanelTargetMet => "目標に到達",
+        .OptimizePanelTargetMissed => "目標に未到達",
+        .OptimizePanelNoTarget => "目標なし",
+        .OptimizePanelShowBefore => "変更前を表示",
+        .OptimizePanelShowAfter => "変更後を表示",
     }
 }

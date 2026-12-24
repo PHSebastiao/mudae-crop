@@ -1,0 +1,35 @@
+// --- otimizar GIF: painel do alvo (issue #52) ---
+/// Ponte do painel de otimização do GIF (`mudae_crop.gif`) para as chaves
+/// de tradução do app, no molde de `limits_map.blood`: o pacote do GIF
+/// carrega só os números e o estado do botão de alternância; quem monta
+/// as frases é o app.
+namespace mudae_crop.i18n
+
+/// O estado do alvo no painel: sem alvo quando desligado, senão alcançado
+/// ou não alcançado.
+pub fn optimize_target_key(panel: mudae_crop.gif.OptimizePanel) -> Key {
+    if panel.target_bytes == 0u64 { return Key.OptimizePanelNoTarget }
+    if panel.target_reached { return Key.OptimizePanelTargetMet }
+    Key.OptimizePanelTargetMissed
+}
+
+/// O rótulo do botão de alternância: oferece o lado que a prévia ainda
+/// não mostra.
+pub fn optimize_toggle_key(panel: mudae_crop.gif.OptimizePanel) -> Key {
+    if panel.showing_after { return Key.OptimizePanelShowBefore }
+    Key.OptimizePanelShowAfter
+}
+
+/// A linha de tamanho antes/depois, com os tamanhos já formatados.
+pub fn optimize_size_ref(before: str, after: str) -> TextRef {
+    TextRef.new(Key.OptimizePanelBeforeAfter)
+        .text("before", before)
+        .text("after", after)
+}
+
+/// A linha de compressão e cores usadas.
+pub fn optimize_compression_ref(panel: mudae_crop.gif.OptimizePanel) -> TextRef {
+    TextRef.new(Key.OptimizePanelCompressionColors)
+        .uint("compression", panel.compression.to_u64())
+        .uint("colors", panel.colors_used.to_u64())
+}

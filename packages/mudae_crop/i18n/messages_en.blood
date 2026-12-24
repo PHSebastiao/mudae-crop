@@ -662,5 +662,13 @@ priv fn en(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "With a ready image, border and palette live here.",
+        // --- optimize GIF: target panel (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "compression {compression} · {colors} colors",
+        .OptimizePanelTargetMet => "target reached",
+        .OptimizePanelTargetMissed => "target not reached",
+        .OptimizePanelNoTarget => "no target",
+        .OptimizePanelShowBefore => "Show before",
+        .OptimizePanelShowAfter => "Show after",
     }
 }

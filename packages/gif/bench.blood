@@ -78,6 +78,55 @@ pub fn bench_gif_encode_100f_450x700(mut b: std.perf.Bencher) -> u64 {
     bench_bytes_hash(last.view_of())
 }
 
+priv fn bench_opt_frames() -> Vec<InputFrame> {
+    let frames: Vec<InputFrame> = []
+    let f: u64 = 0u64
+    while f < 20u64 {
+        let w: u64 = 128u64
+        let h: u64 = 96u64
+        let data: Vec<u8> = Vec.with_capacity(w * h * 4u64)
+        let y: u64 = 0u64
+        while y < h {
+            let x: u64 = 0u64
+            while x < w {
+                data.push(((x * 2u64 + f * 3u64) % 256u64).to_u8())
+                data.push(((y * 2u64 + f) % 256u64).to_u8())
+                data.push((((x + y) / 2u64 + f * 2u64) % 256u64).to_u8())
+                data.push(255u8)
+                x += 1u64
+            }
+            y += 1u64
+        }
+        frames.push(InputFrame { pixels: data, delay_ms: 20u32 })
+        f += 1u64
+    }
+    frames
+}
+
+/// Busca pelo alvo em sequência sobre 20 quadros de 128×96 (issue #52):
+/// mede a escada inteira com validação por leitura de volta em cada
+/// candidato. Serial de propósito — a formal de 4 s com alvo (100 quadros
+/// de 450×700, 8 threads) fica para a issue #73; aqui o número honesto é
+/// o custo da busca num portão menor. O retorno é o hash dos bytes
+/// finais, nunca o número de iterações do Bencher.
+pub fn bench_gif_optimize_target_serial(mut b: std.perf.Bencher) -> u64 {
+    let frames = bench_opt_frames()
+    let view: [InputFrame] = frames.view_of()
+    let last: Vec<u8> = []
+    while b.step() {
+        let opts = OptimizeOptions { target_bytes: 20000u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+        let out: Vec<u8> = try {
+            gif_optimize_to_target(128u32, 96u32, view, opts)?.bytes
+        } catch {
+            EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => [],
+            OptimizeError.InvalidCandidate => [],
+        }
+        last = out
+        let _ = last.len().black_box()
+    }
+    bench_bytes_hash(last.view_of())
+}
+
 /// 100 quadros 450×700 com mapeamento e LZW em paralelo por faixas — é
 /// este o caminho da meta de 1,0 s com 8 threads.
 pub fn bench_gif_encode_100f_450x700_parallel(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {

@@ -662,5 +662,13 @@ priv fn ru(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Когда изображение будет готово, здесь появятся рамка и палитра.",
+        // --- оптимизация GIF: панель цели (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "сжатие {compression} · {colors} цветов",
+        .OptimizePanelTargetMet => "цель достигнута",
+        .OptimizePanelTargetMissed => "цель не достигнута",
+        .OptimizePanelNoTarget => "без цели",
+        .OptimizePanelShowBefore => "Показать до",
+        .OptimizePanelShowAfter => "Показать после",
     }
 }

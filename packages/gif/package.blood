@@ -4,9 +4,16 @@
 /// Issue #51: quantização para paleta global em Oklab (mediana por caixas
 /// sobre bins 5 bits/canal, com paleta própria por quadro quando o erro
 /// amostrado passa do limite), índices de um byte, menor retângulo mudado
-/// com transparência no resto, LZW e extensão de loop. Pontilhado e a
-/// escada de busca com perda são o ticket #52. `.Scheduler` é o único
-/// poder concedido, para mapear e comprimir quadros em paralelo.
+/// com transparência no resto, LZW e extensão de loop.
+///
+/// Issue #52: escada de busca pelo tamanho alvo em rodadas de até 4
+/// pontos (serial com reaproveitamento por número de cores, ou paralela
+/// pelas tarefas), pontilhado nenhum/ordenado de ruído azul fixo/difusão
+/// com o automático decidindo pelo degradê amostrado, LZW com perda por
+/// vizinhança de cor dentro da tolerância, validação de todo candidato
+/// por leitura de volta, painel antes/depois e estimativa por amostra de
+/// até 8 quadros. `.Scheduler` é o único poder concedido, para mapear e
+/// comprimir quadros em paralelo.
 Package {
     name: "mudae_crop.gif"
     version: "0.1.0"

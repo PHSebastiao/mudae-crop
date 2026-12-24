@@ -662,5 +662,13 @@ priv fn zh_hans(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "图像就绪后，边框和调色板将显示在这里。",
+        // --- GIF 优化: 目标面板 (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "压缩 {compression} · {colors} 色",
+        .OptimizePanelTargetMet => "已达到目标",
+        .OptimizePanelTargetMissed => "未达到目标",
+        .OptimizePanelNoTarget => "无目标",
+        .OptimizePanelShowBefore => "显示之前",
+        .OptimizePanelShowAfter => "显示之后",
     }
 }
