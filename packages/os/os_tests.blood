@@ -218,6 +218,53 @@ test "argumentos múltiplos do zenity e caminhos por linha" {
     assert paths_from_lines("").len() == 0u64
 }
 
+/// Portal falsa que escolhe: a cadeia para nela, sem reservas.
+priv layer MockNativeDialogsPortalOk: mudae_crop.os.NativeDialogs {
+    fn open_file_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn open_files_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Picked { path: "/tmp/da-portal.png" }
+    }
+
+    fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn choose_folder_portal(title: str) -> mudae_crop.os.PickResult {
+        let _ = title
+        .Unsupported
+    }
+}
+
+test "portal escolhe e encerra a cadeia sem chamar reservas (issue #72)" {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsPortalOk, MockRunnerNone, std.sys.Env.Test } {
+        std.sys.Env.Test.unset("MUDAE_CROP_NO_PORTAL")
+        let picked = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
+        match picked {
+            .Some(path) => assert path == "/tmp/da-portal.png",
+            .None => assert false,
+        }
+    }
+}
+
 test "portal e zenity falham, kdialog escolhe (cadeia da spec §13)" {
     provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerKdialogOnly, std.sys.Env.Test } {
         std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")

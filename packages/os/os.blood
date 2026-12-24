@@ -68,7 +68,7 @@ pub shareable service Runner {
 
 /// Diálogos do sistema. `None`/`[]` quer dizer que a pessoa cancelou
 /// (`open_files` nunca devolve lista vazia: sem escolha é `None`).
-pub service Dialogs {
+pub shareable service Dialogs {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError }
     /// Seleção múltipla de uma vez (O1/O7, issue #56): vários arquivos na
     /// mesma abertura do diálogo, na ordem escolhida.
@@ -160,6 +160,49 @@ pub extern service Native {
     fn filedrop_pending() -> i32 = "mudae_crop_os_filedrop_pending"
 
     fn filedrop_poll(mut out: [u8]) -> i32 = "mudae_crop_os_filedrop_poll"
+}
+
+/// As funções C de diálogo do `Native`, outra vez, num serviço
+/// `shareable` (molde do `HostPostSys` do app): o diálogo roda no
+/// trabalhador do app (issue #72), e o compilador proíbe o trabalhador
+/// de alcançar um `extern service` não-shareable. Estas funções são
+/// chamadas-concorrentes seguras por desenho — cada chamada monta a
+/// sua conexão COM/D-Bus, os buffers são de quem chama e
+/// o contador do portal só gera token, nunca estado compartilhado de
+/// sessão; o `filedrop_*` e os segredos ficam no `Native`, de fora.
+pub shareable extern service DialogNative {
+    fn dialog_open_file(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_file"
+
+    fn dialog_open_files(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_files"
+
+    fn dialog_open_file_portal(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_file_portal"
+
+    fn dialog_open_files_portal(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_files_portal"
+
+    fn dialog_choose_folder_portal(
+        title: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_choose_folder_portal"
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
@@ -356,7 +399,7 @@ pub enum PickResult {
 /// (no Windows, abre a janela do `IFileOpenDialog` e trava o runner).
 /// A camada viva delega ao `Native`; em teste, um fake responde
 /// `Unsupported` sem spawnar nem abrir janela alguma.
-pub service NativeDialogs {
+pub shareable service NativeDialogs {
     fn open_file_native(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn open_files_native(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
@@ -415,47 +458,48 @@ priv fn decode_pick_buffer_many(raw: std.bytes.Bytes, rc: i32) -> PickResult {
     .PickedMany { paths }
 }
 
-priv fn native_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+priv fn native_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { DialogNative } {
     let encoded = encode_extensions(extensions)
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-    let rc: i32 = Native.dialog_open_file(title, filter_label, encoded, mut dst)
+    let rc: i32 = DialogNative.dialog_open_file(title, filter_label, encoded, mut dst)
     decode_pick_buffer(raw, rc)
 }
 
-priv fn portal_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+priv fn portal_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { DialogNative } {
     let encoded = encode_extensions(extensions)
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-    let rc: i32 = Native.dialog_open_file_portal(title, filter_label, encoded, mut dst)
+    let rc: i32 = DialogNative.dialog_open_file_portal(title, filter_label, encoded, mut dst)
     decode_pick_buffer(raw, rc)
 }
 
-priv fn native_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+priv fn native_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { DialogNative } {
     let encoded = encode_extensions(extensions)
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-    let rc: i32 = Native.dialog_open_files(title, filter_label, encoded, mut dst)
+    let rc: i32 = DialogNative.dialog_open_files(title, filter_label, encoded, mut dst)
     decode_pick_buffer_many(raw, rc)
 }
 
-priv fn portal_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+priv fn portal_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { DialogNative } {
     let encoded = encode_extensions(extensions)
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-    let rc: i32 = Native.dialog_open_files_portal(title, filter_label, encoded, mut dst)
+    let rc: i32 = DialogNative.dialog_open_files_portal(title, filter_label, encoded, mut dst)
     decode_pick_buffer_many(raw, rc)
 }
 
-priv fn portal_folder_pick(title: str) -> PickResult needs { Native } {
+priv fn portal_folder_pick(title: str) -> PickResult needs { DialogNative } {
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
-    let rc: i32 = Native.dialog_choose_folder_portal(title, mut dst)
+    let rc: i32 = DialogNative.dialog_choose_folder_portal(title, mut dst)
     decode_pick_buffer(raw, rc)
 }
 
-/// Camada viva das tentativas em C: delega ao `Native` do sistema.
-pub layer NativeDialogs.Live: NativeDialogs needs { Native } {
+/// Camada viva das tentativas em C: delega ao `DialogNative` do sistema
+/// (o recorte shareable do `Native`, para o trabalhador poder chamá-la).
+pub layer NativeDialogs.Live: NativeDialogs needs { DialogNative } {
     fn open_file_native(title: str, filter_label: str, extensions: [str]) -> PickResult {
         native_open_pick(title, filter_label, extensions)
     }
@@ -667,9 +711,14 @@ priv fn remember_failure(
 }
 
 /// `MUDAE_CROP_NO_PORTAL` ligado pula a portal XDG e vai direto aos
-/// reservas. É também o que torna os testes da cadeia herméticos: a
-/// camada `Native` real responde "não suportado" sem sessão D-Bus, e com
-/// a env ligada nem chega a tentar abrir uma janela de verdade.
+/// reservas. Desde a #72 este atalho em Blood só guarda o caminho do
+/// Shelf (`OpenURI`, na thread da janela); a cadeia de diálogos não
+/// depende mais dele — o C da portal confere a mesma env (`getenv` em
+/// `mc_run_chooser`, devolvendo -2) e a cadeia segue para os reservas,
+/// para a camada poder rodar no trabalhador (o `Env` não é shareable
+/// e não alcança a tarefa). Nos testes, a
+/// camada `Native` real responde "não suportado" sem sessão D-Bus,
+/// então nem com a env desligada uma janela de verdade abre.
 pub fn portal_disabled() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("MUDAE_CROP_NO_PORTAL") {
         .Some(value) => !(value == "" || value == "0"),
@@ -682,15 +731,15 @@ pub fn portal_disabled() -> bool needs { std.sys.Env } {
 /// Cancelar em qualquer tentativa encerra a cadeia — reserva só entra
 /// quando a tentativa anterior nem chegou a abrir.
 ///
-/// Limitação registrada (issue #44, medida no acer): a tentativa da portal
-/// roda um loop GIO aninhado na thread do chamador, então a janela do app
-/// fica bloqueada enquanto o seletor está aberto — o compositor Wayland
-/// pode mostrar "o aplicativo não está respondendo" após o ping (no
-/// Hyprland do acer, dispensável em "Esperar"; a escolha conclui e o app
-/// retoma). Integrar a portal ao laço de eventos do Blood de forma
-/// assíncrona é trabalho futuro; os reservas são processos separados e
-/// não têm esse problema.
-pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
+/// Thread do chamador (issue #72): a tentativa da portal roda um loop
+/// GIO aninhado na thread que chama, então quem chama do laço da janela
+/// trava o app (o compositor Wayland marcava não-responsivo, issue #44).
+/// O app despacha o diálogo a um trabalhador permanente
+/// (`DialogJob`/`dialog_worker` em `mudae_crop.app`) e aplica o
+/// resultado pelo canal, acordado por `post_event` — esta camada segue
+/// síncrona de propósito: é a peça de trabalho que o trabalhador roda.
+/// Os reservas são processos separados e não têm esse problema.
+pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner } {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
@@ -699,7 +748,7 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
             .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move native, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}
         }
-        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.open_file_portal(title, filter_label, extensions) }
+        let portal_try = NativeDialogs.open_file_portal(title, filter_label, extensions)
         let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
         match portal {
             .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move portal, failed2, move msg2)?,
@@ -733,7 +782,7 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
             .PickedMany { .. } | .Picked { .. } | .Cancelled => return finish_pick_many(move native, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}
         }
-        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.open_files_portal(title, filter_label, extensions) }
+        let portal_try = NativeDialogs.open_files_portal(title, filter_label, extensions)
         let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
         match portal {
             .PickedMany { .. } | .Picked { .. } | .Cancelled => return finish_pick_many(move portal, failed2, move msg2)?,
@@ -759,7 +808,7 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
     fn choose_folder(title: str) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
-        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.choose_folder_portal(title) }
+        let portal_try = NativeDialogs.choose_folder_portal(title)
         let (portal, failed1, msg1) = remember_failure(portal_try, any_failed, move failure_message)
         match portal {
             .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,
