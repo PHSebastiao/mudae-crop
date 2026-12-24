@@ -424,15 +424,26 @@ pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
             w: .Fill
             h: .Hug
             align: .Center
+            justify: .SpaceBetween
             gap: 8.0
         }) { mut v =>
-            v.text("history-title", s.i18n.text(.ExportHistory), section_style)
-            v.text("history-hint", s.i18n.text(.ExportHistoryHint), meta_style)
+            v.row("history-head-left", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 8.0
+            }) { mut v =>
+                v.text("history-title", s.i18n.text(.ExportHistory), section_style)
+                v.text("history-hint", s.i18n.text(.ExportHistoryHint), meta_style)
+            }
             v.button_box("history-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseHistory)
         }
         let items: Vec<mudae_crop.core.OutputItem> = mudae_crop.core.OutputHistory.items(s.out_history.clone())
         if items.is_empty() {
             v.text("history-empty", s.i18n.text(.ExportHistoryNone), body_style)
+            v.canvas_static("history-empty-spacer", ui.Size { w: 8.0, h: 110.0 }, |mut c| {
+                let _ = c
+            })
         } else {
             let i: u64 = 0u64
             while i < items.len() {
@@ -507,6 +518,7 @@ pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
             w: .Fill
             h: .Hug
             align: .Center
+            justify: .SpaceBetween
             gap: 8.0
         }) { mut v =>
             v.text("settings-title", s.i18n.text(.SettingsTitle), section_style)
@@ -559,7 +571,22 @@ pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
             gap: 8.0
         }) { mut v =>
             v.button_box("settings-token-save", s.i18n.text(.UxTokenSave), .Hug, .Fixed { pt: 28.0 }, btn_style, .TokenSave)
-            v.button_box("settings-token-clear", s.i18n.text(.SettingsClearToken), .Hug, .Fixed { pt: 28.0 }, btn_style, .TokenClear)
+            let token_clear_style = if s.token_present {
+                btn_style
+            } else {
+                v.style(ui.Style {
+                    font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+                    bg: .Some(mudae_crop.theme.raised())
+                    hover_bg: .Some(mudae_crop.theme.raised())
+                    pressed_bg: .Some(mudae_crop.theme.raised())
+                    color: .Some(mudae_crop.theme.text_faint())
+                    hover_color: .Some(mudae_crop.theme.text_faint())
+                    pressed_color: .Some(mudae_crop.theme.text_faint())
+                    radius: 8.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                })
+            }
+            v.button_box("settings-token-clear", s.i18n.text(.SettingsClearToken), .Hug, .Fixed { pt: 28.0 }, token_clear_style, .TokenClear)
             v.text("settings-token-status", token_status_text(s), body_style)
         }
         if s.token_plain_warning {
@@ -598,7 +625,15 @@ priv fn shortcut_row(mut v: ui.View<Msg>, name: str, key_word: str, label_word: 
         align: .Center
         gap: 12.0
     }) { mut v =>
-        v.text("shortcut-${name}-key", key_word, meta_style)
+        let kbd_style = v.style(ui.Style {
+            font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Center)
+            bg: .Some(mudae_crop.theme.raised())
+            color: .Some(mudae_crop.theme.text())
+            radius: 4.0
+            pad: ui.Insets.xy(6.0, 2.0)
+        })
+        let _ = meta_style
+        v.text("shortcut-${name}-key", key_word, kbd_style)
         v.text("shortcut-${name}-label", label_word, body_style)
     }
 }
@@ -639,18 +674,26 @@ pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
         h: .Hug
         align: .Start
         gap: 6.0
-        pad: ui.Insets.xy(12.0, 8.0)
+        pad: ui.Insets.xy(12.0, 16.0)
         style: panel_style
     }) { mut v =>
         v.row("shortcuts-head", ui.Box {
             w: .Fill
             h: .Hug
             align: .Center
+            justify: .SpaceBetween
             gap: 8.0
         }) { mut v =>
             v.text("shortcuts-title", s.i18n.text(.ShortcutsTitle), section_style)
-            v.button_box("shortcuts-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseShortcuts)
-            v.button_box("shortcuts-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
+            v.row("shortcuts-head-actions", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 8.0
+            }) { mut v =>
+                v.button_box("shortcuts-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
+                v.button_box("shortcuts-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseShortcuts)
+            }
         }
         v.text("shortcuts-file-title", s.i18n.text(.ShortcutsFileSection), section_style)
         shortcut_pair_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), meta_style, body_style)
