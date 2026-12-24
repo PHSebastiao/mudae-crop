@@ -294,11 +294,23 @@ pub layer Runner.Live: Runner needs { std.sys.Process } {
 }
 
 /// Resultado de uma tentativa de diálogo (nativo, portal ou reserva).
-priv enum PickResult {
+pub enum PickResult {
     Picked { path: str }
     Cancelled
     Unsupported
     Failed { message: str }
+}
+
+/// Costura das tentativas em C (`Native`) atrás de um serviço comum. O
+/// `Native` é `extern service` e não admite camada falsa em teste; sem
+/// esta costura, o teste da cadeia chamaria o diálogo nativo de verdade
+/// (no Windows, abre a janela do `IFileOpenDialog` e trava o runner).
+/// A camada viva delega ao `Native`; em teste, um fake responde
+/// `Unsupported` sem spawnar nem abrir janela alguma.
+pub service NativeDialogs {
+    fn open_file_native(title: str, filter_label: str, extensions: [str]) -> PickResult
+    fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
+    fn choose_folder_portal(title: str) -> PickResult
 }
 
 /// Converte o retorno da ABI C dos diálogos (o mesmo contrato nos dois)
@@ -340,6 +352,21 @@ priv fn portal_folder_pick(title: str) -> PickResult needs { Native } {
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
     let rc: i32 = Native.dialog_choose_folder_portal(title, mut dst)
     decode_pick_buffer(raw, rc)
+}
+
+/// Camada viva das tentativas em C: delega ao `Native` do sistema.
+pub layer NativeDialogs.Live: NativeDialogs needs { Native } {
+    fn open_file_native(title: str, filter_label: str, extensions: [str]) -> PickResult {
+        native_open_pick(title, filter_label, extensions)
+    }
+
+    fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult {
+        portal_open_pick(title, filter_label, extensions)
+    }
+
+    fn choose_folder_portal(title: str) -> PickResult {
+        portal_folder_pick(title)
+    }
 }
 
 /// Argumentos do `zenity --file-selection` para abrir arquivo.
@@ -482,16 +509,16 @@ pub fn portal_disabled() -> bool needs { std.sys.Env } {
 /// retoma). Integrar a portal ao laço de eventos do Blood de forma
 /// assíncrona é trabalho futuro; os reservas são processos separados e
 /// não têm esse problema.
-pub layer Dialogs.Live: Dialogs needs { Native, Runner, std.sys.Env } {
+pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
-        let (native, failed1, msg1) = remember_failure(native_open_pick(title, filter_label, extensions), any_failed, move failure_message)
+        let (native, failed1, msg1) = remember_failure(NativeDialogs.open_file_native(title, filter_label, extensions), any_failed, move failure_message)
         match native {
             .Picked { .. } | .Cancelled => return finish_pick(move native, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}
         }
-        let portal_try = if portal_disabled() { PickResult.Unsupported } else { portal_open_pick(title, filter_label, extensions) }
+        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.open_file_portal(title, filter_label, extensions) }
         let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
         match portal {
             .Picked { .. } | .Cancelled => return finish_pick(move portal, failed2, move msg2)?,
@@ -517,7 +544,7 @@ pub layer Dialogs.Live: Dialogs needs { Native, Runner, std.sys.Env } {
     fn choose_folder(title: str) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
-        let portal_try = if portal_disabled() { PickResult.Unsupported } else { portal_folder_pick(title) }
+        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.choose_folder_portal(title) }
         let (portal, failed1, msg1) = remember_failure(portal_try, any_failed, move failure_message)
         match portal {
             .Picked { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,

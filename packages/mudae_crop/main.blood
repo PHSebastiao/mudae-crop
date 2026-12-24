@@ -221,6 +221,7 @@ pub fn main() -> u8 {
             ui.WindowHost,
             std.sys.SystemProcess,
             mudae_crop.os.Native,
+            mudae_crop.os.NativeDialogs.Live,
             mudae_crop.os.Runner.Live,
             mudae_crop.os.Dialogs.Live,
         } {

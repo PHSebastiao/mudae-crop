@@ -62,6 +62,30 @@ test "argumentos dos reservas zenity e kdialog" {
     assert kdialog_folder_args()[0] == "--getexistingdirectory"
 }
 
+/// Costura `NativeDialogs` falsa: nenhuma tentativa em C existe aqui —
+/// sem isto, o teste chamaria o diálogo nativo real (no Windows, abre a
+/// janela do IFileOpenDialog e trava esperando clique).
+priv layer MockNativeDialogsUnsupported: mudae_crop.os.NativeDialogs {
+    fn open_file_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn choose_folder_portal(title: str) -> mudae_crop.os.PickResult {
+        let _ = title
+        .Unsupported
+    }
+}
+
 priv fn outcome(code: i64, stdout: Vec<u8>, spawn_failed: bool) -> mudae_crop.os.CmdOutcome {
     mudae_crop.os.CmdOutcome { code, stdout: stdout.clone(), stderr: [], spawn_failed }
 }
@@ -128,7 +152,7 @@ priv fn png_exts() -> Vec<str> {
 }
 
 test "portal e zenity falham, kdialog escolhe (cadeia da spec §13)" {
-    provide { mudae_crop.os.Dialogs.Live, MockRunnerKdialogOnly, std.sys.Env.Test } {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerKdialogOnly, std.sys.Env.Test } {
         std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
         let picked = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
         match picked {
@@ -139,7 +163,7 @@ test "portal e zenity falham, kdialog escolhe (cadeia da spec §13)" {
 }
 
 test "cancelar no zenity encerra a cadeia sem chamar o kdialog" {
-    provide { mudae_crop.os.Dialogs.Live, MockRunnerZenityCancels, std.sys.Env.Test } {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerZenityCancels, std.sys.Env.Test } {
         std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
         let picked = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
         assert picked is .None
@@ -147,7 +171,7 @@ test "cancelar no zenity encerra a cadeia sem chamar o kdialog" {
 }
 
 test "sem portal nem reservas, o diálogo responde Unsupported" {
-    provide { mudae_crop.os.Dialogs.Live, MockRunnerNone, std.sys.Env.Test } {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerNone, std.sys.Env.Test } {
         std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
         let unsupported = try {
             let _ = mudae_crop.os.Dialogs.open_file("Abrir", "Imagens", png_exts())?
