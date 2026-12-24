@@ -11,10 +11,12 @@
 /// pixels do bloco, alternando três slots para nunca escrever na textura
 /// em uso.
 ///
-/// Ressalva registrada (issue #72): com a portal XDG aberta, o loop GIO
-/// bloqueia a thread do app e o compositor pode marcar não-responsivo;
-/// dispensar em Esperar conclui. O botão Abrir usa esse caminho mesmo
-/// assim — os reservas (zenity/kdialog) não têm o problema.
+/// Diálogos do sistema (issue #72): o portal XDG roda o loop aninhado
+/// do GIO na thread que o chama, então Abrir/exportar despacham um
+/// `DialogJob` ao trabalhador permanente de diálogos (molde dos demais
+/// trabalhadores da #45/#46) e a thread da UI só recebe o
+/// `DialogOutcome` pelo canal, acordada por `post_event`. Com a portal
+/// aberta o compositor segue recebendo quadros/eventos do app.
 namespace mudae_crop.app
 
 /// Acordo de janela vindo de uma tarefa de importação (fora da faixa
@@ -466,6 +468,13 @@ pub struct State {
     pub picked_path: str
     pub error_reason: str
     pub open_requested: bool
+    /// Diálogo do sistema em voo (issue #72): sequência do `DialogJob`
+    /// despachado e o seu tipo (1 abrir, 2 pasta do exportar, 3 pasta do
+    /// lote); 0 = nenhum. O `DialogOutcome` só é aplicado se o bilhete
+    /// (`dialog_pending_seq`) ainda for o corrente — vencido, é
+    /// descartado na aplicação, como os das demais tarefas.
+    pub dialog_pending_seq: u64
+    pub dialog_pending_kind: u8
     pub paste_requested: bool
     pub path_submit_requested: bool
     pub cancel_requested: bool
@@ -622,6 +631,8 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         picked_path: "",
         error_reason: "",
         open_requested: false,
+        dialog_pending_seq: 0u64,
+        dialog_pending_kind: 0u8,
         paste_requested: false,
         path_submit_requested: false,
         cancel_requested: false,
@@ -6049,40 +6060,251 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Abre o diálogo nativo em seleção múltipla (O1/O7, issue #56). Cancelar
-/// mantém o estado; uma falha do host vira uma frase traduzida na tela
-/// vazia. A escolha vira importação pelo caminho: um arquivo só no modo
-/// somar segue o passo `Add` de sempre; vários de uma vez — ou o modo
-/// substituir com qualquer quantidade — entram como lote (um passo só).
-pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
+/// Tipos de diálogo do sistema despacháveis ao trabalhador (issue #72):
+/// abrir arquivos (seleção múltipla, O1/O7), pasta do Exportar único e
+/// pasta do lote Exportar todos. 0 é "nenhum" no estado.
+pub const DIALOG_KIND_OPEN_FILES: u8 = 1u8
+pub const DIALOG_KIND_EXPORT_FOLDER: u8 = 2u8
+pub const DIALOG_KIND_EXPORT_ALL_FOLDER: u8 = 3u8
+
+/// Pedido de diálogo do sistema, montado na thread da UI e executado
+/// pelo trabalhador de diálogos — nunca no laço (no Linux, o loop GIO
+/// aninhado da portal XDG bloquearia a janela; no Windows, o
+/// `IFileOpenDialog` inicializa o COM STA na própria thread).
+/// `seq` é o bilhete: só o outcome com a sequência pendente é aplicado.
+pub struct DialogJob {
+    pub seq: u64
+    pub kind: u8
+    pub title: str
+    pub filter_label: str
+    pub extensions: Vec<str>
+}
+
+/// Resultado de um `DialogJob`, entregue pelo canal à thread da janela
+/// (que acorda por `post_event`, como as demais tarefas). Cancelar é
+/// `cancelled` com `paths` vazio; falha do host é `failed` + `error`.
+pub struct DialogOutcome {
+    pub seq: u64
+    pub kind: u8
+    pub paths: Vec<str>
+    pub cancelled: bool
+    pub failed: bool
+    pub error: str
+}
+
+/// Marca um diálogo como pendente e devolve o job a despachar; `None`
+/// quando já há um aberto (um segundo clique não empilha outro).
+/// Não chama o `Dialogs`: quem chama é o trabalhador, fora daqui.
+priv fn begin_dialog_job(
+    mut s: State,
+    kind: u8,
+    move title: str,
+    move filter_label: str,
+    move extensions: Vec<str>,
+) -> Option<DialogJob> {
+    if s.dialog_pending_seq != 0u64 { return .None }
+    s.dialog_pending_seq += 1u64
+    s.dialog_pending_kind = kind
+    .Some(DialogJob {
+        seq: s.dialog_pending_seq,
+        kind,
+        title,
+        filter_label,
+        extensions,
+    })
+}
+
+/// Executa um `DialogJob` pela cadeia síncrona do `Dialogs` (portal →
+/// zenity → kdialog no Linux, nativo no Windows; cancelar encerra a
+/// cadeia na camada). É o corpo do trabalhador — e o ponto que os
+/// testes sem janela exercitam com fakes, sem abrir janela nenhuma.
+pub fn run_dialog_job(move job: DialogJob) -> DialogOutcome needs { mudae_crop.os.Dialogs } {
+    let seq = job.seq
+    let kind = job.kind
+    let title = job.title
+    let filter_label = job.filter_label
+    let extensions = job.extensions
+    if kind == DIALOG_KIND_OPEN_FILES {
+        let failed_o = false
+        let error_o: str = ""
+        let picked: Option<Vec<str>> = try {
+            mudae_crop.os.Dialogs.open_files(title, filter_label, extensions)?
+        } catch {
+            e => {
+                failed_o = true
+                error_o = "$e"
+                .None
+            }
+        }
+        match picked {
+            .Some(paths) => DialogOutcome { seq, kind, paths, cancelled: false, failed: false, error: "" },
+            .None => DialogOutcome {
+                seq,
+                kind,
+                paths: [],
+                cancelled: !failed_o,
+                failed: failed_o,
+                error: error_o,
+            },
+        }
+    } else {
+        let failed_f = false
+        let error_f: str = ""
+        let picked_f: Option<str> = try {
+            mudae_crop.os.Dialogs.choose_folder(title)?
+        } catch {
+            e => {
+                failed_f = true
+                error_f = "$e"
+                .None
+            }
+        }
+        match picked_f {
+            .Some(folder) => {
+                let paths_f: Vec<str> = []
+                paths_f.push(folder)
+                DialogOutcome { seq, kind, paths: paths_f, cancelled: false, failed: false, error: "" }
+            },
+            .None => DialogOutcome {
+                seq,
+                kind,
+                paths: [],
+                cancelled: !failed_f,
+                failed: failed_f,
+                error: error_f,
+            },
+        }
+    }
+}
+
+/// Trabalhador permanente dos diálogos do sistema (issue #72, molde dos
+/// trabalhadores da importação): recebe o job, roda a cadeia do
+/// `Dialogs` nesta thread — o loop GIO da portal fica aqui, longe do
+/// laço da janela — e entrega o outcome pelo canal, acordando a janela
+/// com `post_event`. Um fork só por sessão; a parada é pela flag.
+priv fn dialog_worker(
+    jobs: std.sync.Channel<DialogJob>,
+    move sink: std.sync.Sink<DialogOutcome>,
+    host: u64,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { mudae_crop.os.Dialogs, HostPostSys } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        match got_job {
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+            .Ok(job) => {
+                let outcome = run_dialog_job(move job)
+                let sent = std.sync.Sink.send(sink, move outcome)
+                match sent {
+                    .Ok(()) => wake_window(host),
+                    .Err(_) => {}
+                }
+            },
+        }
+    }
+}
+
+/// Aplica o outcome de um diálogo à thread da UI, já com o bilhete
+/// conferido: sequência vencida (outro diálogo no lugar, ou o mesmo
+/// outcome drenado duas vezes) é descartada sem tocar no estado.
+/// Abrir: a escolha vira importação pelo caminho (um arquivo no modo
+/// somar segue o `Add`; vários — ou qualquer quantidade no substituir —
+/// entram como lote, um passo só); cancelar mantém o estado e falha do
+/// host vira a frase na tela vazia. Exportar: a pasta entra no estado
+/// (o despacho segue o caminho de sempre); cancelar/falhar desfaz a
+/// marca de exportando. O lote Exportar todos só guarda a pasta aqui —
+/// a listagem e o plano acontecem no laço, logo após a aplicação.
+pub fn apply_dialog_outcome(mut s: State, move outcome: DialogOutcome) -> bool {
+    if outcome.seq == 0u64 || s.dialog_pending_seq != outcome.seq || s.dialog_pending_kind != outcome.kind {
+        return false
+    }
+    let kind = outcome.kind
+    let cancelled = outcome.cancelled
+    let failed = outcome.failed
+    let error = outcome.error
+    let paths = outcome.paths
+    s.dialog_pending_seq = 0u64
+    s.dialog_pending_kind = 0u8
+    if kind == DIALOG_KIND_OPEN_FILES {
+        if failed {
+            s.error_reason = error
+            return true
+        }
+        s.error_reason = ""
+        if !cancelled && !paths.is_empty() {
+            if s.import_mode is .Replace || paths.len() > 1u64 {
+                let _ = begin_import_paths(mut s, paths, s.import_mode)
+            } else {
+                let _ = begin_import_path(mut s, paths[0u64].clone())
+            }
+        }
+        return true
+    }
+    if kind == DIALOG_KIND_EXPORT_FOLDER {
+        let taken: Option<Tile> = take_active(mut s)
+        match taken {
+            .Some(tile) => {
+                let tile = tile
+                if failed {
+                    tile.exp_status = 3u8
+                    tile.exp_error = .Some(.FolderUnavailable)
+                } else if cancelled || paths.is_empty() {
+                    tile.exp_status = 0u8
+                } else {
+                    s.export_folder = paths[0u64].clone()
+                    s.has_export_folder = true
+                }
+                put_active(mut s, move tile)
+                true
+            },
+            .None => false,
+        }
+    } else {
+        // Pasta do lote Exportar todos (e qualquer tipo desconhecido,
+        // tratado como o lote): cancelar/falhar desfaz as marcas.
+        if failed || cancelled || paths.is_empty() {
+            reset_expall_tiles(mut s)
+        } else {
+            s.expall_folder = paths[0u64].clone()
+            s.expall_has_folder = true
+        }
+        true
+    }
+}
+
+/// Desfaz a marca de exportando do bloco ativo (clique de Exportar com
+/// outro diálogo já aberto: o pedido não despacha, então a marca que o
+/// `on` pôs não pode ficar).
+priv fn undo_export_mark(mut s: State) {
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile.exp_status == 1u8 { tile.exp_status = 0u8 }
+            put_active(mut s, move tile)
+        },
+        .None => {}
+    }
+}
+
+/// Pede a abertura do diálogo de arquivos (O1/O7, issue #56): só marca
+/// o bilhete e devolve o job ao laço, que o despacha ao trabalhador —
+/// abrir o diálogo aqui travaria a thread da janela (issue #72).
+pub fn request_open(mut s: State) -> Option<DialogJob> {
     let title = s.i18n.text(.DialogOpenMedia)
     let filter_label = s.i18n.text(.DialogMediaFilter)
     let extensions: Vec<str> = []
     for extension in OPEN_EXTENSIONS {
         extensions.push(extension.clone())
     }
-    let failed = false
-    let picked: Option<Vec<str>> = try {
-        mudae_crop.os.Dialogs.open_files(title, filter_label, extensions)?
-    } catch {
-        e => {
-            failed = true
-            s.error_reason = "$e"
-            .None
-        }
-    }
-    if failed { return }
-    s.error_reason = ""
-    match picked {
-        .Some(paths) => {
-            if !paths.is_empty() && (s.import_mode is .Replace || paths.len() > 1u64) {
-                let _ = begin_import_paths(mut s, paths, s.import_mode)
-            } else if !paths.is_empty() {
-                let _ = begin_import_path(mut s, paths[0u64].clone())
-            }
-        },
-        .None => {}
-    }
+    begin_dialog_job(mut s, DIALOG_KIND_OPEN_FILES, move title, move filter_label, extensions)
 }
 
 /// Colar (O3): imagem do clipboard primeiro, depois arquivos, depois texto
@@ -7645,48 +7867,15 @@ pub fn upload_stem(name: str) -> str {
     if stem.len() > 0u64 { stem } else { "source" }
 }
 
-/// Escolhe a pasta da exportação pelo diálogo do sistema (issue #48).
-/// Cancelar desfaz o "exportando"; falha do host vira o estado falho do
-/// bloco com a chave própria. Devolve `true` quando há pasta pronta para o
-/// despacho no laço. O retorno `false` por ausência/falha não é o mesmo que
-/// cancelar a importação: `error_reason` guarda o detalhe técnico.
-pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs } {
+/// Pede a pasta da exportação pelo diálogo do sistema (issue #48), sem
+/// abrir janela nenhuma nesta thread: marca o bilhete e devolve o job
+/// ao laço, que o despacha ao trabalhador (issue #72). O outcome é
+/// aplicado por `apply_dialog_outcome` — cancelar desfaz o
+/// "exportando", falha do host vira o estado falho do bloco com a chave
+/// própria, e a pasta pronta segue para o despacho no laço.
+pub fn begin_export_folder_dialog(mut s: State) -> Option<DialogJob> {
     let title = s.i18n.text(.DialogExportFolder)
-    let failed = false
-    let picked: Option<str> = try {
-        mudae_crop.os.Dialogs.choose_folder(title)?
-    } catch {
-        e => {
-            failed = true
-            s.error_reason = "$e"
-            .None
-        }
-    }
-    let taken: Option<Tile> = take_active(mut s)
-    match taken {
-        .Some(tile) => {
-            if failed {
-                tile.exp_status = 3u8
-                tile.exp_error = .Some(.FolderUnavailable)
-                put_active(mut s, move tile)
-                return false
-            }
-            match picked {
-                .Some(folder) => {
-                    s.export_folder = folder
-                    s.has_export_folder = true
-                    put_active(mut s, move tile)
-                    true
-                },
-                .None => {
-                    tile.exp_status = 0u8
-                    put_active(mut s, move tile)
-                    false
-                },
-            }
-        },
-        .None => false,
-    }
+    begin_dialog_job(mut s, DIALOG_KIND_EXPORT_FOLDER, move title, "", [])
 }
 
 priv fn reset_expall_tiles(mut s: State) {
@@ -7707,36 +7896,12 @@ priv fn reset_expall_tiles(mut s: State) {
     }
 }
 
-/// Escolhe a pasta do lote Exportar todos (issue #58) pelo mesmo diálogo do
-/// Exportar único. Cancelar ou falhar desfaz a marca de exportando dos
-/// blocos e não planeja nada.
-pub fn choose_export_all_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs } {
+/// Pede a pasta do lote Exportar todos (issue #58) pelo mesmo diálogo
+/// do Exportar único, despachado ao trabalhador como o de cima
+/// (issue #72); o outcome é aplicado por `apply_dialog_outcome`.
+pub fn begin_export_all_folder_dialog(mut s: State) -> Option<DialogJob> {
     let title = s.i18n.text(.DialogExportFolder)
-    let failed = false
-    let picked: Option<str> = try {
-        mudae_crop.os.Dialogs.choose_folder(title)?
-    } catch {
-        e => {
-            failed = true
-            s.error_reason = "$e"
-            .None
-        }
-    }
-    if failed {
-        reset_expall_tiles(mut s)
-        return false
-    }
-    match picked {
-        .Some(folder) => {
-            s.expall_folder = folder
-            s.expall_has_folder = true
-            true
-        },
-        .None => {
-            reset_expall_tiles(mut s)
-            false
-        },
-    }
+    begin_dialog_job(mut s, DIALOG_KIND_EXPORT_ALL_FOLDER, move title, "", [])
 }
 
 /// Planeja o lote (#58) sobre a listagem `existing` da pasta escolhida: um
@@ -7882,6 +8047,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let export_jobs2 = std.sync.Channel.unbounded<ExportJob>()
     let upload_outcomes = std.sync.Channel.unbounded<UploadOutcome>()
     let upload_jobs = std.sync.Channel.unbounded<UploadJob>()
+    // Diálogos do sistema (issue #72): o job sai daqui para o trabalhador
+    // permanente e o outcome volta por este canal, acordando o laço.
+    let dialog_jobs = std.sync.Channel.unbounded<DialogJob>()
+    let dialog_outcomes = std.sync.Channel.unbounded<DialogOutcome>()
     let token_path: str = match std.sys.Env.var("HOME") {
         .Some(home) => if home.len() > 0u64 { "$home/.config/mudae-crop/imagechest-token".clone() } else { "mudae-crop-imagechest-token" },
         .None => "mudae-crop-imagechest-token",
@@ -7943,6 +8112,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             upload_worker(upload_jobs, upload_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), std.sync.Shared.share(upload_cancel_flag))
         }
         tasks.push(upload_task)
+        let dialog_task = fork {
+            dialog_worker(dialog_jobs, dialog_outcomes.sink(), host_handle, worker_stop.share())
+        }
+        tasks.push(dialog_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -8007,7 +8180,18 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             let changed = false
             if state.open_requested {
                 state.open_requested = false
-                request_open(mut state)
+                // Issue #72: o diálogo roda no trabalhador; aqui só o
+                // bilhete é marcado e o job despachado.
+                match request_open(mut state) {
+                    .Some(dialog_job) => {
+                        let queued_d = std.sync.Channel.send(dialog_jobs, move dialog_job)
+                        match queued_d {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                    },
+                    .None => {}
+                }
                 changed = true
             }
             if state.paste_requested {
@@ -8044,28 +8228,42 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .None => false,
                 }
                 if export_ready_now {
-                    let _ = choose_export_folder(mut state)
+                    match begin_export_folder_dialog(mut state) {
+                        .Some(dialog_job) => {
+                            let queued_d = std.sync.Channel.send(dialog_jobs, move dialog_job)
+                        match queued_d {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                        },
+                        .None => {
+                            // Outro diálogo já está aberto: este pedido
+                            // não despacha e a marca de exportando sai.
+                            if state.dialog_pending_kind != DIALOG_KIND_EXPORT_FOLDER {
+                                undo_export_mark(mut state)
+                            }
+                        },
+                    }
                 }
                 changed = true
             }
             if state.export_all_requested {
                 state.export_all_requested = false
-                if choose_export_all_folder(mut state) {
-                    // A listagem da pasta entra pelo Shelf, como no
-                    // Exportar único; sem ela o lote nem começa.
-                    let listed_all: Option<Vec<str>> = try {
-                        .Some(mudae_crop.os.Shelf.list_names(state.expall_folder.clone())?)
-                    } catch {
-                        mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => .None,
-                    }
-                    match listed_all {
-                        .Some(names) => {
-                            let _ = plan_export_all(mut state, names)
-                        },
-                        .None => {
+                // A listagem da pasta e o plano acontecem quando o
+                // outcome chegar (drenagem abaixo), não aqui.
+                match begin_export_all_folder_dialog(mut state) {
+                    .Some(dialog_job) => {
+                        let queued_d = std.sync.Channel.send(dialog_jobs, move dialog_job)
+                        match queued_d {
+                            .Ok(()) => {}
+                            .Err(_) => {}
+                        }
+                    },
+                    .None => {
+                        if state.dialog_pending_kind != DIALOG_KIND_EXPORT_ALL_FOLDER {
                             reset_expall_tiles(mut state)
-                        },
-                    }
+                        }
+                    },
                 }
                 changed = true
             }
@@ -8335,6 +8533,46 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
             if got_u > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+            // Drena os diálogos do sistema (issue #72) pelo mesmo molde:
+            // o trabalhador acordou a janela com post_event e o bilhete
+            // vencido é descartado na aplicação. Com a pasta do lote
+            // escolhida, a listagem entra pelo Shelf e o plano nasce
+            // aqui; sem listagem o lote nem começa.
+            let drained_d: Vec<DialogOutcome> = []
+            let got_d = std.sync.Channel.drain(dialog_outcomes, mut drained_d)
+            let drain_d_i: u64 = 0u64
+            while drain_d_i < drained_d.len() {
+                let outcome_d: DialogOutcome = std.mem.replace(
+                    mut drained_d[drain_d_i],
+                    DialogOutcome { seq: 0u64, kind: 0u8, paths: [], cancelled: false, failed: false, error: "" },
+                )
+                drain_d_i += 1u64
+                let seq_d = outcome_d.seq
+                let kind_d = outcome_d.kind
+                if apply_dialog_outcome(mut state, move outcome_d) {
+                    diag_log(diag, "dialog applied seq=$seq_d kind=$kind_d")
+                    if kind_d == DIALOG_KIND_EXPORT_ALL_FOLDER && state.expall_has_folder {
+                        let listed_all: Option<Vec<str>> = try {
+                            .Some(mudae_crop.os.Shelf.list_names(state.expall_folder.clone())?)
+                        } catch {
+                            mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => .None,
+                        }
+                        match listed_all {
+                            .Some(names) => {
+                                let _ = plan_export_all(mut state, names)
+                            },
+                            .None => {
+                                reset_expall_tiles(mut state)
+                            },
+                        }
+                    }
+                } else {
+                    diag_log(diag, "dialog discarded stale seq=$seq_d kind=$kind_d")
+                }
+            }
+            if got_d > 0u64 {
                 ui.Scene.invalidate(mut w)
             }
             if state.upload_copy_link.len() > 0u64 {
@@ -9219,6 +9457,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             a.store(1u64, std.sync.Ordering.Release)
         })
         std.sync.Channel.close(anim_jobs)
+        std.sync.Channel.close(dialog_jobs)
+        std.sync.Channel.close(dialog_outcomes)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
         }
@@ -9242,6 +9482,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(export_outcomes)
     std.sync.Channel.release(upload_jobs)
     std.sync.Channel.release(upload_outcomes)
+    std.sync.Channel.release(dialog_jobs)
+    std.sync.Channel.release(dialog_outcomes)
     std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)

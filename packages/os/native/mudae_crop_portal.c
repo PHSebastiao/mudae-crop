@@ -17,6 +17,11 @@
  * kdialog. A env MUDAE_CROP_NO_PORTAL=1 força o mesmo caminho (útil para
  * exercitar os reservas).
  *
+ * O loop aninhado da resposta roda na thread do chamador: o app chama
+ * estas funções do seu trabalhador de diálogos, nunca da thread da
+ * janela, para o compositor não marcar o app como não responsivo
+ * enquanto o seletor está aberto (issue #72).
+ *
  * Contrato (o mesmo do diálogo nativo de mudae_crop_dialogs.c):
  *   >= 0  bytes escritos do caminho/URI em `out` (sem NUL)
  *   -1    cancelado pela pessoa

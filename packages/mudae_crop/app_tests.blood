@@ -225,7 +225,14 @@ priv layer MockOpenFail: mudae_crop.os.Dialogs {
 test "diálogo escolhido guarda o caminho e aparece na tela" {
     provide { MockOpenOk } {
         let state = mudae_crop.app.State.new(.PtBr)
-        mudae_crop.app.request_open(mut state)
+        // Issue #72: pedir só marca o bilhete e devolve o job; nada é
+        // aplicado (nem bloqueia) até o outcome do trabalhador chegar.
+        let .Some(job) = mudae_crop.app.request_open(mut state) else { assert false; return }
+        assert state.dialog_pending_seq == job.seq
+        assert mudae_crop.app.active_tile(state) is .None
+        let outcome = mudae_crop.app.run_dialog_job(move job)
+        assert mudae_crop.app.apply_dialog_outcome(mut state, move outcome)
+        assert state.dialog_pending_seq == 0u64
         assert state.picked_path == "C:\\fotos\\carta 9x14.png"
         assert state.error_reason == ""
 
@@ -250,16 +257,80 @@ test "cancelar mantém o caminho anterior e não mostra erro" {
     provide { MockOpenCancel } {
         let state = mudae_crop.app.State.new(.PtBr)
         state.picked_path = "C:/anterior.png"
-        mudae_crop.app.request_open(mut state)
+        let .Some(job) = mudae_crop.app.request_open(mut state) else { assert false; return }
+        let outcome = mudae_crop.app.run_dialog_job(move job)
+        assert outcome.cancelled
+        assert mudae_crop.app.apply_dialog_outcome(mut state, move outcome)
+        assert state.dialog_pending_seq == 0u64
         assert state.picked_path == "C:/anterior.png"
         assert state.error_reason == ""
+        assert mudae_crop.app.active_tile(state) is .None
+    }
+}
+
+test "diálogo já aberto ignora o segundo pedido; outcome vencido é descartado (issue #72)" {
+    let state = mudae_crop.app.State.new(.PtBr)
+    let .Some(job) = mudae_crop.app.request_open(mut state) else { assert false; return }
+    assert job.seq == 1u64
+    assert mudae_crop.app.request_open(mut state) is .None
+    // Bilhete que não é o pendente (chegou tarde, de um diálogo anterior).
+    let stale = mudae_crop.app.DialogOutcome {
+        seq: job.seq + 1u64,
+        kind: mudae_crop.app.DIALOG_KIND_OPEN_FILES,
+        paths: ["C:\\tarde\\vencido.png"],
+        cancelled: false,
+        failed: false,
+        error: "",
+    }
+    assert !mudae_crop.app.apply_dialog_outcome(mut state, move stale)
+    assert state.dialog_pending_seq == job.seq
+    assert state.picked_path == ""
+    // O outcome do bilhete corrente aplica uma vez só; o segundo (mesma
+    // sequência, já drenado) é vencido e descartado.
+    let outcome = mudae_crop.app.DialogOutcome {
+        seq: job.seq,
+        kind: mudae_crop.app.DIALOG_KIND_OPEN_FILES,
+        paths: ["C:\\fotos\\vale.png"],
+        cancelled: false,
+        failed: false,
+        error: "",
+    }
+    assert mudae_crop.app.apply_dialog_outcome(mut state, move outcome)
+    assert state.picked_path == "C:\\fotos\\vale.png"
+    let again = mudae_crop.app.DialogOutcome {
+        seq: job.seq,
+        kind: mudae_crop.app.DIALOG_KIND_OPEN_FILES,
+        paths: ["C:\\fotos\\outra.png"],
+        cancelled: false,
+        failed: false,
+        error: "",
+    }
+    assert !mudae_crop.app.apply_dialog_outcome(mut state, move again)
+    assert state.picked_path == "C:\\fotos\\vale.png"
+}
+
+test "pasta do exportar chega pelo outcome e libera o despacho (issue #72)" {
+    provide { MockOpenOk } {
+        let state = mudae_crop.app.State.new(.PtBr)
+        // Um bloco ativo: sem ele, a pasta escolhida não tem para onde ir
+        // (o comportamento do antigo choose_export_folder síncrono).
+        let _ = mudae_crop.app.begin_import_path(mut state, "C:\\fotos\\carta.png")
+        let .Some(job) = mudae_crop.app.begin_export_folder_dialog(mut state) else { assert false; return }
+        assert state.has_export_folder == false
+        let outcome = mudae_crop.app.run_dialog_job(move job)
+        assert mudae_crop.app.apply_dialog_outcome(mut state, move outcome)
+        assert state.has_export_folder
+        assert state.export_folder == "/home/alguem/Imagens"
     }
 }
 
 test "falha do diálogo vira frase traduzida na tela" {
     provide { MockOpenFail } {
         let state = mudae_crop.app.State.new(.PtBr)
-        mudae_crop.app.request_open(mut state)
+        let .Some(job) = mudae_crop.app.request_open(mut state) else { assert false; return }
+        let outcome = mudae_crop.app.run_dialog_job(move job)
+        assert outcome.failed
+        assert mudae_crop.app.apply_dialog_outcome(mut state, move outcome)
         assert state.picked_path == ""
         assert state.error_reason.contains("host recusou")
 
