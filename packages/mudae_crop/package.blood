@@ -21,6 +21,7 @@ Package {
     entry: "mudae_crop.main"
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
     deps: [
         Dep { name: "mudae_crop.core", caps: [] },
         Dep { name: "mudae_crop.pixels", caps: [.Scheduler] },

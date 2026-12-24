@@ -631,5 +631,14 @@ priv fn pt_br(key: Key) -> str {
         // --- plataforma Linux (issue #44) ---
         .EmptyInviteNoDrop => "Cole ou abra uma imagem",
         .PlatformLinuxLimitations => "No Linux, esta versão não tem leitor de tela; em Wayland, não há entrada de japonês/chinês (IME).",
+        // --- importar e ver (issue #45) ---
+        .ImportVideoKind => "Este é um vídeo. A prévia do primeiro quadro chega com o suporte a vídeo.",
+        .ImportLinkLater => "Links de rede chegam na etapa de HTTP; por enquanto cole um caminho local.",
+        .ImportPasteEmpty => "Nada útil foi colado: copie uma imagem, arquivos ou um caminho.",
+        .ImportStageReading => "Lendo arquivo…",
+        .ImportStageDecoding => "Decodificando primeiro quadro…",
+        .ImportStageRendering => "Renderizando prévia…",
+        .ImportProgressPercent => "{percent} %",
+        .ImportPastedImage => "imagem colada",
     }
 }

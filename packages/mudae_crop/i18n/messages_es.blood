@@ -631,5 +631,14 @@ priv fn es(key: Key) -> str {
         // --- plataforma Linux (issue #44) ---
         .EmptyInviteNoDrop => "Pega o abre una imagen",
         .PlatformLinuxLimitations => "En Linux, esta versión no tiene lector de pantalla; en Wayland no hay entrada en japonés/chino (IME).",
+        // --- importar y ver (issue #45) ---
+        .ImportVideoKind => "Este es un vídeo. La vista previa del primer fotograma llega con el soporte de vídeo.",
+        .ImportLinkLater => "Los enlaces de red llegan con el paso HTTP; por ahora pega una ruta local.",
+        .ImportPasteEmpty => "No se pegó nada útil: copia una imagen, archivos o una ruta.",
+        .ImportStageReading => "Leyendo archivo…",
+        .ImportStageDecoding => "Decodificando el primer fotograma…",
+        .ImportStageRendering => "Renderizando vista previa…",
+        .ImportProgressPercent => "{percent} %",
+        .ImportPastedImage => "imagen pegada",
     }
 }

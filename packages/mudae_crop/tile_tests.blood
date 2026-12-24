@@ -1,0 +1,333 @@
+/// Testes do bloco com prévia sem janela (issue #45): estados do bloco,
+/// bilhete vencido descartado na aplicação, rotação de texturas e as três
+/// origens (diálogo/caminho, colar) fora do host real.
+namespace mudae_crop.tile_tests
+
+priv fn decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w: 800u32,
+        src_h: 1000u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+    }
+}
+
+priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let copy = tile.clone()
+            s.tile = .Some(tile)
+            copy
+        },
+        .None => {
+            assert false
+            mudae_crop.app.Tile {
+                name: "",
+                phase: .Importing,
+                generation: 0u64,
+                kind: .None,
+                src_w: 0u32,
+                src_h: 0u32,
+                error: .None,
+                error_detail: "",
+                stage: 0u8,
+                progress: 0u64,
+                dispatched: false,
+                source_path: "",
+                source_bytes: [],
+                has_bytes: false,
+                preview_pixels: [],
+                preview_w: 0u32,
+                preview_h: 0u32,
+                tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                tex_active: 0u64,
+                tex_next: 0u64,
+                has_texture: false,
+                tex_generation: 0u64,
+            }
+        },
+    }
+}
+
+test "caminho vira bloco importando com bilhete da geração nova" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert gen == 1u64
+    let tile = tile_of(mut s)
+    assert tile.phase is .Importing
+    assert tile.name == "carta.png"
+    assert tile.generation == gen
+    assert tile.source_path == "/fotos/carta.png"
+    assert !tile.has_bytes
+}
+
+test "resultado da geração nova aplica e deixa o bloco pronto com a prévia" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    let tile = tile_of(mut s)
+    assert tile.phase is .Ready
+    assert tile.src_w == 800u32 && tile.src_h == 1000u32
+    assert tile.preview_w == 270u32 && tile.preview_h == 420u32
+    assert tile.preview_pixels.len() == 270u64 * 420u64 * 4u64
+    assert !tile.has_bytes
+    assert tile.progress == 100u64
+}
+
+test "bilhete vencido é descartado: origem trocada invalida a prévia antiga" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let old_gen = mudae_crop.app.begin_import_path(mut s, "/fotos/antiga.png")
+    let new_gen = mudae_crop.app.begin_import_path(mut s, "/fotos/nova.png")
+    assert new_gen == old_gen + 1u64
+    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(old_gen))
+    let tile = tile_of(mut s)
+    assert tile.phase is .Importing
+    assert tile.name == "nova.png"
+    assert tile.preview_w == 0u32
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(new_gen))
+    let tile = tile_of(mut s)
+    assert tile.phase is .Ready
+}
+
+test "progresso anda por estágio e nunca recua" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, .Progress { generation: gen, stage: 1u8, percent: 33u64 })
+    assert mudae_crop.app.apply_import_outcome(mut s, .Progress { generation: gen, stage: 1u8, percent: 10u64 })
+    let tile = tile_of(mut s)
+    assert tile.progress == 33u64
+    assert tile.phase is .Importing
+}
+
+test "arquivo ruim vira bloco em erro com mensagem traduzida no lugar" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/quebrado.png")
+    let failed = mudae_crop.app.ImportOutcome.Failed { generation: gen, error: .Corrupt, detail: "" }
+    assert mudae_crop.app.apply_import_outcome(mut s, move failed)
+    let tile = tile_of(mut s)
+    assert tile.phase is .Failed
+
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(mudae_crop.app.State.new(.PtBr), mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    // O estado desenhado é o do bloco em erro, montado de novo para o draw.
+    let s2 = mudae_crop.app.State.new(.PtBr)
+    let gen2 = mudae_crop.app.begin_import_path(mut s2, "/fotos/quebrado.png")
+    let failed2 = mudae_crop.app.ImportOutcome.Failed { generation: gen2, error: .Corrupt, detail: "" }
+    assert mudae_crop.app.apply_import_outcome(mut s2, move failed2)
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w2)?
+    assert text.contains("quebrado.png")
+    assert text.contains("corrompido")
+    assert ui.Scene.rect_of(w2, ui.key("root").child("stage").child("tile").child("tile-error-row").child("tile-error")) is .Some(_)
+}
+
+test "cancelar volta à tela vazia e derruba o resultado que chegar depois" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    mudae_crop.app.cancel_import(mut s)
+    assert s.tile is .None
+    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    assert s.tile is .None
+}
+
+test "barra de caminho: local importa, link vira erro próprio, vazia ignora" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.path_text = "\"/fotos/carta.png\""
+    mudae_crop.app.submit_path_text(mut s)
+    let tile = tile_of(mut s)
+    assert tile.phase is .Importing
+    assert tile.source_path == "/fotos/carta.png"
+
+    let s2 = mudae_crop.app.State.new(.PtBr)
+    s2.path_text = "https://example.com/carta.png"
+    mudae_crop.app.submit_path_text(mut s2)
+    let tile2 = tile_of(mut s2)
+    assert tile2.phase is .Failed
+    match tile2.error {
+        .Some(error) => assert error is .LinkLater,
+        .None => assert false,
+    }
+
+    let s3 = mudae_crop.app.State.new(.PtBr)
+    s3.path_text = "   "
+    mudae_crop.app.submit_path_text(mut s3)
+    assert s3.tile is .None
+}
+
+test "três texturas alternam sem nunca reusar a que está na tela" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    let first_slot = mudae_crop.app.next_tex_slot(tile_of(mut s))
+    assert first_slot == 0u64
+    assert mudae_crop.app.mark_texture_uploaded(mut s, first_slot, ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }))
+    let tile = tile_of(mut s)
+    assert tile.has_texture
+    assert tile.tex_active == 0u64
+    assert tile.tex_generation == gen
+    let second_slot = mudae_crop.app.next_tex_slot(tile)
+    assert second_slot == 1u64
+    assert mudae_crop.app.mark_texture_uploaded(mut s, second_slot, ui.ImageId.external(ui.ExternalSlot { raw: 2u32 }))
+    let tile = tile_of(mut s)
+    assert tile.tex_active == 1u64
+    assert tile.tex_ids[0u64].raw != ui.ImageId.none().raw
+    assert !mudae_crop.app.mark_texture_uploaded(mut s, 2u64, ui.ImageId.none())
+}
+
+test "bloco pronto desenha a imagem e o nome do arquivo embaixo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    let tile = tile_of(mut s)
+    let slot = mudae_crop.app.next_tex_slot(tile)
+    assert mudae_crop.app.mark_texture_uploaded(mut s, slot, ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }))
+
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("carta.png")
+    assert text.contains("PNG")
+    assert text.contains("800×1000")
+    let stage = ui.key("root").child("stage").child("tile")
+    let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-preview")) else { assert false; return }
+    assert (preview.w - mudae_crop.app.FRAME_W).abs() < 0.01
+    assert (preview.h - mudae_crop.app.FRAME_H).abs() < 0.01
+    assert ui.Scene.rect_of(w, stage.child("tile-name-row").child("tile-name")) is .Some(_)
+}
+
+test "bloco importando mostra estágio e cancelar; erro mostra fechar" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, .Progress { generation: gen, stage: 1u8, percent: 33u64 })
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Decodificando primeiro quadro")
+    assert text.contains("33 %")
+    assert text.contains("Cancelar")
+}
+
+priv layer MockClipImage: mudae_crop.os.Clip {
+    fn read_image() -> Option<Vec<u8>> fails { mudae_crop.os.ClipError } {
+        .Some(std.bytes.of_str("png-bytes-fake"))
+    }
+
+    fn read_files() -> Vec<str> fails { mudae_crop.os.ClipError } {
+        []
+    }
+
+    fn read_text() -> Option<str> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn write_text(text: str) -> () fails { mudae_crop.os.ClipError } {
+        let _ = text
+    }
+}
+
+priv layer MockClipFile: mudae_crop.os.Clip {
+    fn read_image() -> Option<Vec<u8>> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn read_files() -> Vec<str> fails { mudae_crop.os.ClipError } {
+        ["/fotos/do-clipboard.jpg"]
+    }
+
+    fn read_text() -> Option<str> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn write_text(text: str) -> () fails { mudae_crop.os.ClipError } {
+        let _ = text
+    }
+}
+
+priv layer MockClipEmpty: mudae_crop.os.Clip {
+    fn read_image() -> Option<Vec<u8>> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn read_files() -> Vec<str> fails { mudae_crop.os.ClipError } {
+        []
+    }
+
+    fn read_text() -> Option<str> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn write_text(text: str) -> () fails { mudae_crop.os.ClipError } {
+        let _ = text
+    }
+}
+
+test "colar imagem do Clip vira bloco importando com os bytes" {
+    provide { MockClipImage } {
+        let s = mudae_crop.app.State.new(.PtBr)
+        mudae_crop.app.request_paste(mut s)
+        let tile = tile_of(mut s)
+        assert tile.phase is .Importing
+        assert tile.has_bytes
+        assert tile.source_bytes.len() == 14u64
+        assert tile.name == "imagem colada"
+    }
+}
+
+test "colar arquivo do Clip vira importação pelo caminho" {
+    provide { MockClipFile } {
+        let s = mudae_crop.app.State.new(.PtBr)
+        mudae_crop.app.request_paste(mut s)
+        let tile = tile_of(mut s)
+        assert tile.phase is .Importing
+        assert tile.source_path == "/fotos/do-clipboard.jpg"
+        assert tile.name == "do-clipboard.jpg"
+    }
+}
+
+test "colar nada vira bloco de erro traduzido, sem derrubar o app" {
+    provide { MockClipEmpty } {
+        let s = mudae_crop.app.State.new(.PtBr)
+        mudae_crop.app.request_paste(mut s)
+        let tile = tile_of(mut s)
+        assert tile.phase is .Failed
+        match tile.error {
+            .Some(error) => assert error is .PasteEmpty,
+            .None => assert false,
+        }
+        let notice = mudae_crop.app.import_error_text(s, .PasteEmpty, tile.name.clone(), tile.error_detail.clone())
+        assert notice.contains("Nada útil foi colado")
+    }
+}
+
+test "Ctrl+V pede o colar pela Clip" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    w.input_with(
+        mut s,
+        .Key { key: .Char { ch: 118u32 }, mods: ui.Mods { cmd: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.paste_requested
+}

@@ -1,0 +1,71 @@
+/// Testes da fila com bilhete de geração (issue #45): bilhete vencido é
+/// descartado, teto de simultâneas e prioridade da prévia do bloco ativo.
+namespace mudae_crop.queue_tests
+
+priv fn ticket(gen: u64, priority: u32) -> mudae_crop.queue.Ticket {
+    mudae_crop.queue.Ticket { generation: gen, priority }
+}
+
+test "teto de tarefas é núcleos menos um, com piso de um" {
+    assert mudae_crop.queue.cap_from_width(8u64) == 7u64
+    assert mudae_crop.queue.cap_from_width(2u64) == 1u64
+    assert mudae_crop.queue.cap_from_width(1u64) == 1u64
+    assert mudae_crop.queue.cap_from_width(0u64) == 1u64
+}
+
+test "bilhete de geração anterior vence assim que uma nova começa" {
+    let q = mudae_crop.queue.TaskQueue.new(2u64)
+    let first = q.begin()
+    assert q.is_current(first.generation)
+    let second = q.begin()
+    assert second.generation == first.generation + 1u64
+    assert q.is_current(second.generation)
+    assert !q.is_current(first.generation)
+    assert !q.is_current(0u64)
+}
+
+test "invalidar (cancelar) derruba o bilhete corrente sem começar outro" {
+    let q = mudae_crop.queue.TaskQueue.new(2u64)
+    let ticket = q.begin()
+    assert q.mark_started(ticket)
+    let gen = q.invalidate()
+    assert gen == ticket.generation + 1u64
+    assert !q.is_current(ticket.generation)
+    assert !q.mark_started(ticket)
+}
+
+test "fila cheia recusa despacho até uma tarefa terminar" {
+    let q = mudae_crop.queue.TaskQueue.new(1u64)
+    let ticket = q.begin()
+    assert q.can_dispatch()
+    assert q.mark_started(ticket)
+    assert !q.can_dispatch()
+    assert !q.mark_started(ticket)
+    q.finish(ticket.generation)
+    assert q.can_dispatch()
+    assert q.in_flight_count() == 0u64
+}
+
+test "bilhete vencido não ocupa vaga nem despacha" {
+    let q = mudae_crop.queue.TaskQueue.new(2u64)
+    let old = q.begin()
+    let current = q.begin()
+    assert !q.mark_started(old)
+    assert q.in_flight_count() == 0u64
+    assert q.mark_started(current)
+    assert q.in_flight_count() == 1u64
+}
+
+test "próximo bilhete é o da prévia do ativo; empate vai para o mais novo" {
+    let picked = mudae_crop.queue.next_ticket([ticket(3u64, 5u32), ticket(2u64, 0u32), ticket(4u64, 5u32)])
+    match picked {
+        .Some(best) => assert best.generation == 2u64,
+        .None => assert false,
+    }
+    let tied = mudae_crop.queue.next_ticket([ticket(3u64, 1u32), ticket(4u64, 1u32)])
+    match tied {
+        .Some(best) => assert best.generation == 4u64,
+        .None => assert false,
+    }
+    assert mudae_crop.queue.next_ticket([]) is .None
+}

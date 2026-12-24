@@ -631,5 +631,14 @@ priv fn zh_hans(key: Key) -> str {
         // --- plataforma Linux (issue #44) ---
         .EmptyInviteNoDrop => "粘贴或打开图片",
         .PlatformLinuxLimitations => "此 Linux 版本没有屏幕阅读器；在 Wayland 下无法输入日语/中文（IME）。",
+        // --- 导入与查看 (issue #45) ---
+        .ImportVideoKind => "这是视频。首帧预览将随视频支持一同推出。",
+        .ImportLinkLater => "网络链接将在 HTTP 阶段推出；目前请粘贴本地路径。",
+        .ImportPasteEmpty => "粘贴的内容无可用信息：请复制图片、文件或路径。",
+        .ImportStageReading => "正在读取文件…",
+        .ImportStageDecoding => "正在解码首帧…",
+        .ImportStageRendering => "正在渲染预览…",
+        .ImportProgressPercent => "{percent} %",
+        .ImportPastedImage => "粘贴的图片",
     }
 }

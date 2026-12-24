@@ -1,0 +1,30 @@
+// --- importar e ver (issue #45) ---
+/// Mapeamento dos erros de importação do app para as chaves de tradução.
+///
+/// `mudae_crop.import` declara só os códigos (`ImportError`); a ponte para
+/// `Key` mora aqui, no pacote app, como a dos limites (`limits_map.blood`).
+/// Os tetos reusam as chaves da issue #41; o texto cru nunca chega à tela.
+namespace mudae_crop.i18n
+
+pub fn import_key(error: mudae_crop.import.ImportError) -> Key {
+    match error {
+        .SourceTooLarge => .LimitsSourceBytes,
+        .SourceTooManyPixels => .LimitsSourcePixels,
+        .UnsupportedKind => .ImportUnsupported,
+        .VideoKind => .ImportVideoKind,
+        .Corrupt => .ImportCorrupt,
+        .Empty => .ImportEmpty,
+        .ReadFailed => .AppReadFailed,
+        .LinkLater => .ImportLinkLater,
+        .PasteEmpty => .ImportPasteEmpty,
+    }
+}
+
+/// Estágio legível da importação em andamento, para a linha de progresso.
+pub fn import_stage_key(stage: u8) -> Key {
+    match stage {
+        1u8 => .ImportStageDecoding,
+        2u8 => .ImportStageRendering,
+        _ => .ImportStageReading,
+    }
+}

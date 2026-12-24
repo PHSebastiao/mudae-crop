@@ -224,6 +224,9 @@ pub fn main() -> u8 {
             mudae_crop.os.NativeDialogs.Live,
             mudae_crop.os.Runner.Live,
             mudae_crop.os.Dialogs.Live,
+            mudae_crop.os.Clip.Live,
+            mudae_crop.app.HostPostSys,
+            std.tasks.Tasks = std.tasks.PoolTasks,
         } {
             mudae_crop.app.run()
         }

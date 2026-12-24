@@ -1,0 +1,150 @@
+/// Testes da importação pelo conteúdo (issue #45): magic bytes de cada
+/// formato O5, tetos antes do raster, arquivo ruim virando erro nomeado e
+/// a barra de caminho.
+namespace mudae_crop.import_tests
+
+priv fn kind_is(bytes: [u8], want: mudae_crop.import.SourceKind) -> bool {
+    match mudae_crop.import.sniff_kind(bytes) {
+        .Some(kind) => kind == want,
+        .None => false,
+    }
+}
+
+priv fn err_is(result: Result<mudae_crop.import.DecodedFirst, mudae_crop.import.ImportError>, want: mudae_crop.import.ImportError) -> bool {
+    match result {
+        .Err(error) => error == want,
+        .Ok(_) => false,
+    }
+}
+
+priv fn tiny_png(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let total: u64 = w.to_u64() * h.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 200u8)
+    image.png_encode(image.Image { w, h, pixels })?
+}
+
+test "magic bytes identificam cada formato O5 pelo conteúdo" {
+    assert kind_is(b"\x89PNG\r\n\x1a\nrest", .Png)
+    assert kind_is(b"\xff\xd8\xff\xe0rest", .Jpeg)
+    assert kind_is(b"GIF89a....", .Gif)
+    assert kind_is(b"GIF87a....", .Gif)
+    assert kind_is(b"RIFF\x00\x00\x00\x00WEBP", .Webp)
+    assert kind_is(b"BM....", .Bmp)
+    assert kind_is(b"qoif....", .Qoi)
+    assert kind_is(b"\x00\x00\x00\x18ftypmp42", .Mp4)
+    assert kind_is(b"\x00\x00\x00\x18ftypM4V ", .M4v)
+    assert kind_is(b"\x00\x00\x00\x18ftypqt  ", .Mov)
+    assert kind_is(b"\x1a\x45\xdf\xa3rest", .Webm)
+    assert !kind_is(b"plain text", .Png)
+    assert mudae_crop.import.sniff_kind(b"") is .None
+    assert mudae_crop.import.sniff_kind(b"\x89PN") is .None
+    assert mudae_crop.import.sniff_kind(b"RIFF") is .None
+}
+
+test "PNG com acTL antes do IDAT é APNG; sem acTL é PNG comum" {
+    let apng: Vec<u8> = []
+    apng.push_bytes(b"\x89PNG\r\n\x1a\n")
+    apng.push_bytes(b"\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00")
+    apng.push_bytes(b"\x00\x00\x00\x00IDAT")
+    assert kind_is(apng.view_of(), .Apng)
+
+    let plain: Vec<u8> = []
+    plain.push_bytes(b"\x89PNG\r\n\x1a\n")
+    plain.push_bytes(b"\x00\x00\x00\x0dIHDR")
+    plain.push_bytes(b"\x00\x00\x00\x00IDAT")
+    assert kind_is(plain.view_of(), .Png)
+}
+
+test "vídeo é reconhecido como vídeo, nunca como imagem decodificável" {
+    assert mudae_crop.import.is_video_kind(.Mp4)
+    assert mudae_crop.import.is_video_kind(.M4v)
+    assert mudae_crop.import.is_video_kind(.Mov)
+    assert mudae_crop.import.is_video_kind(.Webm)
+    assert !mudae_crop.import.is_video_kind(.Png)
+    assert !mudae_crop.import.is_video_kind(.Gif)
+    assert !mudae_crop.import.is_video_kind(.Apng)
+}
+
+test "primeiro quadro de PNG válido decodifica com o tipo certo" {
+    let bytes = tiny_png(6u32, 4u32)?
+    match mudae_crop.import.prepare_first_frame(bytes) {
+        .Ok(first) => {
+            assert first.kind == .Png
+            assert first.width == 6u32 && first.height == 4u32
+            assert first.pixels.len() == 6u64 * 4u64 * 4u64
+        },
+        .Err(error) => assert false,
+    }
+}
+
+test "arquivo ruim, vazio ou de outro formato vira erro nomeado, sem derrubar" {
+    assert err_is(mudae_crop.import.prepare_first_frame([]), .Empty)
+    assert err_is(mudae_crop.import.prepare_first_frame(std.bytes.of_str("hello world")), .UnsupportedKind)
+    let corrupt: Vec<u8> = []
+    corrupt.push_bytes(b"\x89PNG\r\n\x1a\n")
+    corrupt.push_bytes(b"not a real png payload at all........")
+    assert err_is(mudae_crop.import.prepare_first_frame(corrupt), .Corrupt)
+    let video: Vec<u8> = []
+    video.push_bytes(b"\x00\x00\x00\x18ftypmp42")
+    assert err_is(mudae_crop.import.prepare_first_frame(video), .VideoKind)
+}
+
+test "acima de 30 MB recusa antes de sniffar ou decodificar" {
+    let big: Vec<u8> = Vec.filled(mudae_crop.core.MAX_SOURCE_BYTES + 1u64, 0u8)
+    assert err_is(mudae_crop.import.prepare_first_frame(big), .SourceTooLarge)
+}
+
+test "cabeçalho acima de 100 MP recusa como teto de pixels" {
+    // IHDR 20000x6000 = 120 MP: o inspect cobra o Cap antes do raster.
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(b"\x89PNG\r\n\x1a\n")
+    bytes.push_bytes(b"\x00\x00\x00\x0dIHDR")
+    bytes.push_u32_be(20000u32)
+    bytes.push_u32_be(6000u32)
+    bytes.push_bytes(b"\x08\x02\x00\x00\x00")
+    bytes.push_bytes(b"\xd6\xd1\x75\xfd")
+    let result = mudae_crop.import.prepare_first_frame(bytes)
+    assert err_is(result, .SourceTooManyPixels)
+}
+
+test "prévia renderiza no tamanho pedido pelo caminho do pixels" {
+    let bytes = tiny_png(8u32, 8u32)?
+    let first = match mudae_crop.import.prepare_first_frame(bytes) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+    let doc = mudae_crop.core.Doc.default()
+    let preview = mudae_crop.import.render_first_preview(first, doc, 12u32, 12u32)
+    assert preview.width == 12u32 && preview.height == 12u32
+    assert preview.pixels.len() == 12u64 * 12u64 * 4u64
+}
+
+test "barra de caminho aceita aspas e <> e separa link de rede do local" {
+    match mudae_crop.import.classify_path_input("  /fotos/carta.png  ") {
+        .Local { path } => assert path == "/fotos/carta.png",
+        _ => assert false,
+    }
+    match mudae_crop.import.classify_path_input("\"/fotos/carta.png\"") {
+        .Local { path } => assert path == "/fotos/carta.png",
+        _ => assert false,
+    }
+    match mudae_crop.import.classify_path_input("<https://example.com/a.png>") {
+        .LinkLater => {},
+        _ => assert false,
+    }
+    match mudae_crop.import.classify_path_input("https://example.com/a.png") {
+        .LinkLater => {},
+        _ => assert false,
+    }
+    assert mudae_crop.import.classify_path_input("   ") is .Empty
+    assert mudae_crop.import.classify_path_input("\"\"") is .Empty
+}
+
+test "nome de exibição sai do fim do caminho, nos dois separadores" {
+    assert mudae_crop.import.display_name("/home/alguem/fotos/carta 9x14.png") == "carta 9x14.png"
+    assert mudae_crop.import.display_name("C:\\fotos\\carta.png") == "carta.png"
+    assert mudae_crop.import.display_name("carta.png") == "carta.png"
+}
