@@ -720,6 +720,7 @@ pub fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
                     color: .Some(mudae_crop.theme.text_faint())
                     hover_color: .Some(mudae_crop.theme.text_faint())
                     pressed_color: .Some(mudae_crop.theme.text_faint())
+                    opacity: 0.55
                     radius: 8.0
                     pad: ui.Insets.xy(10.0, 6.0)
                 })
