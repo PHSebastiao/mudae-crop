@@ -352,3 +352,17 @@ test "animado: moldura nova não perde trecho, velocidade nem edições" {
         .None => assert false,
     }
 }
+
+test "Esc fecha o modal Aplicar a todos sem fechar o que está atrás (issue #84 rodada 2)" {
+    let s = ready_state_with(2u64)
+    let _ = mudae_crop.app.on(mut s, .OpenApplyAll, ui.Cmds.new())
+    assert s.applyall_open
+    // Com as Configurações abertas por baixo, o Esc fecha só o modal.
+    s.settings_open = true
+    let _ = mudae_crop.app.on(mut s, .CloseTopOverlay, ui.Cmds.new())
+    assert !s.applyall_open
+    assert s.settings_open
+    // O Esc seguinte fecha as Configurações.
+    let _ = mudae_crop.app.on(mut s, .CloseTopOverlay, ui.Cmds.new())
+    assert !s.settings_open
+}

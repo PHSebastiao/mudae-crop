@@ -532,7 +532,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
     }
     let btn = stage_rect(w, "tile-actions")
     let _ = btn
-    let drop_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions").child("tile-eyedropper-btn")
+    let drop_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions-2").child("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,
