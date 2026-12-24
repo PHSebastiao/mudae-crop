@@ -1,0 +1,131 @@
+/// Janela lembrada (S3, issue #66) e lote inicial por argv (O10): a
+/// geometria mora nas Settings do núcleo (`windowWidth`/`windowHeight`/
+/// `windowX`/`windowY`), lida na abertura e gravada no fechamento pelo
+/// temporário+renomeio do núcleo. A posição só volta onde o host a expõe
+/// (`panel_origin`): no Linux o host devolve nada (Wayland proíbe o cliente
+/// de se posicionar) e a janela abre onde o compositor manda — o tamanho,
+/// esse, vale em todo lugar.
+///
+/// O trait `core.SettingsIo` é puro e não admite `needs`, então a camada
+/// viva usa `std.sys.Fs` direto ao redor de `parse_settings`/
+/// `encode_settings` (molde da exportação da issue #48): ler o texto,
+/// escrever o temporário irmão e renomear por cima.
+namespace mudae_crop.app
+
+/// Caminho do `settings.json` a partir do HOME: mesmo molde do token do
+/// Image Chest (`$HOME/.config/mudae-crop/…`). Sem HOME, o arquivo fica na
+/// pasta corrente — a geometria é conveniência, não pode barrar a janela.
+pub fn settings_path_from_home(home: Option<str>) -> str {
+    match home {
+        .Some(dir) => {
+            if dir.len() > 0u64 {
+                "$dir/.config/mudae-crop/settings.json".clone()
+            } else {
+                "mudae-crop-settings.json"
+            }
+        },
+        .None => "mudae-crop-settings.json",
+    }
+}
+
+priv fn settings_remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_settings_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+/// Geometria lembrada para abrir a janela: lê as Settings pelo caminho
+/// (ausente/ilegível/corrompido vira o padrão 1200×800 sem posição, campo a
+/// campo pelo núcleo) e saneia de novo antes de aplicar.
+pub fn load_window_geometry(path: str) -> mudae_crop.core.WindowGeometry needs { std.sys.Fs } {
+    let loaded = match read_settings_text(path) {
+        .Some(text) => mudae_crop.core.parse_settings(text),
+        .None => mudae_crop.core.Settings.default(),
+    }
+    mudae_crop.core.WindowGeometry.sanitized(loaded.window)
+}
+
+/// Grava a geometria no fechamento, preservando os demais campos das
+/// Settings (o idioma salvo continua mandando): temporário irmão +
+/// renomeio, no molde de `core.save_settings`. Falha de escrita ou de
+/// renomeio remove o temporário, deixa o arquivo antigo e devolve `false`.
+pub fn save_window_geometry(path: str, geometry: mudae_crop.core.WindowGeometry) -> bool needs { std.sys.Fs } {
+    let settings = match read_settings_text(path.clone()) {
+        .Some(text) => mudae_crop.core.parse_settings(text),
+        .None => mudae_crop.core.Settings.default(),
+    }
+    settings.window = mudae_crop.core.WindowGeometry.sanitized(geometry)
+    let temp: str = mudae_crop.core.settings_temp_path(path.clone())
+    let text: str = mudae_crop.core.encode_settings(settings)
+    let wrote: bool = try {
+        std.sys.Fs.write(temp.clone(), std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !wrote {
+        let _ = settings_remove_quiet(temp.clone())
+        return false
+    }
+    let renamed: bool = try {
+        std.sys.Fs.rename(temp.clone(), path.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !renamed {
+        let _ = settings_remove_quiet(temp.clone())
+        return false
+    }
+    true
+}
+
+priv fn viewport_side_to_u32(v: f32) -> u32 {
+    if !std.f32.is_finite(v) || v <= 0.0 { 0u32 } else { std.f32.round(v).to_u32() }
+}
+
+priv fn viewport_pos_to_i32(v: f32) -> Option<i32> {
+    if std.f32.is_finite(v) { .Some(std.f32.round(v).to_i32()) } else { .None }
+}
+
+/// Converte o tamanho corrente da janela (pontos, do `EV_RESIZE` ou do
+/// estado inicial) na geometria a lembrar, já saneada. Posição vem do
+/// `panel_origin` quando o host a devolve; `None` apaga o par inteiro.
+pub fn geometry_from_viewport(viewport_w: f32, viewport_h: f32, origin: Option<(f32, f32)>) -> mudae_crop.core.WindowGeometry {
+    let pair: (Option<i32>, Option<i32>) = match origin {
+        .Some((ox, oy)) => (viewport_pos_to_i32(ox), viewport_pos_to_i32(oy)),
+        .None => (.None, .None),
+    }
+    let (x, y) = pair
+    mudae_crop.core.WindowGeometry.sanitized(mudae_crop.core.WindowGeometry {
+        width: viewport_side_to_u32(viewport_w),
+        height: viewport_side_to_u32(viewport_h),
+        x,
+        y,
+    })
+}
+
+/// Lote inicial da linha de comando (O10, issue #66): cada caminho não
+/// vazio começa um bloco importando, na ordem dos argumentos — o mesmo
+/// `begin_import_path` do Abrir/diálogo, com bilhete próprio por arquivo.
+pub fn open_paths_into(mut s: State, paths: [str]) {
+    let i: u64 = 0u64
+    while i < paths.len() {
+        let path: str = paths[i].clone()
+        if path.len() > 0u64 {
+            let _ = begin_import_path(mut s, path)
+        }
+        i += 1u64
+    }
+}

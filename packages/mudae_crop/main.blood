@@ -2,7 +2,7 @@ namespace mudae_crop
 
 pub const VERSION: str = "0.1.0"
 
-priv const USAGE_TEXT: str = "mudae_crop — Mudae card editor\n\nusage:\n  mudae_crop                                  open the app window\n  mudae_crop render <input> <output> [options]\n  mudae_crop export-corpus <dir> <out-dir>   export every corpus image (issue #48)\n  mudae_crop export-all-corpus <dir> <out>   export a whole folder as one batch (#58)\n  mudae_crop --help\n  mudae_crop --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
+priv const USAGE_TEXT: str = "mudae_crop — Mudae card editor\n\nusage:\n  mudae_crop                                  open the app window\n  mudae_crop <file>...                        open the app window and import the files\n  mudae_crop render <input> <output> [options]\n  mudae_crop export-corpus <dir> <out-dir>   export every corpus image (issue #48)\n  mudae_crop --help\n  mudae_crop --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
 
 pub struct CardResult {
     pub bytes: Vec<u8>
@@ -22,6 +22,9 @@ pub enum CliAction {
     Render { request: RenderRequest }
     ExportCorpus { dir: str, out_dir: str }
     ExportAllCorpus { dir: str, out_dir: str }
+    /// Abrir a janela (issue #66, O10): sem arquivos é a tela vazia; com
+    /// caminhos, cada um vira um bloco importando ("Abrir com" do sistema).
+    Open { paths: Vec<str> }
 }
 
 pub struct CliError {
@@ -32,7 +35,11 @@ pub struct CliError {
 /// filesystem, no stdio. Exposed so the corpus tests can exercise the exact
 /// path the CLI uses.
 pub fn encode_card(input: Vec<u8>, doc: mudae_crop.core.Doc) -> CardResult fails { image.Error } {
-    let source = image.decode(input, image.Caps.default())?
+    let decoded = image.decode(input.view_of(), image.Caps.default())?
+    // O9 (issue #66): o CLI importa como a janela — JPEG já na orientação
+    // EXIF, antes do render.
+    let oriented = mudae_crop.import.apply_orientation(decoded.pixels, decoded.w, decoded.h, mudae_crop.import.jpeg_orientation(input.view_of()))
+    let source = image.Image { w: oriented.width, h: oriented.height, pixels: oriented.pixels }
     let info = mudae_crop.core.SourceInfo.still(source.w, source.h)
     let clean = doc.normalize(info)
     let card = mudae_crop.pixels.render_card(source, clean)?
@@ -75,10 +82,22 @@ priv fn parse_custom_out(w_text: str, h_text: str) -> Option<mudae_crop.core.Out
 /// Parse the command line after the program name.
 pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
     if args.len() == 0u64 {
-        fail CliError { message: "missing command; try `mudae_crop --help`" }
+        return .Open { paths: [] }
     }
     if args[0] == "--help" || args[0] == "-h" || args[0] == "help" { return .Help }
     if args[0] == "--version" || args[0] == "-V" || args[0] == "version" { return .Version }
+    // O10 (issue #66): qualquer outro primeiro argumento que não seja
+    // comando nem opção é caminho de arquivo — a janela abre com o lote.
+    // Os demais argumentos entram verbatim como caminhos, na ordem dada.
+    if args[0] != "render" && args[0] != "export-corpus" && !args[0].starts_with("-") {
+        let paths: Vec<str> = []
+        let i: u64 = 0u64
+        while i < args.len() {
+            paths.push(args[i].clone())
+            i += 1u64
+        }
+        return .Open { paths }
+    }
     if args[0] == "export-corpus" {
         if args.len() != 3u64 {
             fail CliError { message: "usage: mudae_crop export-corpus <dir> <out-dir>" }
@@ -518,6 +537,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         },
     }
     match action {
+        .Open { .. } => {
+            // `main` intercepta Open antes de chamar `run` (abre a janela);
+            // quem chama `run` direto com arquivos recebe o uso, sem janela.
+            std.sys.Stdio.eprintln("mudae_crop: run without arguments to open the app window; try `mudae_crop --help`")
+            2u8
+        },
         .Help => print_stdout(USAGE_TEXT),
         .Version => print_stdout("mudae_crop $VERSION\n"),
         .ExportCorpus { dir, out_dir } => export_corpus(dir, out_dir),
@@ -554,7 +579,18 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
 pub fn main() -> u8 {
     let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
-    if args.len() == 0u64 {
+    // O10 (issue #66): sem comando — nada, ou só caminhos de arquivo — abre
+    // a janela; com caminhos, o lote já entra importando. `render`,
+    // `export-corpus`, `--help` e `--version` seguem o CLI sem janela.
+    let open_paths: Option<Vec<str>> = try {
+        match parse_args(args.view_of())? {
+            .Open { paths } => .Some(paths),
+            _ => .None,
+        }
+    } catch {
+        mudae_crop.CliError { .. } => .None,
+    }
+    if open_paths is .Some(_) {
         provide {
             std.sys.SystemEnv,
             std.sys.SystemFs,
@@ -578,7 +614,11 @@ pub fn main() -> u8 {
             mudae_crop.app.HostPostSys,
             std.tasks.Tasks = std.tasks.PoolTasks,
         } {
-            mudae_crop.app.run()
+            let paths = match open_paths {
+                .Some(found) => found,
+                .None => [],
+            }
+            mudae_crop.app.run_open(paths)
         }
     } else {
         provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
