@@ -470,7 +470,7 @@ test "R6: falha de envio sem token mostra causa+próximo passo e registra diag" 
     }
     assert tile.up_block.state is .Failed
     assert tile.up_block.error is .Some(.NoToken)
-    let diag = mudae_crop.app.upload_failure_diag(tile.generation, tile.up_block.error.clone())
+    let diag = mudae_crop.app.upload_failure_diag(tile.generation, tile.up_block.error)
     assert diag.contains("upload failed")
     assert diag.contains("gen=")
     assert diag.contains("NoToken")

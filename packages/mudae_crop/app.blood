@@ -9088,7 +9088,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 let gen_u = outcome_u.generation
                 let demoted_u = outcome_u.demoted
                 let ok_u = outcome_u.ok
-                let code_u: str = match outcome_u.error.clone() {
+                let code_u: str = match outcome_u.error {
                     .Some(error) => chest_error_code(error),
                     .None => if ok_u { "" } else { "Failed" },
                 }
