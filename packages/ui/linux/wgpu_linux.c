@@ -457,6 +457,14 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    /* G5 reteste (issue #33): drivers Mesa sem certificacao CTS (ex.: HasVK,
+       conformance 0.0.0.0) sao escondidos pelo wgpu-hal por padrao
+       ("vulkan found no adapters"). Esta flag e o opt-in upstream para
+       adapters nao-conformes; sem ela a janela nem abre nesse hardware. */
+    WGPUInstanceExtras iextras = {0};
+    iextras.chain.sType = WGPUSType_InstanceExtras;
+    iextras.flags = WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter;
+    idesc.nextInChain = &iextras.chain;
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
     if (!g->headless) {
