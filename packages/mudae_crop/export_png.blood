@@ -741,6 +741,79 @@ pub fn export_png_to_folder_fs(
     save_export_bytes_fs(folder, existing, card, source_path, encoded.bytes)?
 }
 
+/// Quadro decodificado da origem para a exportação GIF (issue #84):
+/// pixels RGBA retos da origem e o atraso efetivo (trecho/edições já
+/// aplicados por quem chama).
+pub struct GifSourceFrame {
+    pub pixels: Vec<u8>
+    pub width: u32
+    pub height: u32
+    pub delay_ms: u32
+}
+
+/// Renderiza cada quadro pelo caminho da prévia parada (amostragem →
+/// nitidez → borda, qualidade Final) e codifica o GIF de saída.
+pub fn render_export_gif(
+    frames: [GifSourceFrame],
+    doc: mudae_crop.core.Doc,
+    loop_count: u32,
+) -> EncodedPng fails { ExportError } {
+    if frames.len() == 0u64 {
+        fail .InvalidSource
+    }
+    let first_w = frames[0u64].width
+    let first_h = frames[0u64].height
+    let info = mudae_crop.core.SourceInfo.still(first_w, first_h)
+    let clean = doc.normalize(info)
+    let (out_w, out_h) = clean.output_size()
+    match check_export_dimensions(out_w, out_h) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    let inputs: Vec<mudae_crop.gif.InputFrame> = []
+    let fi: u64 = 0u64
+    while fi < frames.len() {
+        let frame = frames[fi].clone()
+        if frame.width == 0u32 || frame.height == 0u32 || frame.pixels.len() != frame.width.to_u64() * frame.height.to_u64() * 4u64 {
+            fail .InvalidSource
+        }
+        let rendered = mudae_crop.import.render_pixels_preview_bordered(
+            frame.pixels.clone(), frame.width, frame.height, clean, out_w, out_h, .Final, true,
+        )
+        inputs.push(mudae_crop.gif.InputFrame { pixels: rendered.pixels, delay_ms: frame.delay_ms })
+        fi += 1u64
+    }
+    let opts = mudae_crop.gif.EncodeOptions { max_colors: 256u32, loop_count, error_limit: 0.0004 }
+    let bytes: Vec<u8> = try {
+        mudae_crop.gif.gif_encode(out_w, out_h, inputs.view_of(), opts)?
+    } catch {
+        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => fail .Encode,
+    }
+    EncodedPng { bytes, width: out_w, height: out_h }
+}
+
+/// Exportação GIF direta para a pasta (issue #84): renderiza, codifica e
+/// grava com nome de formato GIF, no mesmo molde atômico do PNG.
+pub fn export_gif_to_folder_fs(
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    source_name: str,
+    stamp: mudae_crop.core.DateParts,
+    frames: [GifSourceFrame],
+    doc: mudae_crop.core.Doc,
+    loop_count: u32,
+) -> mudae_crop.core.ExportTarget needs { std.sys.Fs } fails { ExportError } {
+    let encoded = render_export_gif(frames, doc.clone(), loop_count)?
+    let card = mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: doc.ratio.normalized(),
+        stamp,
+        format: .Gif,
+    }
+    save_export_bytes_fs(folder, existing, card, source_path, encoded.bytes)?
+}
+
 priv fn floor_div_i64(a: i64, b: i64) -> i64 {
     let q = a / b
     let r = a % b

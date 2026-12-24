@@ -219,6 +219,23 @@ pub fn open_settings(mut s: State) {
     s.shortcuts_open = false
     s.history_open = false
     s.history_clear_confirm = false
+    // O laço lê a presença do token no cofre (issue #84): a tela só
+    // marca o pedido, nunca toca no `Secrets`.
+    s.token_load_requested = true
+}
+
+/// Texto do estado do token nas Configurações (issue #84): salvo,
+/// ausente ou a última tentativa que falhou. O valor nunca aparece.
+pub fn token_status_text(s: State) -> str {
+    if s.token_status == 1u8 {
+        s.i18n.text(.UxTokenSaved)
+    } else if s.token_status == 3u8 {
+        s.i18n.text(.UxTokenFailed)
+    } else if s.token_present {
+        s.i18n.text(.SettingsTokenSavedHere)
+    } else {
+        s.i18n.text(.UxTokenMissing)
+    }
 }
 
 /// Abre a lista de atalhos (`?`), fechando as Configurações.
@@ -513,6 +530,37 @@ pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
         let motion_button = "$motion_label · $motion_word"
         v.button_box("settings-motion-toggle", motion_button, .Hug, .Fixed { pt: 28.0 }, btn_style, .ReducedMotionToggle)
         v.text_box("settings-motion-hint", s.i18n.text(.SettingsReducedMotionHint), .Fill, .Hug, meta_style)
+        // Token do Image Chest (issue #84): colar, salvar e limpar pelo
+        // cofre do sistema; o campo nunca mostra o valor salvo.
+        v.text("settings-token-title", s.i18n.text(.SettingsSectionImageChest), section_style)
+        let token_field_style = v.style(ui.Style {
+            font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+            bg: .Some(mudae_crop.theme.raised())
+            color: .Some(mudae_crop.theme.text())
+            radius: 6.0
+            pad: ui.Insets.xy(10.0, 6.0)
+        })
+        v.field(
+            "settings-token",
+            s.i18n.text(.SettingsTokenLabel),
+            s.token_text.clone(),
+            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: token_field_style },
+            |move text: str| -> Msg { .TokenChanged(text) },
+        )
+        v.text_box("settings-token-placeholder", s.i18n.text(.SettingsTokenPlaceholder), .Fill, .Hug, meta_style)
+        v.row("settings-token-actions", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.button_box("settings-token-save", s.i18n.text(.UxTokenSave), .Hug, .Fixed { pt: 28.0 }, btn_style, .TokenSave)
+            v.button_box("settings-token-clear", s.i18n.text(.SettingsClearToken), .Hug, .Fixed { pt: 28.0 }, btn_style, .TokenClear)
+            v.text("settings-token-status", token_status_text(s), body_style)
+        }
+        if s.token_plain_warning {
+            v.text_box("settings-token-plain-warning", s.i18n.text(.SecretsPlainFileWarning), .Fill, .Hug, meta_style)
+        }
         v.button_box("settings-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
         v.text("settings-updates-title", s.i18n.text(.SettingsUpdates), section_style)
         v.text("settings-update-status", update_status_text(s), body_style)
@@ -661,7 +709,24 @@ pub fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
             gap: 8.0
         }) { mut v =>
             v.button_box("tour-skip", s.i18n.text(.TourSkip), .Hug, .Fixed { pt: 28.0 }, btn_style, .TourSkip)
-            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 28.0 }, btn_style, .TourBack)
+            // Voltar desabilitado no primeiro passo (issue #84): tinta
+            // apagada e sem hover; o handler também guarda o passo 0.
+            let tour_back_style = if s.tour_step == 0u64 {
+                v.style(ui.Style {
+                    font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
+                    bg: .Some(mudae_crop.theme.raised())
+                    hover_bg: .Some(mudae_crop.theme.raised())
+                    pressed_bg: .Some(mudae_crop.theme.raised())
+                    color: .Some(mudae_crop.theme.text_faint())
+                    hover_color: .Some(mudae_crop.theme.text_faint())
+                    pressed_color: .Some(mudae_crop.theme.text_faint())
+                    radius: 8.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                })
+            } else {
+                btn_style
+            }
+            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 28.0 }, tour_back_style, .TourBack)
             v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 28.0 }, btn_style, .TourNext)
         }
     }

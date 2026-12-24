@@ -22,6 +22,9 @@ pub const FIT_MIN_ZOOM: f64 = 0.05
 pub const NARROW_W: f32 = 1120.0
 pub const LEFT_W: f32 = 180.0
 pub const LEFT_ICONS_W: f32 = 48.0
+/// Coluna SAÍDA fixa à direita (issue #84): sempre visível, exportação
+/// e envio do bloco ativo fora da rolagem da prancheta.
+pub const RIGHT_W: f32 = 220.0
 
 /// Origem com pelo menos isto de pixels ganha o selo de grande (P7).
 pub const LARGE_PIXELS: u64 = 8_000_000u64
