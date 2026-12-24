@@ -1,0 +1,537 @@
+/// Testes de regressão achados no E2E vivo (#76) e cobrados nas issues
+/// #77 (R1 destaque em multi-bloco), #78 (R2 Rotate no histórico),
+/// #79 (R3 anel de foco 2 px), #80 (R4 overflow em ≤750 px) e
+/// #81 (R5 Esc com foco de mouse; R6 falha de envio sem motivo).
+/// Tudo sem janela: `ui.Scene` + `FakeShell` + estado puro do app.
+namespace mudae_crop.e2e_regression_tests
+
+priv const E2E_W: f32 = 1200.0
+priv const E2E_H: f32 = 750.0
+
+priv fn e2e_done(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w,
+        src_h,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn e2e_ready(count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/bloco-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, e2e_done(gen, 450u32, 700u32))
+        i += 1u64
+    }
+    s
+}
+
+priv fn e2e_tile_key(id: u64) -> ui.Id {
+    ui.key("root").child("stage").child("board").child("board-row").child("tile-${id}")
+}
+
+priv fn e2e_rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
+    match ui.Scene.rect_of(w, id) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+priv fn e2e_rect_inside(r: ui.Rect, vw: f32, vh: f32) -> bool {
+    r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= vw + 0.5 && r.y + r.h <= vh + 0.5
+}
+
+priv fn e2e_approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+priv fn e2e_decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+priv fn e2e_step(mut w: ui.Scene<mudae_crop.app.Msg>, s: mudae_crop.app.State) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+}
+
+priv fn e2e_send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn e2e_scene(s: mudae_crop.app.State, vw: f32, vh: f32) -> ui.Scene<mudae_crop.app.Msg> {
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+    w.prefer(.Instant)
+    e2e_step(mut w, s)
+    w
+}
+
+priv fn e2e_key(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, .Key { key, mods }, mudae_crop.app.draw, mudae_crop.app.on)
+}
+
+priv fn e2e_click(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, x: f32, y: f32) {
+    w.input_with(mut s, .Tick { now_ns: 1_000_000_000u64 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+}
+
+priv fn e2e_wheel(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, x: f32, y: f32, dy: f32) {
+    w.input_with(
+        mut s,
+        .Wheel { x, y, dy, dx: 0.0, phase: .None, momentum_phase: .None, precise: false },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+}
+
+// --- R1 (#77): destaque em prancheta com 2+ blocos ---
+
+test "R1: destaque em 3 blocos tem a mesma geometria do bloco único e fica dentro da janela" {
+    let one = e2e_ready(1u64)
+    one.reduced_motion = true
+    assert mudae_crop.app.enter_spotlight(mut one, 0u64, 1000u64)
+    let w1 = e2e_scene(one, E2E_W, E2E_H)
+    let single = e2e_rect(w1, e2e_tile_key(1u64).child("tile-spotlight-stage"))
+
+    let three = e2e_ready(3u64)
+    three.reduced_motion = true
+    assert mudae_crop.app.enter_spotlight(mut three, 2u64, 1000u64)
+    let w3 = e2e_scene(three, E2E_W, E2E_H)
+    let tile = e2e_rect(w3, e2e_tile_key(3u64))
+    let stage = e2e_rect(w3, e2e_tile_key(3u64).child("tile-spotlight-stage"))
+    // Mesma caixa do bloco único (origem encaixada no mesmo 640×540).
+    assert e2e_approx(stage.w, single.w)
+    assert e2e_approx(stage.h, single.h)
+    // Centralizada no bloco e inteira dentro da janela (não estoura nem desloca).
+    assert e2e_approx(stage.x + stage.w * 0.5, tile.x + tile.w * 0.5)
+    assert e2e_rect_inside(stage, E2E_W, E2E_H)
+    // A coluna do bloco rola na vertical, mas não pode vazar na horizontal.
+    assert tile.x >= -0.5 && tile.x + tile.w <= E2E_W + 0.5 && tile.y >= -0.5
+    // Legenda (nome + dica) visível embaixo do palco, dentro da largura do bloco.
+    let name_row = e2e_rect(w3, e2e_tile_key(3u64).child("tile-name-row"))
+    let hint = e2e_rect(w3, e2e_tile_key(3u64).child("tile-spotlight-hint"))
+    assert e2e_rect_inside(name_row, E2E_W, E2E_H)
+    assert e2e_rect_inside(hint, E2E_W, E2E_H)
+    assert hint.y > stage.y + stage.h
+}
+
+test "R1: destaque desenha uma única prévia no bloco e não deixa o palco normal junto" {
+    let s = e2e_ready(2u64)
+    s.reduced_motion = true
+    // Texturas de prévia dos dois blocos; o destaque do bloco 1 troca a
+    // prévia normal pela origem inteira (adj), sem duplicar a imagem.
+    let t0 = s.tiles[0u64].clone()
+    assert mudae_crop.app.mark_texture_uploaded_for(mut s, t0.generation, 0u64, ui.ImageId.external(ui.ExternalSlot { raw: 31u32 }))
+    let t1 = s.tiles[1u64].clone()
+    assert mudae_crop.app.mark_texture_uploaded_for(mut s, t1.generation, 0u64, ui.ImageId.external(ui.ExternalSlot { raw: 32u32 }))
+    assert mudae_crop.app.enter_spotlight(mut s, 0u64, 1000u64)
+    let t = s.tiles[0u64].clone()
+    let info = mudae_crop.core.SourceInfo.still(t.src_w, t.src_h)
+    let bounds = mudae_crop.crop.bounds_of(t.doc, info)
+    let (adw, adh) = mudae_crop.crop.adjust_size_pt(bounds)
+    assert mudae_crop.app.apply_render_outcome(mut s, mudae_crop.app.RenderOutcome {
+        generation: t.generation,
+        seq: t.adj_req_seq,
+        full: true,
+        w: adw.to_u32(),
+        h: adh.to_u32(),
+        pixels: Vec.filled(adw.to_u32().to_u64() * adh.to_u32().to_u64() * 4u64, 128u8),
+    })
+    assert mudae_crop.app.mark_adjust_uploaded_for(mut s, t.generation, 0u64, ui.ImageId.external(ui.ExternalSlot { raw: 41u32 }))
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let spot = e2e_tile_key(1u64).child("tile-spotlight-stage")
+    let preview = e2e_rect(w, spot.child("tile-spotlight-preview"))
+    let stage = e2e_rect(w, spot)
+    assert e2e_approx(preview.w, stage.w) && e2e_approx(preview.h, stage.h)
+    // O bloco em destaque não declara o palco normal; o outro sim.
+    assert ui.Scene.rect_of(w, e2e_tile_key(1u64).child("tile-stage")) is .None
+    assert ui.Scene.rect_of(w, e2e_tile_key(2u64).child("tile-stage")) is .Some(_)
+    // Exatamente uma imagem por bloco visível (a do destaque + a do outro).
+    assert w.slab.v.decl.images.len() == 2u64
+}
+
+test "R1: Esc e Enquadrar tudo saem do destaque em prancheta multi-bloco" {
+    let s = e2e_ready(3u64)
+    s.reduced_motion = true
+    assert mudae_crop.app.enter_spotlight(mut s, 1u64, 1000u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    e2e_key(mut w, mut s, .Escape, ui.Mods {})
+    assert s.spotlight_tile_id == 0u64
+    // Reabre e desta vez "Enquadrar tudo" (Ctrl+0) também encerra o estado.
+    assert mudae_crop.app.enter_spotlight(mut s, 2u64, 2000u64)
+    e2e_send(mut s, .FitBoard)
+    assert s.spotlight_tile_id == 0u64
+}
+
+// --- R2 (#78): toda mutação de Doc empilha passo Edit ---
+
+test "R2: importar, girar, Ctrl+Z desfaz só o giro e Ctrl+Y refaz" {
+    let s = e2e_ready(1u64)
+    let original = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.clone(),
+        .None => {
+            assert false
+            mudae_crop.core.Doc.default()
+        },
+    }
+    assert s.history.undo_len() == 1u64
+    e2e_send(mut s, .RotateCrop)
+    let rotated = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.clone(),
+        .None => {
+            assert false
+            mudae_crop.core.Doc.default()
+        },
+    }
+    assert rotated.crop.quarter_turns == 1u8
+    assert !(rotated == original)
+    assert s.history.undo_len() == 2u64
+
+    // Ctrl+Z real pela raiz: desfaz o giro, mantendo o bloco importado.
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    e2e_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+    assert s.tiles.len() == 1u64
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => {
+            assert tile.doc.crop.quarter_turns == 0u8
+            assert tile.doc == original
+        },
+        .None => assert false,
+    }
+    // Ctrl+Shift+Z (e Ctrl+Y) refazem o giro.
+    e2e_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true })
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc == rotated,
+        .None => assert false,
+    }
+    e2e_send(mut s, .UndoBoard)
+    e2e_send(mut s, .RedoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.crop.quarter_turns == 1u8,
+        .None => assert false,
+    }
+}
+
+test "R2: borda, saída, waifu e teclado também desfazem/refazem como passo próprio" {
+    let s = e2e_ready(1u64)
+    // Borda: um passo por ajuste; Ctrl+Z volta a largura anterior.
+    e2e_send(mut s, .BorderWidthUp)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.border.width == 2u32,
+        .None => assert false,
+    }
+    e2e_send(mut s, .UndoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.border.width == 1u32,
+        .None => assert false,
+    }
+    e2e_send(mut s, .RedoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.border.width == 2u32,
+        .None => assert false,
+    }
+
+    // Saída Carta 1×: sai do padrão e desfaz.
+    e2e_send(mut s, .SetOutCard1)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.out == .Card { scale: 1u8 },
+        .None => assert false,
+    }
+    e2e_send(mut s, .UndoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.out is .Native,
+        .None => assert false,
+    }
+
+    // waifu2x ligado/desligado também é Doc: um passo cada.
+    e2e_send(mut s, .WaifuToggle)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.upscale.enabled,
+        .None => assert false,
+    }
+    e2e_send(mut s, .UndoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert !tile.doc.upscale.enabled,
+        .None => assert false,
+    }
+
+    // Teclado de recorte (seta) também entra no histórico.
+    // Entra com folga (zoom) para a seta ter para onde mover o recorte.
+    e2e_send(mut s, .CropKey(.Char { ch: 61u32 }, ui.Mods {}))
+    let before = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.crop.rect,
+        .None => {
+            assert false
+            mudae_crop.core.RectF.zero()
+        },
+    }
+    e2e_send(mut s, .CropKey(.Right, ui.Mods {}))
+    let moved = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.crop.rect,
+        .None => {
+            assert false
+            mudae_crop.core.RectF.zero()
+        },
+    }
+    assert moved.x != before.x
+    e2e_send(mut s, .UndoBoard)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.crop.rect == before,
+        .None => assert false,
+    }
+}
+
+// --- R3 (#79): anel de foco 2 px na cor focus, aplicado no encode ---
+
+test "R3: anel de foco usa 2 px e o token focus do tema; Tab ancora o anel no foco" {
+    assert ui.engine.focus_ring_width() == mudae_crop.theme.FOCUS_WIDTH
+    assert ui.engine.focus_ring_width() == 2.0
+    let ring_dark = ui.engine.focus_ring_color(ui.tokens.Theme.Dark)
+    assert ring_dark == mudae_crop.theme.focus()
+    assert ui.linear_to_srgb_u8(ring_dark.r) == 0xa9u8
+    assert ui.linear_to_srgb_u8(ring_dark.g) == 0x9bu8
+    assert ui.linear_to_srgb_u8(ring_dark.b) == 0xf5u8
+
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, E2E_W, E2E_H)
+    w.prefer(.Instant)
+    e2e_step(mut w, s)
+    assert ui.Scene.focus_anchor(w) is .None
+    // Tab: o campo de caminho recebe o foco de teclado e o anel ancora nele.
+    e2e_key(mut w, mut s, .Tab, ui.Mods {})
+    e2e_step(mut w, s)
+    let f1 = ui.Scene.focused(w)
+    assert !f1.is_none()
+    assert ui.Scene.focus_visible(w)
+    assert ui.Scene.focus_anchor(w) == .Some(f1)
+    // Próximo Tab muda o anel para o controle focado.
+    e2e_key(mut w, mut s, .Tab, ui.Mods {})
+    e2e_step(mut w, s)
+    let f2 = ui.Scene.focused(w)
+    assert !f2.is_none() && f2 != f1
+    assert ui.Scene.focus_anchor(w) == .Some(f2)
+}
+
+// --- R4 (#80): overflow em altura ≤750 px e toolbar em 3 blocos ---
+
+test "R4: em 1200×750 a prancheta rola até waifu2x e a faixa não sobrepõe o board" {
+    let s = e2e_ready(1u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let board_id = ui.key("root").child("stage").child("board")
+    let board = e2e_rect(w, board_id)
+    let panels = e2e_rect(w, ui.key("root").child("panels"))
+    // A área do board termina antes da faixa (sem conteúdo passando por trás).
+    assert board.y + board.h <= panels.y + 0.5
+    let waifu_id = e2e_tile_key(1u64).child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
+    let point_x = board.x + 4.0
+    let point_y = board.y + board.h * 0.5
+    let tries: u64 = 0u64
+    while tries < 40u64 {
+        let r = e2e_rect(w, waifu_id)
+        if r.y >= board.y - 0.5 && r.y + r.h <= board.y + board.h + 0.5 { break }
+        e2e_wheel(mut w, mut s, point_x, point_y, 80.0)
+        e2e_step(mut w, s)
+        tries += 1u64
+    }
+    assert ui.Scene.scroll_of(w, board_id) > 0.0
+    let waifu = e2e_rect(w, waifu_id)
+    assert waifu.y >= board.y - 0.5 && waifu.y + waifu.h <= board.y + board.h + 0.5
+    assert waifu.x >= board.x - 0.5 && waifu.x + waifu.w <= board.x + board.w + 0.5
+}
+
+test "R4: 1200×750 com Configurações e Atalhos abertos: faixa não flutua e painéis cabem" {
+    let s = e2e_ready(1u64)
+    s.settings_open = true
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let board = e2e_rect(w, ui.key("root").child("stage").child("board"))
+    let panels = e2e_rect(w, ui.key("root").child("panels"))
+    let settings = e2e_rect(w, ui.key("root").child("settings-panel"))
+    assert board.y + board.h <= panels.y + 0.5
+    assert panels.y + panels.h <= settings.y + 0.5
+    assert e2e_rect_inside(panels, E2E_W, E2E_H)
+    assert e2e_rect_inside(settings, E2E_W, E2E_H)
+
+    let s2 = e2e_ready(1u64)
+    s2.shortcuts_open = true
+    let w2 = e2e_scene(s2, E2E_W, E2E_H)
+    let board2 = e2e_rect(w2, ui.key("root").child("stage").child("board"))
+    let panels2 = e2e_rect(w2, ui.key("root").child("panels"))
+    let shortcuts = e2e_rect(w2, ui.key("root").child("shortcuts-panel"))
+    assert board2.y + board2.h <= panels2.y + 0.5
+    assert panels2.y + panels2.h <= shortcuts.y + 0.5
+    assert e2e_rect_inside(panels2, E2E_W, E2E_H)
+    assert e2e_rect_inside(shortcuts, E2E_W, E2E_H)
+}
+
+test "R4: toolbar do bloco ativo não trunca em 1200×750 com 3 blocos em qualquer posição" {
+    let idx: u64 = 0u64
+    while idx < 3u64 {
+        let s = e2e_ready(3u64)
+        mudae_crop.app.activate_tile(mut s, idx)
+        let active_id = s.tiles[idx].id
+        let w = e2e_scene(s, E2E_W, E2E_H)
+        let tkey = ui.key("root").child("stage").child("board").child("board-row").child("tile-${active_id}")
+        let tile = e2e_rect(w, tkey)
+        let actions = e2e_rect(w, tkey.child("tile-actions"))
+        // A coluna rola na vertical; horizontalmente tem de caber na janela.
+        assert tile.x >= -0.5 && tile.x + tile.w <= E2E_W + 0.5
+        assert actions.x >= -0.5 && actions.x + actions.w <= E2E_W + 0.5
+        let names: [str; 9] = [
+            "tile-adjust-btn",
+            "tile-move-left-btn",
+            "tile-move-right-btn",
+            "tile-spotlight-btn",
+            "tile-rotate-btn",
+            "tile-eyedropper-btn",
+            "tile-zoom-out",
+            "tile-zoom-in",
+            "tile-remove-btn",
+        ]
+        let k: u64 = 0u64
+        while k < 9u64 {
+            let r = e2e_rect(w, tkey.child("tile-actions").child(names[k]))
+            assert r.x >= -0.5 && r.x + r.w <= E2E_W + 0.5
+            assert r.x >= actions.x - 0.5 && r.x + r.w <= actions.x + actions.w + 0.5
+            k += 1u64
+        }
+        idx += 1u64
+    }
+}
+
+// --- R5/R6 (#81): Esc com foco de mouse e falha de envio com motivo ---
+
+test "R5: Esc fecha atalhos/configurações/tour e destaque mesmo com foco no palco" {
+    let s = e2e_ready(1u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let stage = e2e_rect(w, e2e_tile_key(1u64).child("tile-stage"))
+    e2e_click(mut w, mut s, stage.x + stage.w * 0.5, stage.y + stage.h * 0.5)
+    assert !ui.Scene.focused(w).is_none()
+    // Abre os atalhos pelo teclado com o palco ainda focado (foco que veio
+    // do clique de mouse): o Esc tem de fechar o painel, não engolir no palco.
+    e2e_key(mut w, mut s, .Char { ch: 63u32 }, ui.Mods {})
+    assert s.shortcuts_open
+    e2e_step(mut w, s)
+    e2e_key(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.shortcuts_open
+
+    // Painel aberto pelo clique de mouse no botão da barra: Esc fecha.
+    let btn = e2e_rect(w, ui.key("root").child("topbar").child("top-shortcuts"))
+    e2e_click(mut w, mut s, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5)
+    assert s.shortcuts_open
+    e2e_key(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.shortcuts_open
+
+    // Configurações pelo atalho: mesmo caminho de foco.
+    e2e_key(mut w, mut s, .Char { ch: 44u32 }, ui.Mods { cmd: true })
+    assert s.settings_open
+    e2e_step(mut w, s)
+    e2e_key(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.settings_open
+
+    // Tour aberto pelo botão/mensagem: Esc pula e marca visto.
+    e2e_send(mut s, .OpenTour)
+    assert s.tour_open
+    e2e_step(mut w, s)
+    e2e_key(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.tour_open
+
+    // Destaque em prancheta multi-bloco: Esc sai do palco.
+    let s3 = e2e_ready(3u64)
+    assert mudae_crop.app.enter_spotlight(mut s3, 2u64, 1000u64)
+    let w3 = e2e_scene(s3, E2E_W, E2E_H)
+    e2e_key(mut w3, mut s3, .Escape, ui.Mods {})
+    assert s3.spotlight_tile_id == 0u64
+}
+
+test "R6: falha de envio sem token mostra causa+próximo passo e registra diag" {
+    let s = e2e_ready(1u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    e2e_key(mut w, mut s, .Enter, ui.Mods { cmd: true })
+    assert s.upload_requested
+    // O laço sem token usa `fail_active_upload`: estado Failed com NoToken.
+    assert mudae_crop.app.fail_active_upload(mut s, .NoToken)
+    let tile = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.up_block.state is .Failed
+    assert tile.up_block.error is .Some(.NoToken)
+    let diag = mudae_crop.app.upload_failure_diag(tile.generation, tile.up_block.error.clone())
+    assert diag.contains("upload failed")
+    assert diag.contains("gen=")
+    assert diag.contains("NoToken")
+    assert mudae_crop.app.chest_error_code(.NoToken) == "NoToken"
+
+    let w2 = e2e_scene(s, E2E_W, E2E_H)
+    let text = e2e_decl_text(w2)?
+    assert text.contains("Salve o token do Image Chest")
+    assert text.contains("Configurações")
+    let failed_id = e2e_tile_key(1u64)
+        .child("tile-export")
+        .child("tile-upload-failed-row")
+        .child("tile-upload-failed")
+    assert ui.Scene.rect_of(w2, failed_id) is .Some(_)
+}
+
+test "R6: falha genérica e não-confirmado também trazem causa e próximo passo" {
+    // Falha sem erro específico na máquina vira Failed com frase padrão
+    // (causa + "Tente de novo"), nunca um bloco vermelho mudo.
+    let s = e2e_ready(1u64)
+    s.tiles[0u64].up_seq = 1u64
+    assert mudae_crop.chest.UploadBlock.begin_prepare(mut s.tiles[0u64].up_block)
+    assert mudae_crop.chest.UploadBlock.begin_send(mut s.tiles[0u64].up_block)
+    let gen = s.tiles[0u64].generation
+    assert mudae_crop.app.apply_upload_outcome(mut s, mudae_crop.app.UploadOutcome {
+        generation: gen,
+        seq: 1u64,
+        is_check: false,
+        ok: false,
+        post_id: "",
+        images: [],
+        described: false,
+        demoted: false,
+        error: .None,
+    })
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let text = e2e_decl_text(w)?
+    assert text.contains("Não foi possível subir a imagem")
+    assert text.contains("Tente de novo")
+
+    // Não confirmado diz o que houve e o que fazer antes de reenviar.
+    let s2 = e2e_ready(1u64)
+    s2.tiles[0u64].up_seq = 1u64
+    assert mudae_crop.chest.UploadBlock.begin_prepare(mut s2.tiles[0u64].up_block)
+    assert mudae_crop.chest.UploadBlock.begin_send(mut s2.tiles[0u64].up_block)
+    let gen2 = s2.tiles[0u64].generation
+    assert mudae_crop.app.apply_upload_outcome(mut s2, mudae_crop.app.UploadOutcome {
+        generation: gen2,
+        seq: 1u64,
+        is_check: false,
+        ok: false,
+        post_id: "",
+        images: [],
+        described: false,
+        demoted: false,
+        error: .Some(.Unconfirmed),
+    })
+    let w2 = e2e_scene(s2, E2E_W, E2E_H)
+    let text2 = e2e_decl_text(w2)?
+    assert text2.contains("Envio não confirmado")
+    assert text2.contains("Confira a publicação")
+    let diag2 = mudae_crop.app.upload_failure_diag(gen2, .Some(.Unconfirmed))
+    assert diag2.contains("Unconfirmed")
+}

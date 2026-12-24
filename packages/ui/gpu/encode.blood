@@ -13,6 +13,15 @@ fn theme_palette(theme: ui.tokens.Theme) -> ui.Theme {
     }
 }
 
+/// Geometry and colour of the keyboard focus ring. Both read the vendored
+/// `ui.Theme`/`ui.tokens` contract so tests can guard the 2 px `focus` token
+/// applied by `emit_surface` without rasterizing a window.
+@budget(max_heap_allocs: 0)
+pub fn focus_ring_width() -> f32 { ui.tokens.BORDER_FOCUS }
+
+@budget(max_heap_allocs: 0)
+pub fn focus_ring_color(theme: ui.tokens.Theme) -> ui.Color { theme_palette(theme).focus }
+
 /// Drops the logical `FOCUS` bit when the committed frame suppresses visible focus styling,
 /// so pointer-clicked buttons do not stay painted as pressed/selected after release.
 @inline(always)
@@ -949,9 +958,9 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         // ring: 2 pt wide in the theme focus colour, opaque. Both
         // contours have the same corner centers.
         let inset = FOCUS_OUTSET
-        let ink = theme_palette(theme).focus
+        let ink = focus_ring_color(theme)
         let fq = ui.engine.quad(at.inset(-inset), clip, ui.engine.QUAD_RECT, flags, eff_radius + inset,
-            ui.tokens.BORDER_FOCUS, clear, ink, 0.0, 0.0, 0.0, alpha)
+            focus_ring_width(), clear, ink, 0.0, 0.0, 0.0, alpha)
         let fq2 = if asym {
             fq.with_radii(eff_radii[0u64] + inset, eff_radii[1u64] + inset, eff_radii[2u64] + inset, eff_radii[3u64] + inset)
         } else { fq }

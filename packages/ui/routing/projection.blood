@@ -477,7 +477,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
         shown.alpha.push(alpha)
         shown.state.push(node_state)
-        if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
+        if show_focus && alpha > 0.0 && focus_anchor_matches(shown.style[i], shown.id[i], eph.focus) {
             shown.focus_anchor = i.to_u32()
         }
         if next_fade && is_ghostable_kind(decl.kind[i]) {
@@ -850,6 +850,15 @@ fn focus_is_visible(decl: Decl, eph: Ephemera) -> bool {
     field_flags(decl, i).1
 }
 
+/// True when node `id` should paint the visible focus ring for `focus`:
+/// an explicit `Style.focus_for` wins; otherwise the focused node itself is
+/// the ring shape (the vendored app never rebinds a shared style per node).
+@budget(max_heap_allocs: 0)
+priv fn focus_anchor_matches(style: ui.Style, id: ui.Id, focus: ui.Id) -> bool {
+    if focus.is_none() { return false }
+    if style.focus_for.is_none() { id == focus } else { style.focus_for == focus }
+}
+
 /// Updates `shown.state` focus bits, `focus_visible`, `focus_anchor` (via `ring_visible`),
 /// and `cancel_ime` together after post-commit focus resolution or occlusion release,
 /// before field chrome, accessibility, and encoding read `shown`.
@@ -872,7 +881,7 @@ fn sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui
         let is_focus = i < live_end && !eph.focus.is_none() && shown.id[i] == eph.focus
         shown.state[i] = (shown.state[i] & keep_bits) | (if is_focus { ui.engine.FOCUS } else { 0u8 })
         if i < live_end && show_focus
-            && shown.style[i].focus_for == eph.focus && shown.alpha[i] > 0.0 {
+            && focus_anchor_matches(shown.style[i], shown.id[i], eph.focus) && shown.alpha[i] > 0.0 {
             shown.focus_anchor = i.to_u32()
         }
     }
@@ -915,7 +924,7 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
         }
         let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
         shown.alpha[i] = alpha
-        if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
+        if show_focus && alpha > 0.0 && focus_anchor_matches(shown.style[i], shown.id[i], eph.focus) {
             shown.focus_anchor = i.to_u32()
         }
     }
