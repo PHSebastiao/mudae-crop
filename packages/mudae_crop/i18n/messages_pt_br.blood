@@ -648,7 +648,7 @@ priv fn pt_br(key: Key) -> str {
         // --- recorte interativo (issue #46) ---
         .CropEyedropper => "Conta-gotas",
         .CropEyedropperHint => "Clique na imagem para usar a cor como preenchimento.",
-        .CropAdjustHint => "Shift solta a proporção · Alt sem encaixes · Esc conclui",
+        .CropAdjustHint => "Shift solta a proporção · Alt sem encaixes · Esc conclui · Ctrl+setas redimensiona",
         .CropRotateLabel => "Girar (R)",
         // --- token protegido e conferência de conta (issue #61) ---
         .SecretsPlainFileWarning => "Sem cofre do sistema, o token ficou num arquivo comum com permissão 0600 (só você lê). Qualquer programa rodando como seu usuário também pode lê-lo.",
@@ -691,7 +691,7 @@ priv fn pt_br(key: Key) -> str {
         .FramesGridRestore => "Retomar",
         .FramesGridDuration => "Duração",
         .FramesGridSelected => "{count} selecionado(s)",
-        .FramesGridShiftHint => "Shift+clique seleciona um intervalo",
+        .FramesGridShiftHint => "Shift+clique seleciona um intervalo · setas movem",
         .FramesGridRemoved => "removido",
         // --- prancheta de vários blocos (issue #54) ---
         .BoardUndoLabel => "Desfazer",
@@ -735,5 +735,10 @@ priv fn pt_br(key: Key) -> str {
         .TourBoardBody => "Cada imagem aberta vira um bloco. Ctrl+Tab troca entre eles, Ctrl+0 enquadra todos e Delete remove o ativo.",
         // --- arrastar arquivos (issue #59) ---
         .DropFilesCount => "{count} arquivo(s)",
+        // --- acessibilidade: teclado completo (issue #67) ---
+        .ShortcutsResizeKey => "Ctrl+←/→/↑/↓",
+        .ShortcutsResize => "Redimensionar o recorte (no Ajustar)",
+        .ShortcutsGridKey => "←/→/↑/↓",
+        .ShortcutsGrid => "Mover a seleção de quadros (Shift estende)",
     }
 }

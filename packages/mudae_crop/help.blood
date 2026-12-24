@@ -7,7 +7,7 @@
 /// guarda o espelho e marca `settings_save_requested`; o laço da janela
 /// grava o `settings.json` pelo caminho resolvido aqui. A lista de atalhos
 /// (`?`) mostra só o que existe hoje — divergências da tabela antiga da spec
-/// (exportar tudo, enviar tudo, proporções 1/2, duplo clique, Alt+setas)
+/// (exportar tudo, enviar tudo, proporções 1/2, duplo clique)
 /// ficaram de fora por não terem ligação na tela. O tour abre na primeira
 /// abertura (`tour_seen` falso), avança/pula pelos elementos reais da tela
 /// nova e reabre pelo botão "Ver o tour novamente" das Configurações e da
@@ -334,6 +334,30 @@ priv fn shortcut_row(mut v: ui.View<Msg>, name: str, key_word: str, label_word: 
     }
 }
 
+/// Duas linhas de atalho lado a lado: o painel em duas colunas cabe na
+/// altura mínima da janela também a 150% (issue #67), sem rolar.
+priv fn shortcut_pair_row(
+    mut v: ui.View<Msg>,
+    name_a: str,
+    key_a: str,
+    label_a: str,
+    name_b: str,
+    key_b: str,
+    label_b: str,
+    meta_style: ui.StyleId,
+    body_style: ui.StyleId,
+) {
+    v.row("shortcut-pair-$name_a-$name_b", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: 12.0
+    }) { mut v =>
+        shortcut_row(mut v, name_a, key_a, label_a, meta_style, body_style)
+        shortcut_row(mut v, name_b, key_b, label_b, meta_style, body_style)
+    }
+}
+
 /// Lista de atalhos (`?`): só o que está ligado hoje (issue #65) — arquivo e
 /// envio, prancheta e histórico, moldura e animação, mouse e gestos.
 pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
@@ -360,32 +384,22 @@ pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
             v.button_box("shortcuts-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
         }
         v.text("shortcuts-file-title", s.i18n.text(.ShortcutsFileSection), section_style)
-        shortcut_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), meta_style, body_style)
-        shortcut_row(mut v, "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), meta_style, body_style)
-        shortcut_row(mut v, "export", s.i18n.text(.ShortcutsExportKey), s.i18n.text(.ShortcutsExportTile), meta_style, body_style)
-        shortcut_row(mut v, "upload", s.i18n.text(.ShortcutsUploadKey), s.i18n.text(.ShortcutsUpload), meta_style, body_style)
-        shortcut_row(mut v, "settings", s.i18n.text(.ShortcutsSettingsKey), s.i18n.text(.ShortcutsSettings), meta_style, body_style)
-        shortcut_row(mut v, "help", s.i18n.text(.ShortcutsHelpKey), s.i18n.text(.ShortcutsHelp), meta_style, body_style)
+        shortcut_pair_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), meta_style, body_style)
+        shortcut_pair_row(mut v, "export", s.i18n.text(.ShortcutsExportKey), s.i18n.text(.ShortcutsExportTile), "upload", s.i18n.text(.ShortcutsUploadKey), s.i18n.text(.ShortcutsUpload), meta_style, body_style)
+        shortcut_pair_row(mut v, "settings", s.i18n.text(.ShortcutsSettingsKey), s.i18n.text(.ShortcutsSettings), "help", s.i18n.text(.ShortcutsHelpKey), s.i18n.text(.ShortcutsHelp), meta_style, body_style)
         v.text("shortcuts-board-title", s.i18n.text(.ShortcutsBoardSection), section_style)
-        shortcut_row(mut v, "undo", s.i18n.text(.ShortcutsUndoKey), s.i18n.text(.ShortcutsUndo), meta_style, body_style)
-        shortcut_row(mut v, "redo", s.i18n.text(.ShortcutsRedoKey), s.i18n.text(.ShortcutsRedo), meta_style, body_style)
-        shortcut_row(mut v, "fit", s.i18n.text(.ShortcutsFitKey), s.i18n.text(.ShortcutsFit), meta_style, body_style)
-        shortcut_row(mut v, "tabs", s.i18n.text(.ShortcutsTabsKey), s.i18n.text(.ShortcutsTabs), meta_style, body_style)
-        shortcut_row(mut v, "remove", s.i18n.text(.ShortcutsRemoveKey), s.i18n.text(.ShortcutsRemove), meta_style, body_style)
+        shortcut_pair_row(mut v, "undo", s.i18n.text(.ShortcutsUndoKey), s.i18n.text(.ShortcutsUndo), "redo", s.i18n.text(.ShortcutsRedoKey), s.i18n.text(.ShortcutsRedo), meta_style, body_style)
+        shortcut_pair_row(mut v, "fit", s.i18n.text(.ShortcutsFitKey), s.i18n.text(.ShortcutsFit), "tabs", s.i18n.text(.ShortcutsTabsKey), s.i18n.text(.ShortcutsTabs), meta_style, body_style)
+        shortcut_pair_row(mut v, "remove", s.i18n.text(.ShortcutsRemoveKey), s.i18n.text(.ShortcutsRemove), "reorder", s.i18n.text(.ShortcutsReorderKey), s.i18n.text(.ShortcutsReorder), meta_style, body_style)
         v.text("shortcuts-frame-title", s.i18n.text(.ShortcutsFrameSection), section_style)
-        shortcut_row(mut v, "adjust", s.i18n.text(.ShortcutsAdjustFrameKey), s.i18n.text(.ShortcutsAdjustFrame), meta_style, body_style)
-        shortcut_row(mut v, "play", s.i18n.text(.ShortcutsPlayPauseKey), s.i18n.text(.ShortcutsPlayPause), meta_style, body_style)
-        shortcut_row(mut v, "nudge", s.i18n.text(.ShortcutsNudgeKey), s.i18n.text(.ShortcutsNudge), meta_style, body_style)
-        shortcut_row(mut v, "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), meta_style, body_style)
-        shortcut_row(mut v, "zoom", s.i18n.text(.ShortcutsZoomKey), s.i18n.text(.ShortcutsZoom), meta_style, body_style)
-        shortcut_row(mut v, "rotate", s.i18n.text(.ShortcutsRotateKey), s.i18n.text(.ShortcutsRotate), meta_style, body_style)
-        shortcut_row(mut v, "border", s.i18n.text(.ShortcutsBorderKey), s.i18n.text(.ShortcutsBorder), meta_style, body_style)
-        shortcut_row(mut v, "escape", s.i18n.text(.ShortcutsEscapeKey), s.i18n.text(.ShortcutsEscape), meta_style, body_style)
+        shortcut_pair_row(mut v, "adjust", s.i18n.text(.ShortcutsAdjustFrameKey), s.i18n.text(.ShortcutsAdjustFrame), "play", s.i18n.text(.ShortcutsPlayPauseKey), s.i18n.text(.ShortcutsPlayPause), meta_style, body_style)
+        shortcut_pair_row(mut v, "nudge", s.i18n.text(.ShortcutsNudgeKey), s.i18n.text(.ShortcutsNudge), "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), meta_style, body_style)
+        shortcut_pair_row(mut v, "zoom", s.i18n.text(.ShortcutsZoomKey), s.i18n.text(.ShortcutsZoom), "rotate", s.i18n.text(.ShortcutsRotateKey), s.i18n.text(.ShortcutsRotate), meta_style, body_style)
+        shortcut_pair_row(mut v, "border", s.i18n.text(.ShortcutsBorderKey), s.i18n.text(.ShortcutsBorder), "resize", s.i18n.text(.ShortcutsResizeKey), s.i18n.text(.ShortcutsResize), meta_style, body_style)
+        shortcut_pair_row(mut v, "grid-keys", s.i18n.text(.ShortcutsGridKey), s.i18n.text(.ShortcutsGrid), "escape", s.i18n.text(.ShortcutsEscapeKey), s.i18n.text(.ShortcutsEscape), meta_style, body_style)
         v.text("shortcuts-mouse-title", s.i18n.text(.ShortcutsMouseSection), section_style)
-        shortcut_row(mut v, "click", s.i18n.text(.ShortcutsClickKey), s.i18n.text(.ShortcutsClick), meta_style, body_style)
-        shortcut_row(mut v, "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), meta_style, body_style)
-        shortcut_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), meta_style, body_style)
-        shortcut_row(mut v, "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), meta_style, body_style)
+        shortcut_pair_row(mut v, "click", s.i18n.text(.ShortcutsClickKey), s.i18n.text(.ShortcutsClick), "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), meta_style, body_style)
+        shortcut_pair_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), meta_style, body_style)
         shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), meta_style, body_style)
         v.text("shortcuts-hint", s.i18n.text(.ShortcutsHint), meta_style)
     }

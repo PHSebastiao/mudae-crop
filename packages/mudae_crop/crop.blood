@@ -355,6 +355,36 @@ pub fn pan_keys(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo
     )
 }
 
+/// Redimensionar o recorte pelo teclado (Ctrl+setas no Ajustar, issue
+/// #67): o mesmo passo de arrastar a alça SE com a proporção travada,
+/// sem encaixe — 1 px é 1 px, como no pan de `pan_keys`. É a via de
+/// teclado para as oito alças: a janela cresce para baixo-direita a
+/// partir do canto NW, com a proporção do Doc intacta.
+pub fn resize_keys(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, dx_px: f64, dy_px: f64) {
+    if !doc.crop.rect.is_valid() || (dx_px == 0.0 && dy_px == 0.0) {
+        return
+    }
+    if !std.f64.is_finite(dx_px) || !std.f64.is_finite(dy_px) {
+        return
+    }
+    let bounds = bounds_of(doc, source)
+    let result = mudae_crop.core.resize_crop(
+        bounds,
+        doc.crop.mode,
+        doc.crop.rect,
+        doc.ratio.value(),
+        mudae_crop.core.Handle.Se,
+        dx_px,
+        dy_px,
+        mudae_crop.core.ResizeOptions {
+            locked: true,
+            snap: false,
+            start_ratio: .Some(doc.ratio.value()),
+        },
+    )
+    doc.crop.rect = result.rect
+}
+
 /// Girar 90° no sentido horário (tecla R), pelo helper do núcleo.
 pub fn rotate_crop(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) {
     doc.crop = mudae_crop.core.rotate90(source, doc.ratio, doc.crop)

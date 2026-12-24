@@ -739,6 +739,11 @@ pub enum Key {
     BatchCancelImports,
     // --- arrastar arquivos (issue #59) ---
     DropFilesCount,
+    // --- acessibilidade: teclado completo (issue #67) ---
+    ShortcutsResizeKey,
+    ShortcutsResize,
+    ShortcutsGridKey,
+    ShortcutsGrid,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1477,5 +1482,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TourBoardBody)
     // --- arrastar arquivos (issue #59) ---
     keys.push(Key.DropFilesCount)
+    // --- acessibilidade: teclado completo (issue #67) ---
+    keys.push(Key.ShortcutsResizeKey)
+    keys.push(Key.ShortcutsResize)
+    keys.push(Key.ShortcutsGridKey)
+    keys.push(Key.ShortcutsGrid)
     keys
 }

@@ -1,0 +1,538 @@
+/// Auditoria de acessibilidade e aparência (issue #67, spec §12):
+/// contraste WCAG dos tokens nos quatro fundos, anel de foco de 2 px na
+/// cor `focus`, teclado alcançando o que se faz arrastando (Alt+setas
+/// reordena, Ctrl+setas redimensiona no Ajustar, setas movem a seleção
+/// da grade), alvos de clique ≥ 28×28, e telas em 100%/150% e em ru/ja
+/// sem overflow — tudo pelo harness sem janela (`ui.Scene`+`FakeShell`).
+namespace mudae_crop.a11y_tests
+
+// --- contraste (WCAG 2.x: luminância relativa sobre sRGB) ---
+
+priv fn wcag_channel(v: f64) -> f64 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+priv fn wcag_luminance(rgb: u32) -> f64 {
+    let r: f64 = ((rgb >> 16u32) & 0xffu32).to_f64() / 255.0
+    let g: f64 = ((rgb >> 8u32) & 0xffu32).to_f64() / 255.0
+    let b: f64 = (rgb & 0xffu32).to_f64() / 255.0
+    0.2126 * wcag_channel(r) + 0.7152 * wcag_channel(g) + 0.0722 * wcag_channel(b)
+}
+
+priv fn wcag_ratio(fg: u32, bg: u32) -> f64 {
+    let lf = wcag_luminance(fg)
+    let lb = wcag_luminance(bg)
+    let hi = if lf > lb { lf } else { lb }
+    let lo = if lf > lb { lb } else { lf }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+test "contraste dos tokens respeita os mínimos da spec nos quatro fundos" {
+    let bgs: [u32; 4] = [
+        mudae_crop.theme.BG_DEEP_RGB,
+        mudae_crop.theme.BG_RGB,
+        mudae_crop.theme.PANEL_RGB,
+        mudae_crop.theme.RAISED_RGB,
+    ]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let bg = bgs[i]
+        assert wcag_ratio(mudae_crop.theme.LINE_CONTROL_RGB, bg) >= 3.1
+        assert wcag_ratio(mudae_crop.theme.TEXT_RGB, bg) >= 13.0
+        assert wcag_ratio(mudae_crop.theme.TEXT_DIM_RGB, bg) >= 8.6
+        assert wcag_ratio(mudae_crop.theme.TEXT_FAINT_RGB, bg) >= 5.0
+        assert wcag_ratio(mudae_crop.theme.DANGER_RGB, bg) >= 4.5
+        assert wcag_ratio(mudae_crop.theme.OK_RGB, bg) >= 4.5
+        assert wcag_ratio(mudae_crop.theme.WARN_RGB, bg) >= 4.5
+        assert wcag_ratio(mudae_crop.theme.FOCUS_RGB, bg) >= 3.0
+        i += 1u64
+    }
+    // O texto do botão principal sobre o próprio fundo.
+    assert wcag_ratio(mudae_crop.theme.ACCENT_INK_RGB, mudae_crop.theme.ACCENT_RGB) >= 7.0
+}
+
+test "anel de foco: 2 px na cor do token focus" {
+    assert mudae_crop.theme.FOCUS_WIDTH == 2.0
+    assert ui.tokens.BORDER_FOCUS == 2.0
+    let dark_focus = ui.Theme.dark().focus
+    assert ui.linear_to_srgb_u8(dark_focus.r) == 0xa9u8
+    assert ui.linear_to_srgb_u8(dark_focus.g) == 0x9bu8
+    assert ui.linear_to_srgb_u8(dark_focus.b) == 0xf5u8
+    assert dark_focus == mudae_crop.theme.focus()
+}
+
+// --- moldes de estado ---
+
+priv fn a11y_done(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w,
+        src_h,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn a11y_ready(locale: mudae_crop.i18n.Locale, count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(locale)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/bloco-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, a11y_done(gen, 450u32, 700u32))
+        i += 1u64
+    }
+    s
+}
+
+priv fn a11y_fg_done(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Gif,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 3u8),
+        source_pixels: Vec.filled(64u64, 3u8),
+    }
+}
+
+priv fn a11y_fg_state(locale: mudae_crop.i18n.Locale, count: u32) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(locale)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.gif")
+    assert mudae_crop.app.apply_import_outcome(mut s, a11y_fg_done(gen))
+    let merged: Vec<mudae_crop.anim.MergedInfo> = []
+    let i: u32 = 0u32
+    while i < count {
+        merged.push(mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: i, source_count: 1u32 })
+        i += 1u32
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, .AnimReady { generation: gen, merged, loop_count: .Some(0u32) })
+    s
+}
+
+priv fn a11y_step(mut w: ui.Scene<mudae_crop.app.Msg>, s: mudae_crop.app.State) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+}
+
+priv fn a11y_rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
+    match ui.Scene.rect_of(w, id) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+priv fn a11y_tile_child(index: u64, name: str) -> ui.Id {
+    ui.key("root").child("stage").child("board").child("board-row").child("tile-${index}").child(name)
+}
+
+priv fn a11y_assert_target_28(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) {
+    let r = a11y_rect(w, id)
+    assert r.w >= 28.0 && r.h >= 28.0
+}
+
+priv fn a11y_assert_inside(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id, vw: f32, vh: f32) {
+    let r = a11y_rect(w, id)
+    assert r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= vw + 0.5 && r.y + r.h <= vh + 0.5
+}
+
+priv fn a11y_approx(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+priv fn a11y_active_rect(s: mudae_crop.app.State) -> mudae_crop.core.RectF {
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.crop.rect,
+        .None => {
+            assert false
+            mudae_crop.core.RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        }
+    }
+}
+
+priv fn a11y_focus_stage(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, index: u64) {
+    let stage = a11y_rect(w, a11y_tile_child(index, "tile-stage"))
+    let x = stage.x + stage.w * 0.5
+    let y = stage.y + stage.h * 0.5
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+}
+
+// --- foco e teclado ---
+
+test "Tab alcança controles com alvo de pelo menos 28x28" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    // Seis paradas: campo de caminho e os botões da barra/convite.
+    let i: u64 = 0u64
+    while i < 6u64 {
+        w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+        let focused = ui.Scene.focused(w)
+        assert !focused.is_none()
+        let r = a11y_rect(w, focused)
+        assert r.w >= 28.0 && r.h >= 28.0
+        i += 1u64
+    }
+}
+
+test "Alt+setas reordena o bloco ativo (teclado, sem arrastar)" {
+    let s = a11y_ready(.PtBr, 3u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    a11y_focus_stage(mut w, mut s, 0u64)
+    w.input_with(
+        mut s,
+        .Key { key: .Right, mods: ui.Mods { opt: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.active == 1u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-1.png",
+        .None => assert false,
+    }
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // De volta, e na ponta esquerda Alt+← é um não-op.
+    w.input_with(
+        mut s,
+        .Key { key: .Left, mods: ui.Mods { opt: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.active == 0u64
+    w.input_with(
+        mut s,
+        .Key { key: .Left, mods: ui.Mods { opt: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.active == 0u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+}
+
+test "Ctrl+setas redimensiona o recorte no Ajustar, com a proporção travada" {
+    let s = a11y_ready(.PtBr, 1u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    a11y_focus_stage(mut w, mut s, 0u64)
+    // Zoom de recorte para a janela ter para onde crescer.
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 99u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    a11y_step(mut w, s)
+    let before = a11y_active_rect(s)
+    let ctrl = ui.Mods { ctrl: true }
+    w.input_with(mut s, .Key { key: .Right, mods: ctrl }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Right, mods: ctrl }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Right, mods: ctrl }, mudae_crop.app.draw, mudae_crop.app.on)
+    let grown = a11y_active_rect(s)
+    assert grown.w > before.w
+    assert a11y_approx(grown.w / grown.h, 9.0 / 14.0)
+    // Fora do Ajustar, Ctrl+seta não mexe no recorte.
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let outside = a11y_active_rect(s)
+    w.input_with(mut s, .Key { key: .Right, mods: ctrl }, mudae_crop.app.draw, mudae_crop.app.on)
+    let after = a11y_active_rect(s)
+    assert a11y_approx(after.w, outside.w) && a11y_approx(after.h, outside.h)
+}
+
+test "grade de quadros: F abre e as setas do palco movem a seleção" {
+    let s = a11y_fg_state(.PtBr, 24u32)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    a11y_focus_stage(mut w, mut s, 0u64)
+    w.input_with(mut s, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.grid.open
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.grid.sel_lo == .Some(1u32) && s.grid.sel_hi == .Some(1u32)
+    w.input_with(
+        mut s,
+        .Key { key: .Down, mods: ui.Mods { shift: true } },
+        mudae_crop.app.draw,
+        mudae_crop.app.on,
+    )
+    assert s.grid.sel_lo == .Some(1u32) && s.grid.sel_hi == .Some(7u32)
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.grid.sel_lo == .Some(0u32) && s.grid.sel_hi == .Some(0u32)
+    // Esc fecha a grade; a seta seguinte volta a mover o recorte.
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.grid.open
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.grid.sel_lo == .Some(0u32) && s.grid.sel_hi == .Some(0u32)
+}
+
+test "grade: move_selection prende nas pontas e estende com Shift" {
+    let grid = mudae_crop.frames_grid.GridState.new()
+    let one = mudae_crop.frames_grid.move_selection(mut grid, -1i64, false, 10u32)
+    assert one.sel_lo == .Some(0u32)
+    let far = mudae_crop.frames_grid.move_selection(mut grid, 99i64, false, 10u32)
+    assert far.sel_lo == .Some(9u32)
+    let extended = mudae_crop.frames_grid.move_selection(mut far, -60i64, true, 10u32)
+    assert extended.sel_lo == .Some(0u32) && extended.sel_hi == .Some(9u32)
+    let fresh = mudae_crop.frames_grid.GridState.new()
+    let empty = mudae_crop.frames_grid.move_selection(mut fresh, 1i64, false, 0u32)
+    assert empty.sel_lo is .None
+}
+
+// --- alvos de clique ---
+
+test "alvos de clique de pelo menos 28x28 nas telas principais" {
+    let s = a11y_ready(.PtBr, 1u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    let topbar = ui.key("root").child("topbar")
+    a11y_assert_target_28(w, topbar.child("path"))
+    a11y_assert_target_28(w, topbar.child("open-path"))
+    a11y_assert_target_28(w, topbar.child("top-undo"))
+    a11y_assert_target_28(w, topbar.child("top-redo"))
+    a11y_assert_target_28(w, topbar.child("top-fit"))
+    a11y_assert_target_28(w, topbar.child("top-shortcuts"))
+    a11y_assert_target_28(w, topbar.child("top-settings"))
+    let left = ui.key("root").child("stage").child("left-panel")
+    a11y_assert_target_28(w, left.child("left-adjust-btn"))
+    a11y_assert_target_28(w, left.child("left-rotate-btn"))
+    a11y_assert_target_28(w, left.child("left-eyedropper-btn"))
+    a11y_assert_target_28(w, left.child("left-fit-btn"))
+    a11y_assert_target_28(w, left.child("left-undo-btn"))
+    a11y_assert_target_28(w, left.child("left-redo-btn"))
+    a11y_assert_target_28(w, left.child("left-remove-btn"))
+    a11y_assert_target_28(w, left.child("left-applyall-btn"))
+    let tile = a11y_tile_child(0u64, "tile-actions")
+    a11y_assert_target_28(w, tile.child("tile-adjust-btn"))
+    a11y_assert_target_28(w, tile.child("tile-rotate-btn"))
+    a11y_assert_target_28(w, tile.child("tile-eyedropper-btn"))
+    a11y_assert_target_28(w, tile.child("tile-zoom-out"))
+    a11y_assert_target_28(w, tile.child("tile-zoom-in"))
+    a11y_assert_target_28(w, tile.child("tile-remove-btn"))
+    let panels = ui.key("root").child("panels").child("border-bar")
+    a11y_assert_target_28(w, panels.child("border-width-down"))
+    a11y_assert_target_28(w, panels.child("border-width-up"))
+    a11y_assert_target_28(w, panels.child("border-width"))
+    a11y_assert_target_28(w, ui.key("root").child("panels").child("palette-row").child("palette-recalc"))
+    let export_row = a11y_tile_child(0u64, "tile-export").child("tile-export-row")
+    a11y_assert_target_28(w, export_row.child("tile-export-btn"))
+    a11y_assert_target_28(w, a11y_tile_child(0u64, "tile-export").child("tile-export-all-row").child("tile-export-all-btn"))
+}
+
+// --- números que não tremem ---
+
+test "leitura de velocidade tem largura fixa: trocar o valor não move os vizinhos" {
+    let s = a11y_fg_state(.PtBr, 12u32)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    a11y_step(mut w, s)
+    let speed_id = a11y_tile_child(0u64, "timeline").child("timeline-tools").child("timeline-speed")
+    let before = a11y_rect(w, speed_id)
+    mudae_crop.app.anim_step_speed(mut s, true, 0u64)
+    mudae_crop.app.anim_step_speed(mut s, true, 0u64)
+    a11y_step(mut w, s)
+    let after = a11y_rect(w, speed_id)
+    assert a11y_approx(before.w.to_f64(), after.w.to_f64())
+}
+
+// --- movimento reduzido ---
+
+test "movimento reduzido: a cena assenta instantânea, sem quadro extra" {
+    let s = a11y_ready(.PtBr, 1u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    s.reduced_motion = true
+    w.prefer(mudae_crop.app.motion_pref(s))
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    assert sh.presented == 1u64
+    let kind = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    assert kind is ui.engine.FrameKind.Idle
+    assert sh.presented == 1u64
+    assert !ui.Scene.wants_frame(w)
+}
+
+// --- escala e idiomas: nada fora da janela, nenhum rótulo cortado ---
+
+priv fn a11y_est_width(text: str) -> f32 {
+    // Estimativa conservadora do OutlineText (7 pt/escalar) com glifos
+    // CJK em largura cheia (13 pt): se passar aqui, o rótulo cabe.
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let view: [u8] = bytes.view_of()
+    let width: f32 = 0.0
+    let i: u64 = 0u64
+    while i < view.len() {
+        let b = view[i]
+        if b & 0xc0u8 != 0x80u8 {
+            width += if b >= 0xe3u8 { 13.0 } else { 7.0 }
+        }
+        i += 1u64
+    }
+    width
+}
+
+priv fn a11y_assert_label_fits(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id, label: str) {
+    let r = a11y_rect(w, id)
+    assert a11y_est_width(label) + 20.0 <= r.w + 0.5
+}
+
+// 150% no menor tamanho lógico que a janela permite (960x640, o mínimo
+// da spec): é o pior caso de escala que o produto alcança.
+test "100% e 150%: tela vazia dentro da janela em ru e ja" {
+    let locales: [mudae_crop.i18n.Locale; 2] = [.Ru, .Ja]
+    let sizes: [(f32, f32); 2] = [(1200.0, 800.0), (960.0, 640.0)]
+    let li: u64 = 0u64
+    while li < 2u64 {
+        let si: u64 = 0u64
+        while si < 2u64 {
+            let (vw, vh) = sizes[si]
+            let s = mudae_crop.app.State.new(locales[li])
+            let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+            w.prefer(.Instant)
+            a11y_step(mut w, s)
+            let topbar = ui.key("root").child("topbar")
+            a11y_assert_inside(w, topbar.child("path"), vw, vh)
+            a11y_assert_inside(w, topbar.child("open-path"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-undo"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-redo"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-fit"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-shortcuts"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-settings"), vw, vh)
+            a11y_assert_inside(
+                w,
+                ui.key("root").child("stage").child("board").child("empty").child("open"),
+                vw,
+                vh,
+            )
+            si += 1u64
+        }
+        li += 1u64
+    }
+}
+
+test "100% e 150%: configurações dentro da janela em ru e ja" {
+    let locales: [mudae_crop.i18n.Locale; 2] = [.Ru, .Ja]
+    let sizes: [(f32, f32); 2] = [(1200.0, 800.0), (960.0, 640.0)]
+    let li: u64 = 0u64
+    while li < 2u64 {
+        let si: u64 = 0u64
+        while si < 2u64 {
+            let (vw, vh) = sizes[si]
+            let s = mudae_crop.app.State.new(locales[li])
+            s.settings_open = true
+            let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+            w.prefer(.Instant)
+            a11y_step(mut w, s)
+            let settings = ui.key("root").child("settings-panel")
+            a11y_assert_inside(w, settings, vw, vh)
+            a11y_assert_inside(w, settings.child("settings-head").child("settings-close"), vw, vh)
+            a11y_assert_inside(w, settings.child("settings-motion-toggle"), vw, vh)
+            a11y_assert_inside(w, settings.child("settings-replay-tour"), vw, vh)
+            let lang_i: u64 = 0u64
+            while lang_i < 6u64 {
+                a11y_assert_inside(w, settings.child("settings-languages").child("settings-lang-${lang_i}"), vw, vh)
+                lang_i += 1u64
+            }
+            si += 1u64
+        }
+        li += 1u64
+    }
+}
+
+test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
+    let locales: [mudae_crop.i18n.Locale; 2] = [.Ru, .Ja]
+    let sizes: [(f32, f32); 2] = [(1200.0, 800.0), (960.0, 640.0)]
+    let li: u64 = 0u64
+    while li < 2u64 {
+        let si: u64 = 0u64
+        while si < 2u64 {
+            let (vw, vh) = sizes[si]
+            let s = mudae_crop.app.State.new(locales[li])
+            s.shortcuts_open = true
+            let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+            w.prefer(.Instant)
+            a11y_step(mut w, s)
+            let shortcuts = ui.key("root").child("shortcuts-panel")
+            a11y_assert_inside(w, shortcuts, vw, vh)
+            a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-close"), vw, vh)
+            a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-replay-tour"), vw, vh)
+            a11y_assert_inside(w, shortcuts.child("shortcuts-hint"), vw, vh)
+
+            let s2 = mudae_crop.app.State.new(locales[li])
+            s2.tour_open = true
+            let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+            w2.prefer(.Instant)
+            a11y_step(mut w2, s2)
+            let tour = ui.key("root").child("tour-card")
+            a11y_assert_inside(w2, tour, vw, vh)
+            a11y_assert_inside(w2, tour.child("tour-actions").child("tour-skip"), vw, vh)
+            a11y_assert_inside(w2, tour.child("tour-actions").child("tour-back"), vw, vh)
+            a11y_assert_inside(w2, tour.child("tour-actions").child("tour-next"), vw, vh)
+            si += 1u64
+        }
+        li += 1u64
+    }
+}
+
+test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam" {
+    let locales: [mudae_crop.i18n.Locale; 2] = [.Ru, .Ja]
+    let li: u64 = 0u64
+    while li < 2u64 {
+        let locale = locales[li]
+        let s = a11y_ready(locale, 2u64)
+            s.applyall_open = true
+        let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+        w.prefer(.Instant)
+        a11y_step(mut w, s)
+        let on_word = s.i18n.text(.RailOn)
+        let off_word = s.i18n.text(.RailOff)
+        let dialog = ui.key("root").child("stage").child("left-panel").child("applyall-dialog")
+        let words: [mudae_crop.i18n.Key; 5] = [
+            .ApplyAllFrame,
+            .ApplyAllFill,
+            .ApplyAllBorder,
+            .ApplyAllSharpness,
+            .ApplyAllSize,
+        ]
+        let ki: u64 = 0u64
+        while ki < 5u64 {
+            let word = s.i18n.text(words[ki])
+            // O botão nasce no padrão do diálogo: só o tamanho desligado.
+            let label = if ki == 4u64 { "${word} · ${off_word}" } else { "${word} · ${on_word}" }
+            let id_name = match ki {
+                0u64 => "applyall-frame",
+                1u64 => "applyall-fill",
+                2u64 => "applyall-border",
+                3u64 => "applyall-sharpness",
+                _ => "applyall-size",
+            }
+            a11y_assert_label_fits(w, dialog.child(id_name), label)
+            ki += 1u64
+        }
+        a11y_assert_label_fits(
+            w,
+            ui.key("root").child("stage").child("left-panel").child("left-applyall-btn"),
+            s.i18n.text(.ApplyAllTitle),
+        )
+        li += 1u64
+    }
+}
+

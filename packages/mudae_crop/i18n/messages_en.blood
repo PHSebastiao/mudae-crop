@@ -648,7 +648,7 @@ priv fn en(key: Key) -> str {
         // --- recorte interativo (issue #46) ---
         .CropEyedropper => "Eyedropper",
         .CropEyedropperHint => "Click the image to use its color as the fill.",
-        .CropAdjustHint => "Shift unlocks the ratio · Alt skips snapping · Esc finishes",
+        .CropAdjustHint => "Shift unlocks the ratio · Alt skips snapping · Esc finishes · Ctrl+arrows resize",
         .CropRotateLabel => "Rotate (R)",
         // --- protected token and account check (issue #61) ---
         .SecretsPlainFileWarning => "No system keyring was available, so the token is in a plain file with 0600 permissions (only you can read it). Any program running as your user can read it too.",
@@ -691,7 +691,7 @@ priv fn en(key: Key) -> str {
         .FramesGridRestore => "Restore",
         .FramesGridDuration => "Duration",
         .FramesGridSelected => "{count} selected",
-        .FramesGridShiftHint => "Shift+click selects a range",
+        .FramesGridShiftHint => "Shift+click selects a range · arrows move",
         .FramesGridRemoved => "removed",
         // --- prancheta de vários blocos (issue #54) ---
         .BoardUndoLabel => "Undo",
@@ -735,5 +735,10 @@ priv fn en(key: Key) -> str {
         .TourBoardBody => "Every opened image becomes a tile. Ctrl+Tab switches between them, Ctrl+0 fits them all and Delete removes the active one.",
         // --- arrastar arquivos (issue #59) ---
         .DropFilesCount => "{count} file(s)",
+        // --- acessibilidade: teclado completo (issue #67) ---
+        .ShortcutsResizeKey => "Ctrl+←/→/↑/↓",
+        .ShortcutsResize => "Resize the crop (in Adjust)",
+        .ShortcutsGridKey => "←/→/↑/↓",
+        .ShortcutsGrid => "Move the frame selection (Shift extends)",
     }
 }
