@@ -662,5 +662,10 @@ priv fn ja(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "画像の準備ができると、境界線とパレットがここに表示されます。",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "アップロードが確認できません：応答前に接続が切断されました。再送信する前に投稿を確認してください。",
+        .ChestCheckPost => "投稿を確認",
+        .ChestSensitive => "センシティブなコンテンツ",
+        .ChestConfirmNothing => "投稿「{postId}」を確認しました：新しい画像はありませんでした。まだ確認できていません。",
     }
 }

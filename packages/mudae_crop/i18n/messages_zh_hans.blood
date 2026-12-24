@@ -662,5 +662,10 @@ priv fn zh_hans(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "图像就绪后，边框和调色板将显示在这里。",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "上传未确认：回复前连接断开。重新发送前请先查看发布。",
+        .ChestCheckPost => "检查发布",
+        .ChestSensitive => "敏感内容",
+        .ChestConfirmNothing => "已检查发布“{postId}”：没有出现新图片。仍未确认。",
     }
 }

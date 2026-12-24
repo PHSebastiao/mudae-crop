@@ -106,6 +106,10 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 exp_error: .None,
                 custom_w_text: "",
                 custom_h_text: "",
+                up_block: mudae_crop.chest.UploadBlock.new(""),
+                up_seq: 0u64,
+                up_applied_seq: 0u64,
+                up_check_empty: false,
             }
         },
     }
@@ -251,11 +255,11 @@ test "bloco pronto desenha tamanhos, estimativa e botão Exportar" {
     assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-estimate")) is .Some(_)
 }
 
-test "Ctrl+S é registrado na raiz junto de Ctrl+O e Ctrl+V" {
+test "Ctrl+S e Ctrl+Enter são registrados na raiz junto de Ctrl+O e Ctrl+V" {
     let state = mudae_crop.app.State.new(.PtBr)
     let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    assert w.slab.v.decl.keys.len() == 4u64
+    assert w.slab.v.decl.keys.len() == 5u64
 }

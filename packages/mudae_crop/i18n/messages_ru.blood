@@ -662,5 +662,10 @@ priv fn ru(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Когда изображение будет готово, здесь появятся рамка и палитра.",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "Отправка не подтверждена: соединение оборвалось до ответа. Проверьте публикацию перед повторной отправкой.",
+        .ChestCheckPost => "Проверить публикацию",
+        .ChestSensitive => "Чувствительный контент",
+        .ChestConfirmNothing => "Публикация \"{postId}\" проверена: новое изображение не появилось. Она всё ещё не подтверждена.",
     }
 }

@@ -74,6 +74,16 @@ pub enum Msg {
     ToggleCustomLock
     CustomWidthChanged(str)
     CustomHeightChanged(str)
+    /// Enviar ao Image Chest (issue #62): botão Enviar e Ctrl+Enter.
+    UploadSend
+    /// Conferir uma publicação não confirmada (sem reenviar).
+    UploadCheck
+    /// Cancelar o envio em voo pelo token compartilhado.
+    UploadCancel
+    UploadSensitiveToggle
+    UploadPrivacyCycle
+    UploadSamePostToggle
+    UploadCreditToggle
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -195,6 +205,12 @@ pub struct Tile {
     /// Textos vivos dos campos de tamanho personalizado.
     pub custom_w_text: str
     pub custom_h_text: str
+    /// Envio ao Image Chest (issue #62): a máquina pura do bloco, o bilhete
+    /// do despacho e o "conferida, nada novo" da última conferência.
+    pub up_block: mudae_crop.chest.UploadBlock
+    pub up_seq: u64
+    pub up_applied_seq: u64
+    pub up_check_empty: bool
 }
 
 priv fn fresh_tile(move name: str, generation: u64) -> Tile {
@@ -267,6 +283,10 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         exp_error: .None,
         custom_w_text: "",
         custom_h_text: "",
+        up_block: mudae_crop.chest.UploadBlock.new(""),
+        up_seq: 0u64,
+        up_applied_seq: 0u64,
+        up_check_empty: false,
     }
 }
 
@@ -350,6 +370,19 @@ pub struct State {
     pub copy_pending_hex: str
     pub copy_pending: bool
     pub copied_hex: str
+    /// Envio ao Image Chest (issue #62): pedidos do botão/atalho, opções da
+    /// sessão (privacidade oculta e crédito desligado por padrão), a
+    /// publicação da sessão para somar, o token de cancelamento em voo e o
+    /// link pedindo cópia ao fim do envio.
+    pub upload_requested: bool
+    pub upload_check_requested: bool
+    pub upload_cancel_requested: bool
+    pub upload_privacy: mudae_crop.chest.Privacy
+    pub upload_sensitive: bool
+    pub upload_credit: bool
+    pub upload_same_post: bool
+    pub upload_session_post_id: str
+    pub upload_copy_link: str
 }
 
 pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
@@ -384,6 +417,15 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         copy_pending_hex: "",
         copy_pending: false,
         copied_hex: "",
+        upload_requested: false,
+        upload_check_requested: false,
+        upload_cancel_requested: false,
+        upload_privacy: .Hidden,
+        upload_sensitive: false,
+        upload_credit: false,
+        upload_same_post: false,
+        upload_session_post_id: "",
+        upload_copy_link: "",
     }
 }
 
@@ -513,6 +555,52 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ToggleCustomLock => toggle_tile_custom_lock(mut s),
         .CustomWidthChanged(text) => custom_width_changed(mut s, text),
         .CustomHeightChanged(text) => custom_height_changed(mut s, text),
+        .UploadSend => {
+            // Do não confirmado não se sai enviando de novo (regra de ouro):
+            // o botão some nesse estado e o pedido é ignorado aqui também.
+            let taken_up: Option<Tile> = std.mem.replace(mut s.tile, .None)
+            match taken_up {
+                .Some(tile) => {
+                    let tile = tile
+                    if tile_ready(tile) && !mudae_crop.chest.UploadBlock.needs_confirm(tile.up_block.clone()) {
+                        s.upload_requested = true
+                    }
+                    s.tile = .Some(tile)
+                },
+                .None => {}
+            }
+        },
+        .UploadCheck => {
+            let taken_uc: Option<Tile> = std.mem.replace(mut s.tile, .None)
+            match taken_uc {
+                .Some(tile) => {
+                    if mudae_crop.chest.UploadBlock.needs_confirm(tile.up_block.clone()) {
+                        s.upload_check_requested = true
+                    }
+                    s.tile = .Some(tile)
+                },
+                .None => {}
+            }
+        },
+        .UploadCancel => {
+            s.upload_cancel_requested = true
+        },
+        .UploadSensitiveToggle => {
+            s.upload_sensitive = !s.upload_sensitive
+        },
+        .UploadCreditToggle => {
+            s.upload_credit = !s.upload_credit
+        },
+        .UploadSamePostToggle => {
+            s.upload_same_post = !s.upload_same_post
+        },
+        .UploadPrivacyCycle => {
+            s.upload_privacy = match s.upload_privacy {
+                .Hidden => .Public,
+                .Public => .Secret,
+                .Secret => .Hidden,
+            }
+        },
     }
     cmds
 }
@@ -2391,6 +2479,115 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 .None => {}
             }
         }
+        // --- Enviar ao Image Chest (issue #62) ---
+        let privacy_label = match s.upload_privacy {
+            .Hidden => s.i18n.text(.ExportPostHidden),
+            .Public => s.i18n.text(.ExportPostPublic),
+            .Secret => s.i18n.text(.ExportPostSecret),
+        }
+        let sensitive_word = s.i18n.text(.ChestSensitive)
+        let on_word = s.i18n.text(.RailOn)
+        let off_word = s.i18n.text(.RailOff)
+        let sensitive_label = if s.upload_sensitive { "$sensitive_word · $on_word" } else { "$sensitive_word · $off_word" }
+        let same_word = s.i18n.text(.ExportSamePost)
+        let same_label = if s.upload_same_post { "$same_word · $on_word" } else { "$same_word · $off_word" }
+        let credit_word = s.i18n.text(.SettingsCredit)
+        let credit_label = if s.upload_credit { "$credit_word · $on_word" } else { "$credit_word · $off_word" }
+        v.row("tile-upload-options", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.button_box("tile-upload-privacy", privacy_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadPrivacyCycle)
+            v.button_box("tile-upload-sensitive", sensitive_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadSensitiveToggle)
+            v.button_box("tile-upload-credit", credit_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCreditToggle)
+            v.button_box("tile-upload-samepost", same_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadSamePostToggle)
+        }
+        match tile.up_block.state {
+            .Queued | .Cancelled => {
+                v.row("tile-upload-row", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.button_box("tile-upload-btn", s.i18n.text(.ExportUpload), .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .UploadSend)
+                }
+            },
+            .Failed => {
+                let send_label = if tile.up_block.retry_after > 0u64 {
+                    s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportCooldown).uint("seconds", tile.up_block.retry_after),
+                    )
+                } else {
+                    s.i18n.text(.ExportUpload)
+                }
+                v.row("tile-upload-row", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.button_box("tile-upload-btn", send_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .UploadSend)
+                }
+                match tile.up_block.error {
+                    .Some(error) => {
+                        let reason = s.i18n.render(mudae_crop.i18n.upload_ref(error, tile.up_block.post_id.clone()))
+                        v.col("tile-upload-failed-row", ui.Box {
+                            w: .Fixed { pt: TILE_META_W }
+                            h: .Hug
+                            align: .Center
+                        }) { mut v =>
+                            v.text_box("tile-upload-failed", reason.clone(), .Fill, .Hug, error_style)
+                        }
+                    },
+                    .None => {}
+                }
+            },
+            .Preparing | .Sending => {
+                v.row("tile-upload-row", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.text("tile-upload-state", s.i18n.text(.ExportUploading), meta_style)
+                    v.button_box("tile-upload-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCancel)
+                }
+            },
+            .Uploaded => {
+                let badge_word = s.i18n.text(.BoardBadgeUploaded)
+                let link_text = if tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
+                let uploaded_text = "$badge_word · $link_text"
+                v.col("tile-upload-done-row", ui.Box {
+                    w: .Fixed { pt: TILE_META_W }
+                    h: .Hug
+                    align: .Center
+                }) { mut v =>
+                    v.text_box("tile-upload-done", uploaded_text.clone(), .Fill, .Hug, ok_style)
+                }
+            },
+            .Unconfirmed => {
+                v.col("tile-upload-unconfirmed-row", ui.Box {
+                    w: .Fixed { pt: TILE_META_W }
+                    h: .Hug
+                    align: .Center
+                    gap: 6.0
+                }) { mut v =>
+                    v.text_box("tile-upload-unconfirmed", s.i18n.text(.ChestUnconfirmed), .Fill, .Hug, error_style)
+                    if tile.up_block.post_id.len() > 0u64 {
+                        v.button_box("tile-upload-check", s.i18n.text(.ChestCheckPost), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCheck)
+                    }
+                    if tile.up_check_empty {
+                        let nothing = s.i18n.render(
+                            mudae_crop.i18n.TextRef.new(.ChestConfirmNothing).text("postId", tile.up_block.post_id.clone()),
+                        )
+                        v.text_box("tile-upload-check-empty", nothing.clone(), .Fill, .Hug, meta_style)
+                    }
+                }
+            },
+        }
     }
 }
 
@@ -2770,6 +2967,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
         v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
         v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
         v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
         v.row("topbar", ui.Box {
             w: .Fill
@@ -3661,6 +3859,273 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
     }
 }
 
+
+/// Pacote de um pedido ao trabalhador permanente de envio (issue #62):
+/// token já lido do cofre na thread da janela (nunca via argv), opções da
+/// sessão e a origem decodificada para renderizar o PNG no trabalhador.
+pub struct UploadJob {
+    pub generation: u64
+    pub seq: u64
+    pub is_check: bool
+    pub token: str
+    pub curl_program: str
+    pub temp_dir: str
+    pub opts: mudae_crop.chest.UploadOptions
+    pub known_images: Vec<str>
+    pub file_name: str
+    pub pixels: Vec<u8>
+    pub src_w: u32
+    pub src_h: u32
+    pub doc: mudae_crop.core.Doc
+}
+
+/// Resultado de um envio/conferência. `ok` sem erro na conferência quer
+/// dizer "conferida, nada novo" (o bloco continua não confirmado).
+pub struct UploadOutcome {
+    pub generation: u64
+    pub seq: u64
+    pub is_check: bool
+    pub ok: bool
+    pub post_id: str
+    pub images: Vec<mudae_crop.chest.UploadedImage>
+    pub described: bool
+    pub demoted: bool
+    pub error: Option<mudae_crop.chest.ChestError>
+}
+
+/// Repórter de cancelamento do envio (issue #62, molde do download da
+/// importação): enquanto o transporte não marca fim no slot, lê a flag que
+/// a janela liga no pedido de cancelar e cancela o token do envio — o
+/// transporte vivo então encerra o processo do curl na próxima leitura.
+priv fn upload_cancel_reporter(
+    move slot: mudae_crop.net.ProgressSlot,
+    move stop: mudae_crop.net.CancelToken,
+    move flag: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { std.tasks.Tasks } {
+    loop {
+        if mudae_crop.net.ProgressSlot.is_finished(slot) { break }
+        let flagged: bool = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(flag, |a: std.sync.Atomic<u64>| -> u64 {
+            a.load(std.sync.Ordering.Acquire)
+        }) == 1u64
+        if flagged {
+            mudae_crop.net.CancelToken.cancel(stop)
+            break
+        }
+        let slept: bool = try {
+            std.tasks.sleep(std.time.Duration { ns: 20_000_000i64 })?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => false,
+        }
+        if !slept { break }
+    }
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    std.sync.Shared.release_atomic<u64>(move flag)
+}
+
+/// Trabalhador permanente do envio (issue #62, molde do de exportação):
+/// renderiza o PNG em qualidade final e sobe UM arquivo pela máquina do
+/// pacote `chest`; na conferência, só lê a publicação. Um fork só por
+/// sessão, pedidos pelo canal, parada pela flag `worker_stop`.
+priv fn upload_worker(
+    jobs: std.sync.Channel<UploadJob>,
+    move sink: std.sync.Sink<UploadOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+    move cancel_flag: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys, mudae_crop.net.Http, std.tasks.Tasks } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        let job: UploadJob = match got_job {
+            .Ok(value) => value,
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move live_gen)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    std.sync.Shared.release_atomic<u64>(move cancel_flag)
+                    return
+                }
+                continue
+            },
+        }
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+        let job_token_stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+        let outcome: UploadOutcome = scope {
+            let reporter = fork {
+                upload_cancel_reporter(
+                    mudae_crop.net.ProgressSlot.share(slot),
+                    mudae_crop.net.CancelToken.share(job_token_stop),
+                    std.sync.Shared.share(cancel_flag),
+                )
+            }
+            let outcome = UploadOutcome {
+            generation: job.generation,
+            seq: job.seq,
+            is_check: job.is_check,
+            ok: false,
+            post_id: "",
+            images: [],
+            described: false,
+            demoted: false,
+            error: .None,
+        }
+        let job_token: str = job.token.clone()
+        let job_curl: str = job.curl_program.clone()
+        let job_temp: str = job.temp_dir.clone()
+        let job_stop: mudae_crop.net.CancelToken = job_token_stop
+        if job.is_check {
+            let found: Option<mudae_crop.chest.PostInfo> = try {
+                mudae_crop.chest.confirm_post(
+                    job_token.clone(), job.opts.post_id.clone(), job.known_images.clone(),
+                    job_curl.clone(), job_temp.clone(), slot, job_stop,
+                )?
+            } catch {
+                e => {
+                    outcome.error = .Some(e)
+                    .None
+                },
+            }
+            match found {
+                .Some(info) => {
+                    outcome.ok = true
+                    outcome.post_id = info.post_id.clone()
+                    outcome.images = info.images.clone()
+                },
+                .None => {}
+            }
+        } else {
+            let encoded: Option<mudae_crop.export_png.EncodedPng> = try {
+                .Some(mudae_crop.export_png.render_export_png(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone())?)
+            } catch {
+                e => {
+                    let _ = e
+                    outcome.error = .Some(.Failed)
+                    .None
+                },
+            }
+            match encoded {
+                .Some(png) => {
+                    let file = mudae_crop.chest.UploadFile {
+                        name: job.file_name.clone(),
+                        content_type: "image/png",
+                        bytes: png.bytes.clone(),
+                    }
+                    let done: Option<mudae_crop.chest.UploadOutcome> = try {
+                        .Some(mudae_crop.chest.upload_files(
+                            job_token.clone(), [file], job.opts.clone(), .None,
+                            job_curl.clone(), job_temp.clone(), slot, job_stop,
+                        )?)
+                    } catch {
+                        e => {
+                            outcome.error = .Some(e)
+                            .None
+                        },
+                    }
+                    match done {
+                        .Some(finished) => {
+                            outcome.ok = true
+                            outcome.post_id = finished.post_id.clone()
+                            outcome.images = finished.images.clone()
+                            outcome.described = finished.described
+                            outcome.demoted = finished.demoted
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+        }
+            let _ = std.tasks.Task.join_ok(move reporter)
+            outcome
+        }
+        mudae_crop.net.ProgressSlot.release(move slot)
+        mudae_crop.net.CancelToken.release(move job_token_stop)
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let sent = std.sync.Sink.send(sink, move outcome)
+        match sent {
+            .Ok(()) => wake_window(host),
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Aplica um resultado de envio/conferência ao bloco pela máquina pura.
+/// Bilhete vencido é descartado; o id da publicação entra nas configurações
+/// da sessão e o primeiro link pede cópia no laço.
+pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
+    if !s.queue.is_current(outcome.generation) {
+        s.queue.finish(outcome.generation)
+        return false
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let same = tile.generation == outcome.generation && outcome.seq >= tile.up_applied_seq
+            if same {
+                tile.up_applied_seq = outcome.seq
+                if outcome.is_check {
+                    if outcome.ok {
+                        tile.up_check_empty = false
+                        let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), false)
+                        s.upload_session_post_id = outcome.post_id.clone()
+                        if outcome.images.len() > 0u64 {
+                            s.upload_copy_link = outcome.images[0u64].link.clone()
+                        }
+                    } else if outcome.error is .None {
+                        tile.up_check_empty = true
+                    }
+                } else {
+                    tile.up_check_empty = false
+                    if outcome.ok {
+                        let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), outcome.described)
+                        s.upload_session_post_id = outcome.post_id.clone()
+                        if outcome.images.len() > 0u64 {
+                            s.upload_copy_link = outcome.images[0u64].link.clone()
+                        }
+                    } else {
+                        match outcome.error {
+                            .Some(.Cancelled) => { let _ = mudae_crop.chest.UploadBlock.mark_cancelled(mut tile.up_block); },
+                            .Some(.Unconfirmed) => { let _ = mudae_crop.chest.UploadBlock.mark_unconfirmed(mut tile.up_block, .Unconfirmed); },
+                            .Some(error) => { let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, error); },
+                            .None => { let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, .Failed); },
+                        }
+                    }
+                }
+            }
+            s.tile = .Some(tile)
+            s.queue.finish(outcome.generation)
+            same
+        },
+        .None => {
+            s.queue.finish(outcome.generation)
+            false
+        },
+    }
+}
+
+/// A base do nome do arquivo/título do envio: o nome da origem sem a
+/// extensão, aparado; vazia vira "source" (molde do `postTitle` original).
+pub fn upload_stem(name: str) -> str {
+    let trimmed: str = name.trim().clone()
+    let cut: u64 = try {
+        trimmed.rfind(".")?
+    } catch {
+        std.NotFound { .. } => trimmed.len()
+    }
+    let stem: str = if cut > 0u64 { trimmed[0..cut].clone() } else { trimmed.clone() }
+    let stem: str = stem.trim().clone()
+    if stem.len() > 0u64 { stem } else { "source" }
+}
+
 /// Escolhe a pasta da exportação pelo diálogo do sistema (issue #48).
 /// Cancelar desfaz o "exportando"; falha do host vira o estado falho do
 /// bloco com a chave própria. Devolve `true` quando há pasta pronta para o
@@ -3707,7 +4172,7 @@ pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs 
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -3748,7 +4213,14 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let palette_jobs = std.sync.Channel.unbounded<mudae_crop.panels.PaletteJob>()
     let export_outcomes = std.sync.Channel.unbounded<ExportOutcome>()
     let export_jobs = std.sync.Channel.unbounded<ExportJob>()
+    let upload_outcomes = std.sync.Channel.unbounded<UploadOutcome>()
+    let upload_jobs = std.sync.Channel.unbounded<UploadJob>()
+    let token_path: str = match std.sys.Env.var("HOME") {
+        .Some(home) => if home.len() > 0u64 { "$home/.config/mudae-crop/imagechest-token".clone() } else { "mudae-crop-imagechest-token" },
+        .None => "mudae-crop-imagechest-token",
+    }
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
+    let upload_cancel_flag = std.sync.Shared.new_atomic<u64>(0u64)
     let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)
     let curl_program: str = match mudae_crop.os.resolve_curl_program() {
         .Some(found) => found,
@@ -3791,6 +4263,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             export_worker(export_jobs, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
         tasks.push(export_task)
+        let upload_task = fork {
+            upload_worker(upload_jobs, upload_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), std.sync.Shared.share(upload_cancel_flag))
+        }
+        tasks.push(upload_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -3864,6 +4340,13 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             if state.cancel_requested {
                 state.cancel_requested = false
                 cancel_import(mut state)
+                changed = true
+            }
+            if state.upload_cancel_requested {
+                state.upload_cancel_requested = false
+                std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
+                    a.store(1u64, std.sync.Ordering.Release)
+                })
                 changed = true
             }
             if state.export_requested {
@@ -4035,6 +4518,39 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
             if got_e > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+            // Drena envios/conferências (issue #62) pelo mesmo bilhete; o
+            // link do envio pede cópia aqui, na thread da janela.
+            let drained_u: Vec<UploadOutcome> = []
+            let got_u = std.sync.Channel.drain(upload_outcomes, mut drained_u)
+            let drain_u_i: u64 = 0u64
+            while drain_u_i < drained_u.len() {
+                let outcome_u: UploadOutcome = std.mem.replace(
+                    mut drained_u[drain_u_i],
+                    UploadOutcome { generation: 0u64, seq: 0u64, is_check: false, ok: false, post_id: "", images: [], described: false, demoted: false, error: .None },
+                )
+                drain_u_i += 1u64
+                let gen_u = outcome_u.generation
+                let demoted_u = outcome_u.demoted
+                if apply_upload_outcome(mut state, move outcome_u) {
+                    diag_log(diag, "upload applied gen=$gen_u demoted=$demoted_u")
+                } else {
+                    diag_log(diag, "upload discarded stale gen=$gen_u")
+                }
+            }
+            if got_u > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+            if state.upload_copy_link.len() > 0u64 {
+                let link_now: str = state.upload_copy_link.clone()
+                state.upload_copy_link = ""
+                let _ = try {
+                    mudae_crop.os.Clip.write_text(link_now)?
+                    true
+                } catch {
+                    mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => false,
+                }
                 ui.Scene.invalidate(mut w)
             }
 
@@ -4527,6 +5043,115 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
 
+            // Despacha o envio/conferência pedido (issue #62): o token sai
+            // do cofre aqui, na thread da janela, e viaja no pacote ao
+            // trabalhador — nunca na linha de comando de ninguém.
+            let up_send_ready = state.upload_requested && match state.tile {
+                .Some(tile) => tile.phase is .Ready && !mudae_crop.chest.UploadBlock.needs_confirm(tile.up_block.clone()),
+                .None => false,
+            }
+            let up_check_ready = state.upload_check_requested && match state.tile {
+                .Some(tile) => mudae_crop.chest.UploadBlock.needs_confirm(tile.up_block.clone()),
+                .None => false,
+            }
+            if up_send_ready || up_check_ready {
+                state.upload_requested = false
+                state.upload_check_requested = false
+                let token_now: Option<str> = try {
+                    mudae_crop.os.Secrets.load("imgchest-token", token_path)?
+                } catch {
+                    mudae_crop.os.SecretError.Unsupported | mudae_crop.os.SecretError.Invalid | mudae_crop.os.SecretError.Failed => .None,
+                }
+                let u_gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let ticket_u = mudae_crop.queue.Ticket { generation: u_gen, priority: 4u32 }
+                match token_now {
+                    .Some(token_now) => {
+                        if state.queue.can_dispatch() && state.queue.mark_started(ticket_u) {
+                            let taken_u2: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                            match taken_u2 {
+                                .Some(tile) => {
+                                    let tile = tile
+                                    tile.up_seq += 1u64
+                                    tile.up_check_empty = false
+                                    let stem: str = upload_stem(tile.name.clone())
+                                    let (out_w, out_h) = tile.doc.output_size()
+                                    let appending: bool = state.upload_same_post && state.upload_session_post_id.len() > 0u64
+                                    let target_post: str = if up_check_ready {
+                                        tile.up_block.post_id.clone()
+                                    } else if appending {
+                                        state.upload_session_post_id.clone()
+                                    } else {
+                                        ""
+                                    }
+                                    let credit_on: bool = state.upload_credit && target_post.len() == 0u64
+                                    let opts = mudae_crop.chest.UploadOptions {
+                                        title: "$stem · ${out_w}×${out_h}".clone(),
+                                        privacy: state.upload_privacy,
+                                        sensitive: state.upload_sensitive,
+                                        description: if credit_on { mudae_crop.chest.UPLOAD_CREDIT.clone() } else { "" },
+                                        post_id: target_post.clone(),
+                                        known_images: tile.up_block.known_images.clone(),
+                                    }
+                                    if !up_check_ready {
+                                        let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+                                        let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+                                        if target_post.len() > 0u64 {
+                                            tile.up_block.post_id = target_post.clone()
+                                        }
+                                    }
+                                    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
+                                        a.store(0u64, std.sync.Ordering.Release)
+                                    })
+                                    let u_job = UploadJob {
+                                        generation: u_gen,
+                                        seq: tile.up_seq,
+                                        is_check: up_check_ready,
+                                        token: token_now.clone(),
+                                        curl_program: curl_program.clone(),
+                                        temp_dir: temp_dir.clone(),
+                                        opts,
+                                        known_images: tile.up_block.known_images.clone(),
+                                        file_name: "$stem.png".clone(),
+                                        pixels: tile.source_pixels.clone(),
+                                        src_w: tile.src_w,
+                                        src_h: tile.src_h,
+                                        doc: tile.doc.clone(),
+                                    }
+                                    state.tile = .Some(tile)
+                                    diag_log(diag, "upload dispatched gen=$u_gen seq=${u_job.seq} check=${u_job.is_check}")
+                                    let queued_u = std.sync.Channel.send(upload_jobs, move u_job)
+                                    match queued_u {
+                                        .Ok(()) => {}
+                                        .Err(_) => {}
+                                    }
+                                    ui.Scene.invalidate(mut w)
+                                },
+                                .None => {}
+                            }
+                        }
+                    },
+                    .None => {
+                        // Sem token no cofre: o bloco falha na hora, sem
+                        // trabalhador e sem pedido nenhum.
+                        let taken_u3: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                        match taken_u3 {
+                            .Some(tile) => {
+                                let tile = tile
+                                let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+                                let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+                                let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, .NoToken)
+                                state.tile = .Some(tile)
+                            },
+                            .None => {}
+                        }
+                        ui.Scene.invalidate(mut w)
+                    },
+                }
+            }
+
             let _ = applied_any
             let kind = w.step_host_with(state, mut sh, draw)
             if !(kind is ui.engine.FrameKind.Idle) {
@@ -4556,6 +5181,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(palette_outcomes)
     std.sync.Channel.release(export_jobs)
     std.sync.Channel.release(export_outcomes)
+    std.sync.Channel.release(upload_jobs)
+    std.sync.Channel.release(upload_outcomes)
+    std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())

@@ -662,5 +662,10 @@ priv fn es(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Con una imagen lista, el borde y la paleta estarán aquí.",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "Envío no confirmado: la conexión cayó antes de la respuesta. Comprueba la publicación antes de volver a enviar.",
+        .ChestCheckPost => "Comprobar publicación",
+        .ChestSensitive => "Contenido sensible",
+        .ChestConfirmNothing => "Publicación \"{postId}\" comprobada: no apareció ninguna imagen nueva. Sigue sin confirmarse.",
     }
 }

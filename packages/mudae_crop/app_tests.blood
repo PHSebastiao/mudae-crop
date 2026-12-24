@@ -136,8 +136,8 @@ test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
 
-    // Quatro atalhos na tela vazia: Ctrl+O, Ctrl+V, espaço (issue #49) e Ctrl+S (#48).
-    assert w.slab.v.decl.keys.len() == 4u64
+    // Cinco atalhos na tela vazia: Ctrl+O, Ctrl+V, espaço (issue #49), Ctrl+S (#48) e Ctrl+Enter (#62).
+    assert w.slab.v.decl.keys.len() == 5u64
     w.input_with(
         mut state,
         .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } },
