@@ -650,5 +650,11 @@ priv fn es(key: Key) -> str {
         .CropEyedropperHint => "Haz clic en la imagen para usar su color como relleno.",
         .CropAdjustHint => "Shift suelta la proporción · Alt sin ajustes · Esc termina",
         .CropRotateLabel => "Girar (R)",
+        // --- token protegido y verificación de la cuenta (issue #61) ---
+        .SecretsPlainFileWarning => "Sin bóveda del sistema, el token quedó en un archivo común con permiso 0600 (solo tú puedes leerlo). Cualquier programa ejecutándose como tu usuario también puede leerlo.",
+        .SecretsFailed => "No se pudo guardar el token de forma segura en este dispositivo. No se guardó nada.",
+        .SecretsTokenSaved => "Token guardado en este dispositivo.",
+        .ImagechestInvalidToken => "Este token no es válido: no puede estar vacío ni contener saltos de línea o comillas.",
+        .ImagechestAccountConfirmed => "Cuenta confirmada: {name}.",
     }
 }

@@ -1,12 +1,19 @@
 /// `mudae_crop.chest`: API do Image Chest e estado do envio em lote (spec §10).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 5: `UploadState` completa (`na fila → preparando → enviando →
-///   enviado | falhou | cancelado`), `Retry-After` e progresso;
-/// - Etapa 5: conta, criação de publicação, adição a existente, crédito e
-///   privacidade oculta por padrão (E5, E6);
-/// - Etapa 5: nunca reenviar pedido não confirmado; links ordenados unidos por `$`;
-/// - Etapa 6: histórico de 50 itens com prévia (E7).
+/// Issue #61: o começo do cliente — a conferência de conta
+/// (`GET /v1/user/me`) sobre o serviço `Http` da `net` (o curl do sistema do
+/// #60). O token vai no cabeçalho `Authorization` do pedido, que a camada
+/// viva do curl entrega pela **entrada padrão** (`-K -`): ele nunca aparece
+/// na linha de comando, na URL nem em mensagem de erro. `ChestError` não
+/// carrega o token em campo nenhum — só códigos nomeados, status e a
+/// contagem do `Retry-After`.
+///
+/// O envio em si (`POST /v1/post`, `POST /v1/post/{id}/add`,
+/// `PUT /v1/file/{id}`), a redução de 200 para 20 arquivos e a máquina de
+/// estados do lote são a issue #62. Daqui a #62 herda o formato do pedido, o
+/// mapa de status e a leitura da resposta de conta, que espelham o cliente
+/// do app original: `data.name` (com reserva no `data.email`) e
+/// `data.is_subscribed` para o Gold.
 namespace mudae_crop.chest
 
 /// Estados públicos de um bloco no envio em lote (spec §10).
@@ -20,7 +27,214 @@ pub enum UploadState {
     Cancelled
 }
 
-/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+/// Marca do esqueleto original: `true` enquanto o pacote é só estrutura.
+/// Mantida porque os testes do app a citam; o comportamento real é
+/// `check_account` abaixo.
 pub fn skeleton_ready() -> bool {
     true
+}
+
+/// Endereço da conferência de conta (spec §10: `GET /v1/user/me`).
+pub const ACCOUNT_URL: str = "https://api.imgchest.com/v1/user/me"
+
+/// Teto do corpo da resposta de conta: o JSON dela é curto, e o teto pequeno
+/// fecha a porta para uma resposta gigante antes de qualquer análise.
+pub const ACCOUNT_MAX_BYTES: u64 = 1048576u64
+
+/// Quem o token diz que é: o nome de exibição (ou o e-mail, quando a resposta
+/// não traz nome) e o Gold quando a resposta fala dele. Nunca o token.
+@derive(Eq, Show)
+pub struct Account {
+    pub name: str
+    pub gold: Option<bool>
+}
+
+/// Erros nomeados da conferência de conta. Nenhum campo carrega o token:
+/// status e segundos do `Retry-After` são seguro mostrar, o resto é só código.
+@derive(Copy, Eq, Show)
+pub enum ChestError {
+    /// Token vazio depois de aparado (o original: `no-token`).
+    NoToken
+    /// Token com quebra de linha ou aspas: recusado antes do pedido, porque
+    /// quebraria a configuração do curl ou injetaria outra diretiva.
+    InvalidToken
+    /// O servidor respondeu 401.
+    Unauthorized
+    /// O servidor respondeu 429; `seconds` é o `Retry-After` em segundos
+    /// (30 quando o cabeçalho não vem ou não é um número).
+    RateLimited { seconds: u64 }
+    /// Outro status que não é 200 (inclusive redirect, que a API de conta
+    /// não deveria mandar: não seguimos salto num pedido com credencial).
+    ServerFailure { status: u32 }
+    /// 200 sem os dados da conta (`data.name`/`data.email` ausentes).
+    MalformedAccount
+    /// Não deu para alcançar o servidor (DNS, conexão, tempo).
+    Offline
+    /// Cancelado pelo `CancelToken` compartilhado.
+    Cancelled
+    /// Falha do transporte ou do processo, sem detalhe que possa carregar segredo.
+    Failed
+}
+
+priv fn header_value(headers: Vec<mudae_crop.net.HttpHeader>, name: str) -> Option<str> {
+    let want: str = ascii_lower(name)
+    for h in headers.view_of() {
+        if ascii_lower(h.name) == want { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+priv fn ascii_lower(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push(std.text.from_scalar(c + 32u32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+/// Segundos do `Retry-After` (delta-seconds): o número aparado quando o
+/// cabeçalho é um inteiro, 30 quando falta ou não presta (data HTTP não é
+/// convertida — esperar o padrão é seguro, reenviar cedo não é).
+pub fn retry_after_seconds(headers: Vec<mudae_crop.net.HttpHeader>) -> u64 {
+    match header_value(headers, "retry-after") {
+        .Some(value) => {
+            try {
+                std.num.parse_u64(value.trim())?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => 30u64
+            }
+        },
+        .None => 30u64,
+    }
+}
+
+priv fn json_str_field(value: std.json.Value, key: str) -> str {
+    match value.get_view(key) {
+        .Some(field) => match field.as_str_view() {
+            .Some(text) => text.to_owned(),
+            .None => "" ,
+        },
+        .None => "",
+    }
+}
+
+priv fn json_bool_field(value: std.json.Value, key: str) -> Option<bool> {
+    match value.get_view(key) {
+        .Some(field) => field.as_bool(),
+        .None => .None,
+    }
+}
+
+/// Lê a resposta do `GET /v1/user/me` no molde do app original: o objeto
+/// `data`, com `name` aparado ou, sem ele, o `email` aparado; `is_subscribed`
+/// vira o Gold. JSON quebrado ou sem nenhum dos dois é `None` (a tela mostra
+/// `ImagechestMalformedAccount`, nunca a resposta crua).
+pub fn parse_account(body: Vec<u8>) -> Option<Account> {
+    let text: str = try {
+        std.text.from_utf8(body)?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let data: std.json.Value = match parsed.get_view("data") {
+        .Some(value) => value.to_owned(),
+        .None => return .None,
+    }
+    let gold: Option<bool> = json_bool_field(data, "is_subscribed")
+    let name: str = json_str_field(data, "name").trim().clone()
+    if name.len() > 0u64 { return .Some(Account { name, gold }) }
+    let email: str = json_str_field(data, "email").trim().clone()
+    if email.len() > 0u64 { return .Some(Account { name: email, gold }) }
+    .None
+}
+
+priv fn token_clean(token: str) -> Result<str, ChestError> {
+    let clean: str = token.trim().clone()
+    if clean.len() == 0u64 { return .Err(.NoToken) }
+    if clean.contains("\n") || clean.contains("\r") || clean.contains("\"") {
+        return .Err(.InvalidToken)
+    }
+    .Ok(clean)
+}
+
+/// O pedido da conferência de conta, montado e conferido: `GET` para
+/// `ACCOUNT_URL` com o `Authorization: Bearer …` num cabeçalho do pedido —
+/// que a camada viva do curl só entrega pela entrada padrão. A URL é
+/// constante: o token nunca está nela. Puro, para o teste conferir a forma
+/// sem transporte nenhum.
+pub fn me_request(
+    token: str,
+    curl_program: str,
+    temp_dir: str,
+) -> Result<mudae_crop.net.HttpRequest, ChestError> {
+    let clean: str = match token_clean(token) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    headers.push(mudae_crop.net.HttpHeader { name: "Authorization", value: "Bearer $clean".clone() })
+    headers.push(mudae_crop.net.HttpHeader { name: "Accept", value: "application/json" })
+    .Ok(mudae_crop.net.HttpRequest {
+        method: "GET",
+        url: ACCOUNT_URL.clone(),
+        headers,
+        body: [],
+        max_bytes: ACCOUNT_MAX_BYTES,
+        curl_program: curl_program.clone(),
+        temp_dir: temp_dir.clone(),
+    })
+}
+
+priv fn chest_error_of_transport(error: mudae_crop.net.HttpError) -> ChestError {
+    match error {
+        .Cancelled => .Cancelled,
+        .TooLarge { .. } => .Failed,
+        .InvalidConfig { .. } => .Failed,
+        .Unreachable { .. } => .Offline,
+        .Failed { .. } => .Failed,
+    }
+}
+
+/// Confere a conta do token: um `GET /v1/user/me` sobre o serviço `Http`,
+/// com o mapa de status do app original (401 recusado, 429 com espera,
+/// demais não-200 como falha do servidor) e a resposta lida por
+/// `parse_account`. Um salto só: redirect com credencial não se segue aqui.
+///
+/// `curl_program`/`temp_dir` já resolvidos viajam no pedido, como no
+/// download do #60 — quem resolve é a thread da janela.
+pub fn check_account(
+    token: str,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> Account needs { mudae_crop.net.Http } fails { ChestError } {
+    let req: mudae_crop.net.HttpRequest = match me_request(token, curl_program, temp_dir) {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+    let resp: mudae_crop.net.HttpResponse = try {
+        mudae_crop.net.Http.send(req, progress, stop)?
+    } catch {
+        e => fail chest_error_of_transport(e),
+    }
+    if resp.status == 401u32 { fail .Unauthorized }
+    if resp.status == 429u32 {
+        fail .RateLimited { seconds: retry_after_seconds(resp.headers) }
+    }
+    if resp.status != 200u32 {
+        fail .ServerFailure { status: resp.status }
+    }
+    match parse_account(resp.body) {
+        .Some(account) => account,
+        .None => fail .MalformedAccount,
+    }
 }

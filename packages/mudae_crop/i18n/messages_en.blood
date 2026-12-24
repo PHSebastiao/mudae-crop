@@ -650,5 +650,11 @@ priv fn en(key: Key) -> str {
         .CropEyedropperHint => "Click the image to use its color as the fill.",
         .CropAdjustHint => "Shift unlocks the ratio · Alt skips snapping · Esc finishes",
         .CropRotateLabel => "Rotate (R)",
+        // --- protected token and account check (issue #61) ---
+        .SecretsPlainFileWarning => "No system keyring was available, so the token is in a plain file with 0600 permissions (only you can read it). Any program running as your user can read it too.",
+        .SecretsFailed => "The token could not be stored securely on this device. Nothing was saved.",
+        .SecretsTokenSaved => "Token saved on this device.",
+        .ImagechestInvalidToken => "This token is not valid: it cannot be empty or contain a newline or quotes.",
+        .ImagechestAccountConfirmed => "Account confirmed: {name}.",
     }
 }

@@ -650,5 +650,11 @@ priv fn pt_br(key: Key) -> str {
         .CropEyedropperHint => "Clique na imagem para usar a cor como preenchimento.",
         .CropAdjustHint => "Shift solta a proporção · Alt sem encaixes · Esc conclui",
         .CropRotateLabel => "Girar (R)",
+        // --- token protegido e conferência de conta (issue #61) ---
+        .SecretsPlainFileWarning => "Sem cofre do sistema, o token ficou num arquivo comum com permissão 0600 (só você lê). Qualquer programa rodando como seu usuário também pode lê-lo.",
+        .SecretsFailed => "Não foi possível guardar o token com segurança neste dispositivo. Nada foi gravado.",
+        .SecretsTokenSaved => "Token guardado neste dispositivo.",
+        .ImagechestInvalidToken => "Este token não é válido: ele não pode estar vazio nem ter quebra de linha ou aspas.",
+        .ImagechestAccountConfirmed => "Conta confirmada: {name}.",
     }
 }

@@ -654,6 +654,12 @@ pub enum Key {
     CropEyedropperHint,
     CropAdjustHint,
     CropRotateLabel,
+    // --- token protegido e conferência de conta (issue #61) ---
+    SecretsPlainFileWarning,
+    SecretsFailed,
+    SecretsTokenSaved,
+    ImagechestInvalidToken,
+    ImagechestAccountConfirmed,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1307,5 +1313,11 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.CropEyedropperHint)
     keys.push(Key.CropAdjustHint)
     keys.push(Key.CropRotateLabel)
+    // --- token protegido e conferência de conta (issue #61) ---
+    keys.push(Key.SecretsPlainFileWarning)
+    keys.push(Key.SecretsFailed)
+    keys.push(Key.SecretsTokenSaved)
+    keys.push(Key.ImagechestInvalidToken)
+    keys.push(Key.ImagechestAccountConfirmed)
     keys
 }
