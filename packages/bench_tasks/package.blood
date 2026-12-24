@@ -1,0 +1,27 @@
+/// `bench_tasks`: driver dos benches paralelos (issue #73).
+///
+/// O harness do `blood bench` rejeita `bench_*` com `needs` na assinatura
+/// e o driver que ele gera só provê `Env`/`Stdio`, então as funções que
+/// precisam de `std.tasks.Tasks` nunca são descobertas. Este pacote é o
+/// entry que provê o `PoolTasks` e chama essas funções com um `Bencher`
+/// comum (`std.perf`), emitindo o mesmo JSON por linha que o harness
+/// emite; o `ci/bench-compare.sh` funde essas linhas no envelope
+/// `rows/name/median_ns` que já consome, sem tocar no compilador.
+Package {
+    name: "bench_tasks"
+    version: "0.1.0"
+    entry: "bench_tasks.main"
+    caps: [.Env, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "mudae_crop.gif", caps: [.Scheduler] },
+        Dep { name: "mudae_crop.pixels", caps: [.Scheduler] },
+    ]
+    batches: [
+        Batch {
+            name: "bench_tasks"
+            marks: [.Leaf]
+            include: ["packages/bench_tasks/*.blood"]
+            exclude: ["packages/bench_tasks/*_tests.blood"]
+        }
+    ]
+}

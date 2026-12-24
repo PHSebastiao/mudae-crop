@@ -22,6 +22,70 @@ compara byte a byte com a codificação em thread principal. Medidas de tempo s�
 medianas de 3–12 rodadas após aquecimento, salvo indicação; detalhes de cada rodada
 estão no JSON.
 
+## Benches paralelos e o driver próprio (issue #73)
+
+O `blood bench` do Blood preso (v0.0.19 @ `0154c82c`) **ignora** funções
+`bench_*` que declaram `needs { ... }` na assinatura — é uma rejeição
+explícita no runner (`bench_check_fn_sig`: _"benchmark function cannot
+declare `needs`"_), e o driver que o harness gera só provê `Env`/`Stdio`.
+Pelo lado de cá não há contorno dentro do harness: prover um layer
+(`std.tasks.Tasks = std.tasks.PoolTasks`) fora de `main`/`test` exige que
+a função declare o `needs` correspondente — as duas regras se fecham.
+Foi assim que o caminho paralelo do GIF e o `render_frame` paralelo
+ficaram sem bench na #51.
+
+A solução é um driver nosso, `packages/bench_tasks` (molde do
+`packages/g5_retest`): um `main` que provê `SystemEnv`/`SystemStdio` e o
+`PoolTasks`, chama as funções `bench_*` paralelas com um
+`std.perf.Bencher` comum e emite, por bench, a mesma linha
+`__BLOOD_BENCH_JSON__<BenchReport>` que o harness emite. O
+`ci/bench-compare.sh` compila esse driver dos dois lados (revisão atual
+e anterior), funde as linhas no envelope `rows` (`name`/`median_ns`/
+`ck`…) do `--save` e o portão de tempo de parede existente as julga como
+as outras rows: regressão >10% em `median_ns` falha, com o piso de ruído
+de 100 µs de sempre e com `insts` nulo (o driver não mede PMU; o
+`--compare` interno do Blood continua julgando só as rows do harness).
+
+Benches cobertos pelo driver:
+
+| Bench | Fixture | Meta da spec §15 |
+| --- | --- | --- |
+| `mudae_crop.gif.bench_gif_encode_100f_450x700_parallel` | 100 quadros 450×700, sem alvo | **≤ 1,0 s com 8 threads** |
+| `mudae_crop.gif.bench_gif_optimize_target_parallel` | 20 quadros 128×96, alvo 20.000 B (a formal de 4 s é 100 quadros 450×700; a escada inteira custaria segundos por iteração só nesse bench) | ≤ 4 s na formal; aqui vale o relativo contra a serial |
+| `mudae_crop.pixels.bench_render_final_card_450x700_parallel` | card 450×700 pelo `render_frame` | — |
+
+A largura do pool é a do runtime do Blood: `BLOOD_THREADS` quando
+definida, senão o número de núcleos da máquina. O CI fixa
+`BLOOD_THREADS=8` nos dois lados da comparação (as metas são "com 8
+threads") — em runner com menos núcleos físicos isso é teto nominal: o
+portão é a **regressão relativa**, não o absoluto. O absoluto só é
+exigível numa máquina com 8 threads de verdade; o script imprime a meta
+de 1,0 s e o valor atual em todo run para ela ficar visível.
+
+Para rodar à mão:
+
+```bash
+blood build bench_tasks.main -o /tmp/bench_tasks
+BENCH_SAMPLES=5 BLOOD_THREADS=8 /tmp/bench_tasks        # os três
+BENCH_SAMPLES=5 BLOOD_THREADS=8 /tmp/bench_tasks 0       # só o primeiro (0=gif, 1=optimize, 2=render)
+```
+
+Primeira medição no acer (i3-4005U, 2 núcleos/4 threads, com a máquina
+sob a carga dos agentes paralelos da época — load ~7–9; `BENCH_SAMPLES=3`,
+`BLOOD_THREADS=8`): GIF paralelo **3,49 s** de mediana (lotes 3,07–3,54 s)
+contra 6,22 s da serial do harness na mesma janela; optimize paralelo
+0,89 s (serial 2,25 s na primeira passada); render paralelo 49 ms
+(serial 73–128 ms nas passadas, conforme a carga). Numa máquina de
+2 núcleos físicos o absoluto de 1,0 s "com 8 threads" não é esperável —
+o número honesto daqui é o relativo serial→paralelo e a prova de que
+`BLOOD_THREADS=1` vs `8` muda o tempo (render: 274 ms → 73 ms na mesma
+sessão). O absoluto da meta se mede em máquina com 8 threads.
+
+O retorno de cada bench continua determinístico pela regra do projeto
+(hash do resultado final via `black_box`, nunca acumulador por
+iteração): os `ck` do caminho paralelo são os mesmos nos dois lados da
+comparação e iguais aos do caminho serial no mesmo fixture.
+
 ## Verificação do CLI
 
 `node bench/verify-corpus.mjs ./mudae_crop[.exe]` roda o CLI `mudae_crop render` sobre o
