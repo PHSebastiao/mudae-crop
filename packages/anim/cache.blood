@@ -212,6 +212,53 @@ pub fn FrameCache.evict_around(mut cache: FrameCache, center: u32) {
     }
 }
 
+/// Como `evict_around`, mas preserva também o intervalo `[keep_lo, keep_hi]`
+/// (os quadros que a grade aberta está mostrando, issue #84). O teto de
+/// bytes continua valendo: primeiro saem os que não estão em `keep`.
+pub fn FrameCache.evict_around_keep(mut cache: FrameCache, center: u32, keep_lo: u32, keep_hi: u32) {
+    let radius = cache.window_radius
+    let i: u64 = 0u64
+    while i < cache.entries.len() {
+        let f = cache.entries[i].frame
+        let in_window = frame_distance(f, center) <= radius
+        let in_keep = f >= keep_lo && f <= keep_hi
+        if !in_window && !in_keep {
+            cache_drop_at(mut cache, i)
+        } else {
+            i += 1u64
+        }
+    }
+    while cache.bytes_used > cache.cap_bytes && cache.entries.len() > 0u64 {
+        let worst: u64 = 0u64
+        let worst_dist: u32 = 0u32
+        let found: bool = false
+        let j: u64 = 0u64
+        while j < cache.entries.len() {
+            let f = cache.entries[j].frame
+            let is_keep = f >= keep_lo && f <= keep_hi
+            let d = frame_distance(f, center)
+            if !is_keep && (!found || d >= worst_dist) {
+                worst = j
+                worst_dist = d
+                found = true
+            }
+            j += 1u64
+        }
+        if !found {
+            j = 0u64
+            while j < cache.entries.len() {
+                let d = frame_distance(cache.entries[j].frame, center)
+                if j == 0u64 || d >= worst_dist {
+                    worst = j
+                    worst_dist = d
+                }
+                j += 1u64
+            }
+        }
+        cache_drop_at(mut cache, worst)
+    }
+}
+
 /// Os quadros da janela em volta de `center` (recortada em 0..count), na
 /// ordem em que vale a pena decodificar: o centro primeiro, depois
 /// alternando para a frente e para trás, do mais perto ao mais longe.

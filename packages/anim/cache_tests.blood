@@ -78,6 +78,32 @@ test "cache com teto folgado mantém exatamente a janela" {
     }
 }
 
+test "cache com keep preserva os quadros visiveis da grade (issue #84)" {
+    let cache = FrameCache.new(CACHE_CAP_BYTES, 2u32)
+    let frame: u32 = 0u32
+    while frame < 10u32 {
+        cache.insert(frame, Vec.filled(10u64, 1u8))
+        frame += 1u32
+    }
+    // Grades abertas longe do centro: preserva 0..0 e 8..9.
+    cache.evict_around_keep(5u32, 8u32, 9u32)
+    assert cache.contains(3u32) && cache.contains(7u32) && cache.contains(5u32)
+    assert cache.contains(8u32) && cache.contains(9u32)
+    assert !cache.contains(2u32) && !cache.contains(0u32)
+    // O teto continua: com teto pequeno, sai o mais distante fora do keep.
+    let small = FrameCache.new(40u64, 2u32)
+    let f2: u32 = 0u32
+    while f2 < 6u32 {
+        small.insert(f2, Vec.filled(10u64, 2u8))
+        f2 += 1u32
+    }
+    small.evict_around_keep(1u32, 5u32, 5u32)
+    assert small.bytes_used <= 40u64
+    assert small.contains(5u32)
+    assert small.contains(1u32) && small.contains(2u32) && small.contains(0u32)
+    assert !small.contains(4u32)
+}
+
 pub struct FakeProducer {
     pub total: u32
     pub cursor: u32

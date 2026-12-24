@@ -3909,7 +3909,13 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             let anim = anim_without_pending(move anim, frame)
                             let cache = anim.cache
                             cache.insert(frame, pixels.clone())
-                            cache.evict_around(anim.displayed_frame)
+                            let keep_total: u32 = if anim.source_merged.len() > 0u64 { anim.source_merged.len().to_u32() } else { anim.merged.len().to_u32() }
+                            let (keep_ok, keep_lo, keep_hi) = grid_keep_range(s, tile.doc.frame_edits.view_of(), keep_total)
+                            if keep_ok {
+                                cache.evict_around_keep(anim.displayed_frame, keep_lo, keep_hi)
+                            } else {
+                                cache.evict_around(anim.displayed_frame)
+                            }
                             anim.cache = cache
                             if frame == anim.displayed_frame {
                                 tile.preview_pixels = pixels
@@ -4151,6 +4157,31 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
     }
 }
 
+/// Intervalo de índices efetivos (no cache do bloco) que a grade aberta
+/// está mostrando; `ok = false` quando ela está fechada ou sem quadros.
+priv fn grid_keep_range(s: State, edits: [mudae_crop.core.FrameEdit], total_src: u32) -> (bool, u32, u32) {
+    if !s.grid.open || total_src == 0u32 { return (false, 0u32, 0u32) }
+    let (first, count) = mudae_crop.frames_grid.visible_range(total_src, s.grid.scroll_row)
+    if count == 0u64 { return (false, 0u32, 0u32) }
+    let lo: u32 = 0u32
+    let hi: u32 = 0u32
+    let ok: bool = false
+    let i: u64 = 0u64
+    while i < count {
+        let src: u32 = first + i.to_u32()
+        match mudae_crop.frames_grid.effective_index(edits, total_src, src) {
+            .Some(eff) => {
+                if !ok { lo = eff }
+                hi = eff
+                ok = true
+            },
+            .None => {}
+        }
+        i += 1u64
+    }
+    (ok, lo, hi)
+}
+
 /// Avança a reprodução até `now_ms`: ancora na primeira vez (a prévia do
 /// GIF já está no ar), resolve o quadro dono do instante — pulando os que a
 /// máquina perdeu — e, se ele estiver no cache, aponta a prévia para ele.
@@ -4177,7 +4208,13 @@ pub fn anim_advance(mut s: State, now_ms: u64) -> bool {
                     anim.displayed_frame = abs
                     anim.player = player
                     let cache = anim.cache
-                    cache.evict_around(abs)
+                    let keep_total: u32 = if anim.source_merged.len() > 0u64 { anim.source_merged.len().to_u32() } else { anim.merged.len().to_u32() }
+                    let (keep_ok, keep_lo, keep_hi) = grid_keep_range(s, tile.doc.frame_edits.view_of(), keep_total)
+                    if keep_ok {
+                        cache.evict_around_keep(abs, keep_lo, keep_hi)
+                    } else {
+                        cache.evict_around(abs)
+                    }
                     if cache.contains(abs) && tile.preview_frame != abs {
                         match cache.clone_pixels(abs) {
                             .Some(px) => {
@@ -4591,6 +4628,49 @@ priv fn frames_thumb_color(anim: AnimTile, edits: [mudae_crop.core.FrameEdit], t
     }
 }
 
+/// Mosaico da miniatura real (THUMB_COLS × THUMB_ROWS blocos, cada um
+/// 0xRRGGBB ou 0 para transparente) a partir dos pixels do quadro que já
+/// está no cache — a célula desenha o quadro, não só a cor média. Vazio
+/// quando o quadro ainda não foi decodificado.
+priv fn frames_thumb_mosaic(anim: AnimTile, edits: [mudae_crop.core.FrameEdit], total: u32, index: u32, px_w: u32, px_h: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if px_w == 0u32 || px_h == 0u32 { return out }
+    match mudae_crop.frames_grid.effective_index(edits, total, index) {
+        .Some(effective) => {
+            match anim.cache.pixels(effective) {
+                .Some(px) => {
+                    if px.len() < px_w.to_u64() * px_h.to_u64() * 4u64 { return out }
+                    let cols: u64 = mudae_crop.frames_grid.THUMB_COLS.to_u64()
+                    let rows: u64 = mudae_crop.frames_grid.THUMB_ROWS.to_u64()
+                    let r: u64 = 0u64
+                    while r < rows {
+                        let c: u64 = 0u64
+                        while c < cols {
+                            let sx: u64 = ((c * 2u64 + 1u64) * px_w.to_u64()) / (cols * 2u64)
+                            let sy: u64 = ((r * 2u64 + 1u64) * px_h.to_u64()) / (rows * 2u64)
+                            let at: u64 = (sy * px_w.to_u64() + sx) * 4u64
+                            let ca: u8 = px[at + 3u64]
+                            if ca < 16u8 {
+                                out.push(0u32)
+                            } else {
+                                let cr: u32 = px[at].to_u32()
+                                let cg: u32 = px[at + 1u64].to_u32()
+                                let cb: u32 = px[at + 2u64].to_u32()
+                                out.push((cr << 16u32) | (cg << 8u32) | cb)
+                            }
+                            c += 1u64
+                        }
+                        r += 1u64
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    out
+}
+
 /// Entrada da grade, ligada ao contêiner das células logo depois que
 /// ele fecha (molde do palco): as coordenadas chegam na origem da grade
 /// — é isso que `frames_grid.cell_at` espera — e clique/roda viram
@@ -4616,10 +4696,10 @@ priv fn attach_frames_input(mut v: ui.View<Msg>) {
 
 /// A grade de quadros (spec §12, issue #50): virtualizada — só as
 /// células da janela visível (`frames_grid.visible_range`, no máximo
-/// 24) são desenhadas, cada uma com miniatura (cor média do quadro no
-/// cache), número e duração; removidos aparecem marcados e podem ser
-/// retomados. Abaixo ficam remover/retomar e o passo da duração.
-priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.FrameEdit>, mut v: ui.View<Msg>) {
+/// 24) são desenhadas, cada uma com miniatura (o quadro em mosaico quando
+/// já está no cache), número e duração; removidos aparecem marcados e
+/// podem ser retomados. Abaixo ficam remover/retomar e o passo da duração.
+priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.FrameEdit>, px_w: u32, px_h: u32, mut v: ui.View<Msg>) {
     let total = frames_grid_total_of(anim)
     if total == 0u32 { return }
     let small_style = v.style(ui.Style {
@@ -4693,6 +4773,7 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
                                     let picked = mudae_crop.frames_grid.is_selected(s.grid, index)
                                     let delay: u32 = mudae_crop.frames_grid.frame_delay(edits.view_of(), index, source[index.to_u64()].delay_ms)
                                     let thumb = frames_thumb_color(anim, edits.view_of(), total, index)
+                                    let mosaic = frames_thumb_mosaic(anim, edits.view_of(), total, index, px_w, px_h)
                                     let has_thumb: bool = match mudae_crop.frames_grid.effective_index(edits.view_of(), total, index) {
                                         .Some(eff) => match anim.cache.pixels(eff) {
                                             .Some(_) => true,
@@ -4716,7 +4797,7 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
                                         gap: 2.0
                                     }) { mut v =>
                                         v.canvas_static("fg-thumb-$idx64", ui.Size { w: mudae_crop.frames_grid.GRID_SWATCH_W, h: mudae_crop.frames_grid.GRID_SWATCH_H }, |mut c| {
-                                            paint_frames_thumb(mut c, mudae_crop.frames_grid.GRID_SWATCH_W, mudae_crop.frames_grid.GRID_SWATCH_H, thumb, picked, removed)
+                                            paint_frames_thumb(mut c, mudae_crop.frames_grid.GRID_SWATCH_W, mudae_crop.frames_grid.GRID_SWATCH_H, thumb, mosaic, picked, removed)
                                         })
                                         v.text("fg-label-$idx64", label.clone(), cell_text_style)
                                     }
@@ -4754,11 +4835,32 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
     }
 }
 
-/// Pinta a miniatura da célula: fundo elevado, a cor média do quadro na
-/// maior parte, contorno de foco na seleção e uma cruz no removido.
-priv fn paint_frames_thumb(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color, picked: bool, removed: bool) {
+/// Pinta a miniatura da célula: fundo elevado, o mosaico do quadro (ou a
+/// cor média, enquanto o quadro não está no cache), contorno de foco na
+/// seleção e uma cruz no removido.
+priv fn paint_frames_thumb(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color, mosaic: Vec<u32>, picked: bool, removed: bool) {
     fill_rect(mut c, 0.0, 0.0, w, h, mudae_crop.theme.raised())
-    fill_rect(mut c, 3.0, 3.0, w - 6.0, h - 6.0, ink)
+    let inner_w: f32 = w - 6.0
+    let inner_h: f32 = h - 6.0
+    let cols: u64 = mudae_crop.frames_grid.THUMB_COLS.to_u64()
+    let rows: u64 = mudae_crop.frames_grid.THUMB_ROWS.to_u64()
+    if mosaic.len() == cols * rows {
+        let bw: f32 = inner_w / cols.to_f32()
+        let bh: f32 = inner_h / rows.to_f32()
+        let r: u64 = 0u64
+        while r < rows {
+            let col: u64 = 0u64
+            while col < cols {
+                let rgb: u32 = mosaic[r * cols + col]
+                let block_ink = if rgb == 0u32 { mudae_crop.theme.raised() } else { ui.Color.from_rgb(rgb, 1.0) }
+                fill_rect(mut c, 3.0 + col.to_f32() * bw, 3.0 + r.to_f32() * bh, bw + 0.4, bh + 0.4, block_ink)
+                col += 1u64
+            }
+            r += 1u64
+        }
+    } else {
+        fill_rect(mut c, 3.0, 3.0, inner_w, inner_h, ink)
+    }
     if picked {
         let focus = mudae_crop.theme.focus()
         stroke_line(mut c, 1.0, 1.0, w - 1.0, 1.0, 2.0, focus)
@@ -7403,7 +7505,7 @@ priv fn draw_frames_overlay(s: State, mut v: ui.View<Msg>) {
                                     v.text("frames-range", range_str, meta_style)
                                     v.button_box("frames-close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, head_btn_style, .ToggleFramesGrid)
                                 }
-                                draw_frames_grid(s, anim, edits, mut v)
+                                draw_frames_grid(s, anim, edits, tile.preview_w, tile.preview_h, mut v)
                             }
                         }
                     }
