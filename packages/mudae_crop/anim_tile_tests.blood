@@ -55,6 +55,7 @@ priv fn placeholder_anim() -> mudae_crop.app.AnimTile {
     let empty_delays: Vec<u32> = []
     mudae_crop.app.AnimTile {
         merged: [],
+        source_merged: [],
         delays: [],
         loop_count: .None,
         timeline: mudae_crop.anim.Timeline.new(empty_delays.view_of(), .None, 100u16),

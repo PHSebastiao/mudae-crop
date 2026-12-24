@@ -1,0 +1,292 @@
+/// Testes da grade de quadros sem janela (issue #50): a virtualização
+/// (mil quadros, no máximo 24 células), a seleção por Shift+clique, e
+/// remover/retomar/duração como `FrameEdit` no documento redesenhando
+/// a lista efetiva da reprodução.
+namespace mudae_crop.frames_grid_tests
+
+priv fn fg_decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+priv fn fg_done(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Gif,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 3u8),
+        source_pixels: Vec.filled(64u64, 3u8),
+    }
+}
+
+priv fn fg_ready(generation: u64, count: u32) -> mudae_crop.app.ImportOutcome {
+    let merged: Vec<mudae_crop.anim.MergedInfo> = []
+    let i: u32 = 0u32
+    while i < count {
+        merged.push(mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: i, source_count: 1u32 })
+        i += 1u32
+    }
+    .AnimReady { generation, merged, loop_count: .Some(0u32) }
+}
+
+priv fn fg_state(count: u32) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.gif")
+    assert mudae_crop.app.apply_import_outcome(mut s, fg_done(gen))
+    assert mudae_crop.app.apply_import_outcome(mut s, fg_ready(gen, count))
+    s
+}
+
+priv fn fg_anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let placeholder: mudae_crop.app.AnimTile = match tile.anim {
+                .Some(anim) => anim.clone(),
+                .None => {
+                    assert false
+                    match tile.anim {
+                        .Some(anim) => anim,
+                        .None => {
+                            let empty_delays: Vec<u32> = []
+                            mudae_crop.app.AnimTile {
+                                merged: [],
+                                source_merged: [],
+                                delays: [],
+                                loop_count: .None,
+                                timeline: mudae_crop.anim.Timeline.new(empty_delays.view_of(), .None, 100u16),
+                                player: mudae_crop.anim.Player.new(100u16),
+                                trim_start: 0u32,
+                                trim_end: 0u32,
+                                displayed_frame: 0u32,
+                                cache: mudae_crop.anim.FrameCache.default(),
+                                pending: [],
+                                worker_started: false,
+                                anchored: false,
+                                is_video: false,
+                                fps_milli: 0u32,
+                                source_fps_milli: 0u32,
+                                duration_ms: 0u64,
+                                start_ms: 0u64,
+                                video_path: "",
+                                ffmpeg: "",
+                                ffprobe: "",
+                            }
+                        },
+                    }
+                },
+            }
+            s.tile = .Some(tile)
+            placeholder
+        },
+        .None => {
+            assert false
+            let empty_delays: Vec<u32> = []
+            mudae_crop.app.AnimTile {
+                merged: [],
+                source_merged: [],
+                delays: [],
+                loop_count: .None,
+                timeline: mudae_crop.anim.Timeline.new(empty_delays.view_of(), .None, 100u16),
+                player: mudae_crop.anim.Player.new(100u16),
+                trim_start: 0u32,
+                trim_end: 0u32,
+                displayed_frame: 0u32,
+                cache: mudae_crop.anim.FrameCache.default(),
+                pending: [],
+                worker_started: false,
+                anchored: false,
+                is_video: false,
+                fps_milli: 0u32,
+                source_fps_milli: 0u32,
+                duration_ms: 0u64,
+                start_ms: 0u64,
+                video_path: "",
+                ffmpeg: "",
+                ffprobe: "",
+            }
+        },
+    }
+}
+
+priv fn fg_click(mut s: mudae_crop.app.State, index: u32, shift: bool) {
+    let total: u32 = fg_anim_of(mut s).source_merged.len().to_u32()
+    let grid = s.grid
+    s.grid = mudae_crop.frames_grid.click(mut grid, index, shift, total)
+}
+
+priv fn fg_event(index: u32, shift: bool) -> ui.InputEvent {
+    let mods = ui.Mods { shift: shift }
+    let x: f32 = (index % 6u32).to_f32() * mudae_crop.frames_grid.GRID_CELL_W + 4.0
+    let y: f32 = (index / 6u32).to_f32() * mudae_crop.frames_grid.GRID_CELL_H + 4.0
+    ui.InputEvent {
+        kind: ui.InputKind.Down { button: .Left, clicks: 1u32 },
+        x,
+        y,
+        rect: ui.Rect.zero(),
+        mods,
+        time_ns: 0u64,
+    }
+}
+
+test "grade virtualizada: mil quadros geram no máximo uma janela de células" {
+    let total: u32 = 1000u32
+    let (first, count) = mudae_crop.frames_grid.visible_range(total, 0u64)
+    assert first == 0u32
+    assert count == mudae_crop.frames_grid.GRID_MAX_CELLS
+    assert count <= 24u64
+    // Rolagem além do fim é presa na última janela cheia possível.
+    let (last_first, last_count) = mudae_crop.frames_grid.visible_range(total, 99999u64)
+    assert last_first == 978u32
+    assert last_count == 22u64
+    assert mudae_crop.frames_grid.max_scroll_row(total) == 163u64
+    // Total pequeno: tudo visível, sem rolagem.
+    let (small_first, small_count) = mudae_crop.frames_grid.visible_range(3u32, 5u64)
+    assert small_first == 0u32
+    assert small_count == 3u64
+    assert mudae_crop.frames_grid.max_scroll_row(3u32) == 0u64
+}
+
+test "Shift+clique seleciona o intervalo a partir da âncora" {
+    let s = fg_state(10u32)
+    let grid = s.grid
+    let grid = mudae_crop.frames_grid.click(mut grid, 5u32, false, 10u32)
+    assert mudae_crop.frames_grid.selected_count(grid) == 1u64
+    let grid = mudae_crop.frames_grid.click(mut grid, 2u32, true, 10u32)
+    assert mudae_crop.frames_grid.selected_count(grid) == 4u64
+    assert mudae_crop.frames_grid.is_selected(grid, 2u32)
+    assert mudae_crop.frames_grid.is_selected(grid, 5u32)
+    assert !mudae_crop.frames_grid.is_selected(grid, 6u32)
+    // Clique simples recolhe a seleção ao quadro clicado (nova âncora).
+    let grid = mudae_crop.frames_grid.click(mut grid, 7u32, false, 10u32)
+    assert mudae_crop.frames_grid.selected_count(grid) == 1u64
+    assert mudae_crop.frames_grid.is_selected(grid, 7u32)
+    // Fora da lista, nada muda.
+    let grid = mudae_crop.frames_grid.click(mut grid, 99u32, false, 10u32)
+    assert mudae_crop.frames_grid.is_selected(grid, 7u32)
+}
+
+test "clique pela entrada crua seleciona pela célula sob o ponteiro" {
+    let s = fg_state(10u32)
+    mudae_crop.app.handle_frames_grid_input(mut s, fg_event(3u32, false))
+    assert mudae_crop.frames_grid.is_selected(s.grid, 3u32)
+    mudae_crop.app.handle_frames_grid_input(mut s, fg_event(6u32, true))
+    assert mudae_crop.frames_grid.selected_count(s.grid) == 4u64
+    assert mudae_crop.frames_grid.is_selected(s.grid, 4u32)
+    // Roda rola uma linha por vez, presa no fim (lista maior que a janela).
+    let s = fg_state(100u32)
+    let wheel = ui.InputEvent {
+        kind: ui.InputKind.Wheel { dx: 0.0, dy: 1.0, precise: false },
+        x: 0.0,
+        y: 0.0,
+        rect: ui.Rect.zero(),
+        mods: ui.Mods {},
+        time_ns: 0u64,
+    }
+    mudae_crop.app.handle_frames_grid_input(mut s, wheel)
+    assert s.grid.scroll_row == 1u64
+}
+
+test "remover quadro vira FrameEdit e sai da reprodução; retomar volta" {
+    let s = fg_state(3u32)
+    fg_click(mut s, 1u32, false)
+    mudae_crop.app.frames_grid_apply_action(mut s, 1u8, 0u64)
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.doc.frame_edits.len() == 1u64
+    assert tile.doc.frame_edits[0u64] == mudae_crop.core.FrameEdit.Remove { index: 1u32 }
+    let anim = fg_anim_of(mut s)
+    assert anim.merged.len() == 2u64
+    assert anim.source_merged.len() == 3u64
+    assert anim.timeline.frame_count == 2u32
+    assert anim.displayed_frame == 0u32
+    // O quadro 2 da origem é agora o efetivo 1 (source_start preservado).
+    assert anim.merged[1u64].source_start == 2u32
+    // Retomar: a edição sai e os três quadros voltam.
+    mudae_crop.app.frames_grid_apply_action(mut s, 2u8, 100u64)
+    let back = fg_anim_of(mut s)
+    assert back.merged.len() == 3u64
+    let tile2 = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile2.doc.frame_edits.len() == 0u64
+}
+
+test "remover todos é recusado: sempre fica ao menos um quadro" {
+    let s = fg_state(3u32)
+    fg_click(mut s, 0u32, false)
+    fg_click(mut s, 2u32, true)
+    assert mudae_crop.frames_grid.selected_count(s.grid) == 3u64
+    mudae_crop.app.frames_grid_apply_action(mut s, 1u8, 0u64)
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.doc.frame_edits.len() == 0u64
+    assert fg_anim_of(mut s).merged.len() == 3u64
+}
+
+test "duração por quadro editável em degraus de 10 ms, presa no corredor" {
+    let s = fg_state(3u32)
+    fg_click(mut s, 0u32, false)
+    mudae_crop.app.frames_grid_apply_action(mut s, 4u8, 0u64)
+    assert fg_anim_of(mut s).merged[0u64].delay_ms == 110u32
+    mudae_crop.app.frames_grid_apply_action(mut s, 3u8, 0u64)
+    mudae_crop.app.frames_grid_apply_action(mut s, 3u8, 0u64)
+    assert fg_anim_of(mut s).merged[0u64].delay_ms == 90u32
+    // As trocas repetidas não acumulam edições: vale a última.
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.doc.frame_edits.len() == 1u64
+    assert tile.doc.frame_edits[0u64] == mudae_crop.core.FrameEdit.Delay { index: 0u32, delay_ms: 90u32 }
+    // Direto na costura: fora do corredor é preso na entrada.
+    let edits: Vec<mudae_crop.core.FrameEdit> = []
+    let edits = mudae_crop.frames_grid.with_delay(edits, 2u32, 5u32)
+    assert mudae_crop.frames_grid.frame_delay(edits.view_of(), 2u32, 100u32) == 20u32
+    let edits = mudae_crop.frames_grid.with_delay(edits, 2u32, 999999u32)
+    assert mudae_crop.frames_grid.frame_delay(edits.view_of(), 2u32, 100u32) == 655350u32
+}
+
+test "grade aberta desenha botões e células; com 1000 quadros só a janela aparece" {
+    let s = fg_state(1000u32)
+    mudae_crop.app.frames_grid_toggle(mut s)
+    assert s.grid.open
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = fg_decl_text(w)?
+    assert text.contains("Remover")
+    assert text.contains("Retomar")
+    assert text.contains("Duração")
+    assert text.contains("100 ms")
+    // Estruturalmente: a célula 23 existe e a 24 não (1000 quadros, janela 24).
+    let cells = ui.key("root").child("stage").child("tile").child("frames-grid").child("frames-grid-stack").child("frames-grid-cells")
+    assert ui.Scene.rect_of(w, cells.child("frames-grid-row-0").child("fg-cell-0")) is .Some(_)
+    assert ui.Scene.rect_of(w, cells.child("frames-grid-row-3").child("fg-cell-23")) is .Some(_)
+    assert ui.Scene.rect_of(w, cells.child("frames-grid-row-4")) is .None
+    // Fechar pelo botão some com a grade.
+    mudae_crop.app.frames_grid_toggle(mut s)
+    assert !s.grid.open
+}

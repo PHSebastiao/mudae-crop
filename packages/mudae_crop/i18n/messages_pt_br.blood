@@ -686,5 +686,12 @@ priv fn pt_br(key: Key) -> str {
         .ChestCheckPost => "Conferir publicação",
         .ChestSensitive => "Conteúdo sensível",
         .ChestConfirmNothing => "A publicação \"{postId}\" foi conferida: nenhuma imagem nova apareceu. Ela continua não confirmada.",
+        // --- frames grid (issue #50) ---
+        .FramesGridRemove => "Remover",
+        .FramesGridRestore => "Retomar",
+        .FramesGridDuration => "Duração",
+        .FramesGridSelected => "{count} selecionado(s)",
+        .FramesGridShiftHint => "Shift+clique seleciona um intervalo",
+        .FramesGridRemoved => "removido",
     }
 }

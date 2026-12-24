@@ -1,7 +1,7 @@
 /// `mudae_crop.anim`: leitores de GIF, WebP e APNG, linha do tempo e cache de
 /// quadros (spec §4 e §7).
 ///
-/// Esqueleto da issue #29. A Etapa 3 traz os leitores de WebP/APNG, pontos de
+/// Esqueleto da issue #29. A Etapa 3 traz os leitores de GIF (#49) e WebP/APNG (#50), pontos de
 /// retomada a cada 16 quadros, grade de 10 ms (mínimo 20 ms, máximo 655.350 ms),
 /// velocidade sobre o tempo acumulado, trecho e vídeo via `ffmpeg` (A1–A5).
 /// `.Scheduler` é o único poder concedido, para decodificar quadros em tarefas.

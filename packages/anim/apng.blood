@@ -1,0 +1,319 @@
+/// Leitor de APNG (spec §7, issue #50).
+///
+/// O APNG guarda um PNG comum (a imagem padrão) e, por quadro, um
+/// `fcTL` (retângulo, duração, descarte, mistura) seguido dos seus
+/// `fdAT` — ou os `IDAT` da imagem padrão, quando o primeiro `fcTL`
+/// vem antes deles. Aqui cada quadro é remontado como um PNG parado:
+/// assinatura, `IHDR` com a largura/altura do quadro (o resto igual ao
+/// da imagem padrão), os pedaços que afetam pixel (`PLTE`/`tRNS`) como
+/// vieram, um `IDAT` só com os dados do quadro (dos `fdAT`, sem o
+/// número de sequência de cada um) e `IEND` — e decodificado pelo
+/// `image`. A composição sobre a tela segue o `blend_op` do `fcTL`
+/// (substituir ou sobrepor) e o `dispose_op` depois de entregar o
+/// quadro (nada, limpar o retângulo, ou voltar ao estado anterior).
+///
+/// A passada de abertura valida a estrutura inteira sem decodificar
+/// pixel nenhum: pedaços dentro dos bytes, `acTL` antes do primeiro
+/// `IDAT`, contagem de quadros conferindo com os `fcTL`, retângulos
+/// dentro da tela. Arquivo truncado ou aleatório vira
+/// `image.Error.Malformed` nessa passada ou na decodificação do quadro.
+namespace mudae_crop.anim
+
+/// CRC-32 de pedaço PNG (o mesmo do `image`), calculado na hora: o
+/// PNG remontado precisa de CRCs certos para o decodificador aceitá-lo.
+priv fn apng_crc(data: [u8]) -> u32 {
+    let crc: u32 = 0xffffffffu32
+    let i: u64 = 0u64
+    while i < data.len() {
+        crc = crc ^ data[i].to_u32()
+        let bit: u32 = 0u32
+        while bit < 8u32 {
+            if crc & 1u32 != 0u32 {
+                crc = (crc >> 1u32) ^ 0xedb88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+            bit += 1u32
+        }
+        i += 1u64
+    }
+    crc ^ 0xffffffffu32
+}
+
+/// Emite um pedaço PNG completo (comprimento, tipo, dados, CRC).
+priv fn apng_push_chunk(mut out: Vec<u8>, typ: [u8], payload: [u8]) {
+    let len: u32 = payload.len().to_u32()
+    out.push(((len >> 24u32) & 0xffu32).to_u8())
+    out.push(((len >> 16u32) & 0xffu32).to_u8())
+    out.push(((len >> 8u32) & 0xffu32).to_u8())
+    out.push((len & 0xffu32).to_u8())
+    out.push_bytes(typ)
+    out.push_bytes(payload)
+    let crc_data: Vec<u8> = []
+    crc_data.push_bytes(typ)
+    crc_data.push_bytes(payload)
+    let crc: u32 = apng_crc(crc_data.view_of())
+    out.push(((crc >> 24u32) & 0xffu32).to_u8())
+    out.push(((crc >> 16u32) & 0xffu32).to_u8())
+    out.push(((crc >> 8u32) & 0xffu32).to_u8())
+    out.push((crc & 0xffu32).to_u8())
+}
+
+/// Cabeçalho de um quadro do APNG, medido na passada de abertura: onde
+/// estão os pedaços de dados dele e como compor/descartar.
+@derive(Copy, Eq, Show)
+pub struct ApngFrameHead {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+    pub delay_ms: u32
+    pub dispose_op: u8
+    pub blend_op: u8
+    pub data_at: u64
+    pub data_end: u64
+    pub uses_idat: bool
+}
+
+/// Produtor sequencial de APNG: dono dos bytes e dos cabeçalhos medidos,
+/// da tela corrente e do cursor no próximo quadro a entregar.
+pub struct ApngProducer {
+    priv bytes: Vec<u8>
+    priv canvas: Vec<u8>
+    priv cursor: u32
+    priv frames: Vec<ApngFrameHead>
+    priv ihdr_tail: Vec<u8>
+    priv prefix: Vec<u8>
+    priv opened: bool
+    pub width: u32
+    pub height: u32
+    pub loop_count: Option<u32>
+}
+
+pub fn ApngProducer.new(move bytes: Vec<u8>) -> ApngProducer {
+    ApngProducer {
+        bytes,
+        canvas: [],
+        cursor: 0u32,
+        frames: [],
+        ihdr_tail: [],
+        prefix: [],
+        opened: false,
+        width: 0u32,
+        height: 0u32,
+        loop_count: .None,
+    }
+}
+
+/// Valida a estrutura inteira e mede os cabeçalhos dos quadros, sem
+/// decodificar pixel nenhum. A tela nasce transparente.
+priv fn ApngProducer.producer_open(mut p: ApngProducer) fails { image.Error } {
+    let bytes: [u8] = p.bytes.view_of()
+    if bytes.len() < 8u64 || !cont_eq_at(bytes, 0u64, b"\x89PNG\r\n\x1a\n") { fail CONT_MALFORMED }
+    let at: u64 = 8u64
+    let saw_ihdr = false
+    let saw_idat = false
+    let saw_actl = false
+    let saw_iend = false
+    let num_frames: u32 = 0u32
+    let current: u64 = 0u64
+    let has_current = false
+    let default_is_first = false
+    while at + 8u64 <= bytes.len() && !saw_iend {
+        let len: u64 = cont_be32(bytes, at).to_u64()
+        let data_at: u64 = at + 8u64
+        if data_at + len + 4u64 > bytes.len() { fail CONT_MALFORMED }
+        let next: u64 = data_at + len + 4u64
+        if !saw_ihdr {
+            if !cont_eq_at(bytes, at + 4u64, b"IHDR") || len != 13u64 { fail CONT_MALFORMED }
+            let w: u32 = cont_be32(bytes, data_at)
+            let h: u32 = cont_be32(bytes, data_at + 4u64)
+            if !cont_check_pixels(w, h) { fail CONT_MALFORMED }
+            p.width = w
+            p.height = h
+            p.ihdr_tail = bytes[data_at + 8u64..data_at + 13u64].to_vec()
+            saw_ihdr = true
+        } else if cont_eq_at(bytes, at + 4u64, b"acTL") {
+            if saw_idat || saw_actl || len != 8u64 { fail CONT_MALFORMED }
+            num_frames = cont_be32(bytes, data_at)
+            p.loop_count = .Some(cont_be32(bytes, data_at + 4u64))
+            saw_actl = true
+        } else if cont_eq_at(bytes, at + 4u64, b"fcTL") {
+            if len != 26u64 { fail CONT_MALFORMED }
+            if has_current {
+                p.frames[current].data_end = at
+            }
+            let fw: u32 = cont_be32(bytes, data_at + 4u64)
+            let fh: u32 = cont_be32(bytes, data_at + 8u64)
+            let fx: u32 = cont_be32(bytes, data_at + 12u64)
+            let fy: u32 = cont_be32(bytes, data_at + 16u64)
+            let delay_num: u64 = std.bytes.load_u16_be(bytes, data_at + 20u64).to_u64()
+            let delay_den0: u64 = std.bytes.load_u16_be(bytes, data_at + 22u64).to_u64()
+            let delay_den: u64 = if delay_den0 == 0u64 { 100u64 } else { delay_den0 }
+            let delay_ms: u64 = (delay_num * 1000u64 + delay_den / 2u64) / delay_den
+            let dispose_op: u8 = bytes[data_at + 24u64]
+            let blend_op: u8 = bytes[data_at + 25u64]
+            if fw == 0u32 || fh == 0u32 || dispose_op > 2u8 || blend_op > 1u8 { fail CONT_MALFORMED }
+            if fx.to_u64() + fw.to_u64() > p.width.to_u64() || fy.to_u64() + fh.to_u64() > p.height.to_u64() { fail CONT_MALFORMED }
+            if !cont_check_pixels(fw, fh) { fail CONT_MALFORMED }
+            let is_default_first: bool = p.frames.len() == 0u64 && !saw_idat
+            if is_default_first { default_is_first = true }
+            p.frames.push(ApngFrameHead {
+                x: fx,
+                y: fy,
+                w: fw,
+                h: fh,
+                delay_ms: delay_ms.to_u32(),
+                dispose_op,
+                blend_op,
+                data_at: 0u64,
+                data_end: 0u64,
+                uses_idat: is_default_first,
+            })
+            current = p.frames.len() - 1u64
+            has_current = true
+        } else if cont_eq_at(bytes, at + 4u64, b"IDAT") {
+            let first_with_default: bool = default_is_first && has_current && current == 0u64
+            if has_current && !first_with_default { fail CONT_MALFORMED }
+            if first_with_default && p.frames[0u64].data_at == 0u64 {
+                p.frames[0u64].data_at = at
+            }
+            saw_idat = true
+        } else if cont_eq_at(bytes, at + 4u64, b"fdAT") {
+            if !has_current || len < 4u64 { fail CONT_MALFORMED }
+            if p.frames[current].uses_idat { fail CONT_MALFORMED }
+            if p.frames[current].data_at == 0u64 {
+                p.frames[current].data_at = at
+            }
+        } else if cont_eq_at(bytes, at + 4u64, b"IEND") {
+            if has_current {
+                p.frames[current].data_end = at
+            }
+            saw_iend = true
+        } else if (cont_eq_at(bytes, at + 4u64, b"PLTE") || cont_eq_at(bytes, at + 4u64, b"tRNS")) && !saw_idat && !has_current {
+            p.prefix.push_bytes(bytes[at..next])
+        }
+        at = next
+    }
+    if !saw_ihdr || !saw_actl { fail CONT_MALFORMED }
+    if has_current && p.frames[current].data_end == 0u64 {
+        p.frames[current].data_end = at
+    }
+    if p.frames.len() != num_frames.to_u64() { fail CONT_MALFORMED }
+    let i: u64 = 0u64
+    while i < p.frames.len() {
+        if p.frames[i].data_at == 0u64 || p.frames[i].data_end <= p.frames[i].data_at { fail CONT_MALFORMED }
+        i += 1u64
+    }
+    p.canvas = Vec.filled(p.width.to_u64() * p.height.to_u64() * 4u64, 0u8)
+    p.cursor = 0u32
+    p.opened = true
+}
+
+/// Remonta o quadro `head` como PNG parado e o decodifica pelo `image`.
+priv fn apng_decode_frame(bytes: [u8], ihdr_tail: [u8], prefix: [u8], head: ApngFrameHead) -> image.Image fails { image.Error } {
+    let zlib: Vec<u8> = []
+    let at: u64 = head.data_at
+    while at < head.data_end {
+        if at + 8u64 > head.data_end || at + 8u64 > bytes.len() { fail CONT_MALFORMED }
+        let len: u64 = cont_be32(bytes, at).to_u64()
+        let data_at: u64 = at + 8u64
+        if data_at + len + 4u64 > head.data_end || data_at + len + 4u64 > bytes.len() { fail CONT_MALFORMED }
+        if head.uses_idat {
+            if !cont_eq_at(bytes, at + 4u64, b"IDAT") { fail CONT_MALFORMED }
+            zlib.push_bytes(bytes[data_at..data_at + len])
+        } else {
+            if !cont_eq_at(bytes, at + 4u64, b"fdAT") || len < 4u64 { fail CONT_MALFORMED }
+            zlib.push_bytes(bytes[data_at + 4u64..data_at + len])
+        }
+        at = data_at + len + 4u64
+    }
+    if zlib.is_empty() { fail CONT_MALFORMED }
+    let png: Vec<u8> = []
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr: Vec<u8> = []
+    ihdr.push(((head.w >> 24u32) & 0xffu32).to_u8())
+    ihdr.push(((head.w >> 16u32) & 0xffu32).to_u8())
+    ihdr.push(((head.w >> 8u32) & 0xffu32).to_u8())
+    ihdr.push((head.w & 0xffu32).to_u8())
+    ihdr.push(((head.h >> 24u32) & 0xffu32).to_u8())
+    ihdr.push(((head.h >> 16u32) & 0xffu32).to_u8())
+    ihdr.push(((head.h >> 8u32) & 0xffu32).to_u8())
+    ihdr.push((head.h & 0xffu32).to_u8())
+    ihdr.push_bytes(ihdr_tail)
+    apng_push_chunk(mut png, b"IHDR", ihdr.view_of())
+    png.push_bytes(prefix)
+    apng_push_chunk(mut png, b"IDAT", zlib.view_of())
+    apng_push_chunk(mut png, b"IEND", b"")
+    let decoded = image.decode(png.view_of(), image.Caps { max_pixels: mudae_crop.core.MAX_SOURCE_PIXELS })?
+    if decoded.w != head.w || decoded.h != head.h { fail CONT_MALFORMED }
+    decoded
+}
+
+priv fn ApngProducer.producer_discard_to(mut p: ApngProducer, frame: u32) fails { image.Error } {
+    while p.cursor < frame {
+        match p.producer_advance()? {
+            .Some(_) => {}
+            .None => return,
+        }
+    }
+}
+
+impl SequentialProducer for ApngProducer {
+    fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
+        if !p.opened {
+            p.producer_open()?
+        }
+        if p.cursor > frame {
+            p.canvas = Vec.filled(p.width.to_u64() * p.height.to_u64() * 4u64, 0u8)
+            p.cursor = 0u32
+        }
+        p.producer_discard_to(frame)?
+    }
+
+    fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error } {
+        if !p.opened {
+            p.producer_open()?
+        }
+        if p.cursor.to_u64() >= p.frames.len() { return .None }
+        let head: ApngFrameHead = p.frames[p.cursor.to_u64()]
+        let bytes: [u8] = p.bytes.view_of()
+        let decoded = apng_decode_frame(bytes, p.ihdr_tail.view_of(), p.prefix.view_of(), head)?
+        let saved: Vec<u8> = if head.dispose_op == 2u8 {
+            cont_save_rect(p.canvas.view_of(), p.width, head.x, head.y, head.w, head.h)
+        } else {
+            []
+        }
+        cont_compose_rect(mut p.canvas, p.width, head.x, head.y, head.w, head.h, decoded.pixels.view_of(), head.blend_op == 1u8)
+        let out: Vec<u8> = p.canvas.clone()
+        if head.dispose_op == 1u8 {
+            cont_clear_rect(mut p.canvas, p.width, head.x, head.y, head.w, head.h, 0u8, 0u8, 0u8, 0u8)
+        } else if head.dispose_op == 2u8 {
+            cont_restore_rect(mut p.canvas, p.width, head.x, head.y, head.w, head.h, saved.view_of())
+        }
+        p.cursor += 1u32
+        .Some(RawFrame { pixels: out, delay_ms: head.delay_ms })
+    }
+}
+
+/// Decodifica o quadro de origem `target` de um APNG em memória, usando
+/// o ponto de retomada dele (recompõe descartando até o ponto).
+pub fn decode_apng_frame_at(move bytes: Vec<u8>, target: u32) -> Option<RawFrame> fails { image.Error } {
+    let producer = ApngProducer.new(move bytes)
+    let frame = decode_at(mut producer, target)?
+    frame
+}
+
+/// Mede o APNG inteiro numa passada sequencial, sem reter pixel além do
+/// quadro anterior. Falha quando o arquivo não é um APNG são ou não tem
+/// quadro nenhum.
+pub fn index_apng(bytes: [u8]) -> AnimIndex fails { image.Error } {
+    let producer = ApngProducer.new(bytes.to_vec())
+    let opened = producer
+    opened.producer_seek(0u32)?
+    let w: u32 = opened.width
+    let h: u32 = opened.height
+    let loops: Option<u32> = opened.loop_count
+    let index = index_from_producer(mut opened, w, h, loops)?
+    index
+}
