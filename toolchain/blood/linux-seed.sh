@@ -72,7 +72,9 @@ rm -rf -- "$dest/blood" "$dest/blood-dev" "$dest/std-store"
 tar -xzf "$archive" -C "$dest" || die "cannot extract seed archive $archive"
 chmod +x "$dest/blood"
 
-version=$("$dest/blood" --version | head -n 1)
+# BLOOD_TOOLCHAIN=local: the seed is the previous release and must not let a
+# pinned workspace.blood in the caller's cwd trigger toolchain auto-install.
+version=$(BLOOD_TOOLCHAIN=local "$dest/blood" --version | head -n 1)
 case "$version" in
     "blood $seed_version"* | "blood $seed_version") ;;
     *) die "seed reports '$version', expected blood $seed_version" ;;

@@ -119,7 +119,7 @@ seed_dir=$work/seed
 seed_bin=$(bash "$here/linux-seed.sh" "$seed_dir") ||
     die "cannot prepare pinned Linux seed $BLOOD_SEED_TAG"
 [ -x "$seed_bin" ] || die "seed binary is not executable: $seed_bin"
-seed_version=$("$seed_bin" --version | head -n 1) ||
+seed_version=$(BLOOD_TOOLCHAIN=local "$seed_bin" --version | head -n 1) ||
     die "seed --version failed"
 echo "linux-build: B0 seed $seed_version"
 

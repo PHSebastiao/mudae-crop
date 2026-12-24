@@ -126,7 +126,7 @@ chmod +x "$seed_bin"
 if [ -d "$seed_dir/std-store" ] && [ ! -L "$seed_dir/std-store" ]; then
     chmod -R u+rwX "$seed_dir/std-store" 2>/dev/null || true
 fi
-seed_version=$("$seed_bin" --version | head -n 1)
+seed_version=$(BLOOD_TOOLCHAIN=local "$seed_bin" --version | head -n 1)
 echo "linux-emit-ir: seed $seed_version"
 
 # 3. Minimal bootstrap workspace (std + compiler + compiler/package.blood closure).
