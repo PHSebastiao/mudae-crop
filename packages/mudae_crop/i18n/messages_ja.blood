@@ -645,5 +645,11 @@ priv fn ja(key: Key) -> str {
         .TimelineSpeedPercent => "{percent} %",
         .TimelineTrimStart => "ここから開始",
         .TimelineTrimEnd => "ここで終了",
+        // --- 保護されたトークンとアカウント確認 (issue #61) ---
+        .SecretsPlainFileWarning => "システムの資格情報ストアがないため、トークンは権限 0600 の通常ファイルに保存されます（読み取れるのはあなたのみです）。あなたとして実行されるプログラムも読み取ることができます。",
+        .SecretsFailed => "トークンをこのデバイスに安全に保存できませんでした。何も保存されていません。",
+        .SecretsTokenSaved => "トークンはこのデバイスに保存されました。",
+        .ImagechestInvalidToken => "このトークンは無効です。空にしたり、改行や引用符を含めたりできません。",
+        .ImagechestAccountConfirmed => "アカウントを確認しました：{name}。",
     }
 }

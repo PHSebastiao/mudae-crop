@@ -1,8 +1,291 @@
-/// Testes do esqueleto de `mudae_crop.chest`.
+/// Testes da conferência de conta (issue #61) sobre uma camada gravada do
+/// serviço `Http`: a resposta é escolhida pelo token do cabeçalho
+/// `Authorization`, como o servidor escolheria pela credencial — e é essa
+/// escolha que permite varrer cada saída (erro nomeado, URL, forma do
+/// pedido) atrás do segredo: ele não pode aparecer em nenhuma.
 namespace mudae_crop.chest
 
 test "chest declara os estados do envio em lote" {
     assert UploadState.Queued != UploadState.Uploaded
     assert UploadState.Failed != UploadState.Cancelled
     assert skeleton_ready()
+}
+
+priv fn ascii_lower_test(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push(std.text.from_scalar(c + 32u32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+priv fn auth_of(req: mudae_crop.net.HttpRequest) -> str {
+    for h in req.headers.view_of() {
+        if ascii_lower_test(h.name) == "authorization" {
+            return h.value.clone()
+        }
+    }
+    ""
+}
+
+priv fn canned(status: u32, body: str, retry_after: Option<str>) -> mudae_crop.net.HttpResponse {
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    match retry_after {
+        .Some(value) => headers.push(mudae_crop.net.HttpHeader { name: "Retry-After", value: value.clone() }),
+        .None => {}
+    }
+    mudae_crop.net.HttpResponse { status, headers, body: std.bytes.of_str(body) }
+}
+
+/// Respostas gravadas do `GET /v1/user/me`, escolhidas pelo token apresentado.
+priv layer RecordedMeHttp: mudae_crop.net.Http {
+    fn send(
+        req: mudae_crop.net.HttpRequest,
+        progress: mudae_crop.net.ProgressSlot,
+        stop: mudae_crop.net.CancelToken,
+    ) -> mudae_crop.net.HttpResponse fails { mudae_crop.net.HttpError } {
+        let _ = progress
+        let _ = stop
+        let auth: str = auth_of(req)
+        if auth == "Bearer SEGREDO61-BOM" {
+            return canned(200u32, "{\"data\":{\"name\":\"pedro\",\"is_subscribed\":true}}", .None)
+        }
+        if auth == "Bearer SEGREDO61-EMAIL" {
+            return canned(200u32, "{\"data\":{\"email\":\"p@example.com\"}}", .None)
+        }
+        if auth == "Bearer SEGREDO61-QUEBRADO" {
+            return canned(200u32, "{\"unexpected\":true}", .None)
+        }
+        if auth == "Bearer SEGREDO61-401" {
+            return canned(401u32, "{\"error\":\"nope\"}", .None)
+        }
+        if auth == "Bearer SEGREDO61-429" {
+            return canned(429u32, "{\"error\":\"slow down\"}", .Some("7"))
+        }
+        if auth == "Bearer SEGREDO61-503" {
+            return canned(503u32, "{\"error\":\"down\"}", .None)
+        }
+        if auth == "Bearer SEGREDO61-REDE" {
+            fail mudae_crop.net.HttpError.Unreachable { message: "could not connect" }
+        }
+        fail mudae_crop.net.HttpError.Failed { message: "no recorded response for this token" }
+    }
+}
+
+/// Confere a conta com a camada gravada e devolve o resultado, liberando o
+/// slot e o token de cancelamento do teste.
+priv fn run_check(token: str) -> Result<Account, ChestError> needs { mudae_crop.net.Http } {
+    let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+    let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+    let outcome: Result<Account, ChestError> = try {
+        .Ok(check_account(token, "/usr/bin/curl", "/tmp", slot, stop)?)
+    } catch {
+        e => .Err(e),
+    }
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    outcome
+}
+
+/// O texto que um erro destes pode virar na tela: só o código nomeado e os
+/// números seguros (status/segundos). É esta forma que a varredura confere.
+priv fn describe_error(error: ChestError) -> str {
+    match error {
+        .NoToken => "NoToken",
+        .InvalidToken => "InvalidToken",
+        .Unauthorized => "Unauthorized",
+        .RateLimited { seconds } => "RateLimited $seconds",
+        .ServerFailure { status } => "ServerFailure $status",
+        .MalformedAccount => "MalformedAccount",
+        .Offline => "Offline",
+        .Cancelled => "Cancelled",
+        .Failed => "Failed",
+    }
+}
+
+test "o pedido de conta: GET constante, token só no cabeçalho" {
+    let req: mudae_crop.net.HttpRequest = match me_request("  SEGREDO61-BOM  ", "/usr/bin/curl", "/tmp") {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            mudae_crop.net.HttpRequest {
+                method: "",
+                url: "",
+                headers: [],
+                body: [],
+                max_bytes: 0u64,
+                curl_program: "",
+                temp_dir: "",
+            }
+        },
+    }
+    assert req.method == "GET"
+    assert req.url == "https://api.imgchest.com/v1/user/me"
+    assert !req.url.contains("SEGREDO61")
+    assert !req.url.contains("Bearer")
+    assert req.max_bytes == ACCOUNT_MAX_BYTES
+    assert req.curl_program == "/usr/bin/curl"
+    assert req.temp_dir == "/tmp"
+    let mut_seen: bool = false
+    let saw_accept: bool = false
+    for h in req.headers.view_of() {
+        if h.name == "Authorization" {
+            assert h.value == "Bearer SEGREDO61-BOM"
+            mut_seen = true
+        }
+        if h.name == "Accept" {
+            assert h.value == "application/json"
+            saw_accept = true
+        }
+    }
+    assert mut_seen && saw_accept
+}
+
+test "token vazio é NoToken; quebra de linha e aspa são InvalidToken" {
+    match me_request("   ", "", "") {
+        .Err(error) => assert error is .NoToken,
+        .Ok(_) => assert false,
+    }
+    match me_request("SEGREDO61\nheader = \"x\"", "", "") {
+        .Err(error) => assert error is .InvalidToken,
+        .Ok(_) => assert false,
+    }
+    match me_request("SEG\"REDO61", "", "") {
+        .Err(error) => assert error is .InvalidToken,
+        .Ok(_) => assert false,
+    }
+    match me_request("", "", "") {
+        .Err(error) => assert error is .NoToken,
+        .Ok(_) => assert false,
+    }
+}
+
+test "parse_account lê nome e Gold, com reserva no e-mail" {
+    let full = parse_account(std.bytes.of_str("{\"data\":{\"name\":\" pedro \",\"is_subscribed\":true}}"))
+    match full {
+        .Some(account) => {
+            assert account.name == "pedro"
+            assert account.gold == .Some(true)
+        },
+        .None => assert false,
+    }
+    let email = parse_account(std.bytes.of_str("{\"data\":{\"email\":\"p@example.com\",\"is_subscribed\":false}}"))
+    match email {
+        .Some(account) => {
+            assert account.name == "p@example.com"
+            assert account.gold == .Some(false)
+        },
+        .None => assert false,
+    }
+    let no_gold = parse_account(std.bytes.of_str("{\"data\":{\"name\":\"pedro\"}}"))
+    match no_gold {
+        .Some(account) => assert account.gold is .None,
+        .None => assert false,
+    }
+    assert parse_account(std.bytes.of_str("{\"unexpected\":true}")) is .None
+    assert parse_account(std.bytes.of_str("{\"data\":{}}")) is .None
+    assert parse_account(std.bytes.of_str("{\"data\":{\"name\":\"  \"}}")) is .None
+    assert parse_account(std.bytes.of_str("não é json")) is .None
+    assert parse_account([255u8, 254u8, 253u8]) is .None
+}
+
+test "Retry-After vira segundos; sem ele vale o padrão de 30" {
+    let with_header: Vec<mudae_crop.net.HttpHeader> = []
+    with_header.push(mudae_crop.net.HttpHeader { name: "retry-after", value: " 7 " })
+    assert retry_after_seconds(with_header) == 7u64
+    let garbage: Vec<mudae_crop.net.HttpHeader> = []
+    garbage.push(mudae_crop.net.HttpHeader { name: "Retry-After", value: "amanhã" })
+    assert retry_after_seconds(garbage) == 30u64
+    assert retry_after_seconds([]) == 30u64
+}
+
+test "conta conferida mostra o usuário (nome Gold e e-mail padrão)" {
+    provide { RecordedMeHttp } {
+        match run_check("SEGREDO61-BOM") {
+            .Ok(account) => {
+                assert account.name == "pedro"
+                assert account.gold == .Some(true)
+            },
+            .Err(_) => assert false,
+        }
+        match run_check("SEGREDO61-EMAIL") {
+            .Ok(account) => {
+                assert account.name == "p@example.com"
+                assert account.gold is .None
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "401, 429, 503, resposta torta e rede viram erros nomeados" {
+    provide { RecordedMeHttp } {
+        match run_check("SEGREDO61-401") {
+            .Err(error) => assert error is .Unauthorized,
+            .Ok(_) => assert false,
+        }
+        match run_check("SEGREDO61-429") {
+            .Err(error) => match error {
+                .RateLimited { seconds } => assert seconds == 7u64,
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        match run_check("SEGREDO61-503") {
+            .Err(error) => match error {
+                .ServerFailure { status } => assert status == 503u32,
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        match run_check("SEGREDO61-QUEBRADO") {
+            .Err(error) => assert error is .MalformedAccount,
+            .Ok(_) => assert false,
+        }
+        match run_check("SEGREDO61-REDE") {
+            .Err(error) => assert error is .Offline,
+            .Ok(_) => assert false,
+        }
+        match run_check("   ") {
+            .Err(error) => assert error is .NoToken,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "varredura: o token não aparece em nenhuma saída" {
+    provide { RecordedMeHttp } {
+        let failing: [str; 6] = [
+            "SEGREDO61-401",
+            "SEGREDO61-429",
+            "SEGREDO61-503",
+            "SEGREDO61-QUEBRADO",
+            "SEGREDO61-REDE",
+            "SEGREDO61-NÃO-GRAVADO",
+        ]
+        for token in failing {
+            match run_check(token) {
+                .Err(error) => {
+                    let shown: str = describe_error(error)
+                    assert !shown.contains(token)
+                    assert !shown.contains("SEGREDO61")
+                    assert !shown.contains("Bearer")
+                },
+                .Ok(_) => assert false,
+            }
+        }
+        // E o pedido que sai daqui também não carrega o segredo fora do
+        // cabeçalho que a camada viva entrega pela entrada padrão.
+        match me_request("SEGREDO61-BOM", "", "") {
+            .Ok(req) => {
+                assert !req.url.contains("SEGREDO61")
+                assert !req.method.contains("SEGREDO61")
+            },
+            .Err(_) => assert false,
+        }
+    }
 }

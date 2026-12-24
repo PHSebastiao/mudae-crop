@@ -222,6 +222,8 @@ pub fn main() -> u8 {
             std.sys.SystemProcess,
             mudae_crop.os.Native,
             mudae_crop.os.NativeDialogs.Live,
+            mudae_crop.os.NativeSecrets.Live,
+            mudae_crop.os.Secrets.Live,
             mudae_crop.os.Runner.Live,
             mudae_crop.os.Dialogs.Live,
             mudae_crop.os.Clip.Live,
