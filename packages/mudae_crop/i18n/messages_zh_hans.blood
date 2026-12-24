@@ -645,5 +645,11 @@ priv fn zh_hans(key: Key) -> str {
         .TimelineSpeedPercent => "{percent} %",
         .TimelineTrimStart => "从这里开始",
         .TimelineTrimEnd => "到这里结束",
+        // --- 受保护的令牌与账户确认 (issue #61) ---
+        .SecretsPlainFileWarning => "没有系统密钥环，令牌保存在权限为 0600 的普通文件中（仅您可读）。以您的身份运行的任何程序也可以读取它。",
+        .SecretsFailed => "无法安全地将令牌保存在此设备上。未保存任何内容。",
+        .SecretsTokenSaved => "令牌已保存在此设备上。",
+        .ImagechestInvalidToken => "此令牌无效：不能为空，也不能包含换行或引号。",
+        .ImagechestAccountConfirmed => "账户已确认：{name}。",
     }
 }

@@ -1,7 +1,9 @@
 /// `mudae_crop.chest`: API do Image Chest e máquina de estados do envio em lote
 /// (spec §4 e §10).
 ///
-/// Esqueleto da issue #29. A Etapa 5 traz os pedidos (`/v1/user/me`, `/v1/post`,
+/// Issue #61: a conferência de conta (`GET /v1/user/me`) sobre o serviço
+/// `Http` da `net` (o token nunca sai do cabeçalho que vai pela entrada
+/// padrão do curl). A Etapa 5 traz os pedidos (`/v1/post`,
 /// `/v1/post/{id}/add`, `/v1/file/{id}`), a redução de 200 para 20 arquivos,
 /// `Retry-After`, os estados públicos e a regra de nunca reenviar sozinho um
 /// pedido não confirmado. Sem capabilities; fala pelo serviço `Http`.
@@ -10,6 +12,9 @@ Package {
     version: "0.1.0"
     caps: []
     test_caps: []
+    deps: [
+        Dep { name: "mudae_crop.net", caps: [] },
+    ]
     batches: [
         Batch {
             name: "mudae_crop.chest"

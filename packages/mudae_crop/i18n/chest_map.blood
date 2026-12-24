@@ -1,0 +1,40 @@
+// --- token protegido e conferência de conta (issue #61) ---
+/// Ponte dos erros do `Secrets` e da conferência de conta para as chaves de
+/// tradução do app (molde de `limits_map.blood` e `import_map.blood`).
+///
+/// `mudae_crop.os` e `mudae_crop.chest` declaram só os códigos nomeados; a
+/// frase mora aqui. O token nunca entra num `TextRef`: os parâmetros são o
+/// status, os segundos do `Retry-After`, o host constante da API e — no
+/// estado da conta — o **nome de exibição** devolvido pelo servidor.
+namespace mudae_crop.i18n
+
+/// Erro do cofre de segredos: os três códigos viram frase sem dado nenhum.
+pub fn secret_key(error: mudae_crop.os.SecretError) -> Key {
+    match error {
+        .Unsupported => .SecretsFailed,
+        .Invalid => .ImagechestInvalidToken,
+        .Failed => .SecretsFailed,
+    }
+}
+
+/// Frase completa de um erro da conferência de conta, com os parâmetros que
+/// a chave pede já preenchidos.
+pub fn chest_ref(error: mudae_crop.chest.ChestError) -> TextRef {
+    match error {
+        .NoToken => TextRef.new(.ImagechestNoToken),
+        .InvalidToken => TextRef.new(.ImagechestInvalidToken),
+        .Unauthorized => TextRef.new(.ImagechestUnauthorized),
+        .RateLimited { seconds } => TextRef.new(.ImagechestRateLimited).uint("seconds", seconds),
+        .ServerFailure { status } => TextRef.new(.ImagechestServerFailure).uint("status", status.to_u64()),
+        .MalformedAccount => TextRef.new(.ImagechestMalformedAccount),
+        .Offline => TextRef.new(.ImagechestOffline).text("detail", "api.imgchest.com"),
+        .Cancelled => TextRef.new(.CommonCancelled),
+        .Failed => TextRef.new(.ImagechestUploadFailed),
+    }
+}
+
+/// O estado da conta conferida: quem o servidor disse que é o dono do token.
+/// Só o nome de exibição entra na frase — nunca o token.
+pub fn account_confirmed_ref(account: mudae_crop.chest.Account) -> TextRef {
+    TextRef.new(.ImagechestAccountConfirmed).text("name", account.name)
+}

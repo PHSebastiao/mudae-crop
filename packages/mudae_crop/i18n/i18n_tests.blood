@@ -35,7 +35,8 @@ priv fn same_placeholders(a: Vec<str>, b: Vec<str>) -> bool {
 test "every key resolves in all six languages" {
     let keys = mudae_crop.i18n.Key.all()
     let locales = mudae_crop.i18n.Locale.all()
-    assert keys.len() == 638    assert locales.len() == 6
+    assert keys.len() == 643
+    assert locales.len() == 6
     for locale in locales {
         for key in keys {
             let text: str = mudae_crop.i18n.pattern(locale, key)

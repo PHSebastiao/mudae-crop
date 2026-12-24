@@ -649,6 +649,12 @@ pub enum Key {
     TimelineSpeedPercent,
     TimelineTrimStart,
     TimelineTrimEnd,
+    // --- token protegido e conferência de conta (issue #61) ---
+    SecretsPlainFileWarning,
+    SecretsFailed,
+    SecretsTokenSaved,
+    ImagechestInvalidToken,
+    ImagechestAccountConfirmed,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1297,5 +1303,11 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TimelineSpeedPercent)
     keys.push(Key.TimelineTrimStart)
     keys.push(Key.TimelineTrimEnd)
+    // --- token protegido e conferência de conta (issue #61) ---
+    keys.push(Key.SecretsPlainFileWarning)
+    keys.push(Key.SecretsFailed)
+    keys.push(Key.SecretsTokenSaved)
+    keys.push(Key.ImagechestInvalidToken)
+    keys.push(Key.ImagechestAccountConfirmed)
     keys
 }
