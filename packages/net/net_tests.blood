@@ -1,8 +1,345 @@
-/// Testes do esqueleto de `mudae_crop.net`.
+/// Testes da política HTTP da `net` (issue #60) sobre uma camada de
+/// respostas gravadas do serviço `Http`: cada URL conhecida devolve
+/// status/cabeçalhos e entrega o corpo em pedaços, reportando o progresso
+/// no slot, cobrando o teto durante a entrega e obedecendo ao cancelamento
+/// — o mesmo contrato da camada viva do curl, sem rede.
 namespace mudae_crop.net
 
 test "net declara os métodos HTTP do esqueleto" {
     assert Method.Get != Method.Post
     assert Method.Put != Method.Get
     assert skeleton_ready()
+}
+
+test "tetos da spec: 30 MB e 5 redirects" {
+    assert MAX_BYTES == 31_457_280u64
+    assert MAX_REDIRECTS == 5u64
+}
+
+test "só http e https com host valem como URL" {
+    assert is_http_url("http://example.com/a.png")
+    assert is_http_url("https://example.com/a.png")
+    assert is_http_url("HTTPS://example.com/a.png")
+    assert is_http_url("https://user@example.com:8080/a.png?x=1")
+    assert !is_http_url("ftp://example.com/a.png")
+    assert !is_http_url("example.com/a.png")
+    assert !is_http_url("https://")
+    assert !is_http_url("https:///a.png")
+    assert !is_http_url("https://exa mple.com/a.png")
+    assert !is_http_url("https://example.com/a\nb.png")
+    assert !is_http_url("")
+}
+
+test "host sai sem porta nem userinfo" {
+    assert host_of("https://example.com/a.png") == "example.com"
+    assert host_of("https://user:pass@example.com:8443/a.png") == "example.com"
+    assert host_of("http://[2001:db8::1]:8080/a.png") == "[2001:db8::1]"
+    assert host_of("sem-esquema") == ""
+}
+
+test "redirect relativo resolve contra a URL atual" {
+    let base = "http://a.example/dir/pagina.png"
+    assert resolve_redirect(base, "https://b.example/x.png") == .Some("https://b.example/x.png")
+    assert resolve_redirect(base, "//cdn.example/x.png") == .Some("http://cdn.example/x.png")
+    assert resolve_redirect(base, "/raiz/x.png") == .Some("http://a.example/raiz/x.png")
+    assert resolve_redirect(base, "irma.png") == .Some("http://a.example/dir/irma.png")
+    assert resolve_redirect("https://a.example/p.png?velho=1", "?novo=2") == .Some("https://a.example/p.png?novo=2")
+    assert resolve_redirect("sem-esquema", "/x.png") == .None
+    assert resolve_redirect(base, "   ") == .None
+}
+
+test "cabeçalho de resposta ignora maiúsculas; content-length inválido é None" {
+    let headers: Vec<Header> = []
+    headers.push(Header { name: "Content-Length", value: "42" })
+    headers.push(Header { name: "x-extra", value: "v" })
+    assert response_header(headers.clone(), "content-length") == .Some("42")
+    assert content_length(headers) == .Some(42u64)
+    let bad: Vec<Header> = []
+    bad.push(Header { name: "content-length", value: "doze" })
+    assert content_length(bad) == .None
+    assert content_length([]) == .None
+}
+
+priv struct Canned {
+    status: u32
+    headers: Vec<HttpHeader>
+    chunks: Vec<Vec<u8>>
+    /// Cancela o token depois de entregar este número de pedaços (0 = nunca):
+    /// simula o cancelamento chegando no meio do corpo.
+    cancel_after: u64
+}
+
+priv fn canned_for(url: str) -> Option<Canned> {
+    if url == "https://img.example/ok.png" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "content-length", value: "8" })
+        headers.push(HttpHeader { name: "content-type", value: "image/png" })
+        return .Some(Canned { status: 200u32, headers, chunks: [std.bytes.of_str("PNG1"), std.bytes.of_str("PNG2")], cancel_after: 0u64 })
+    }
+    if url == "http://img.example/ok.png" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "content-length", value: "8" })
+        return .Some(Canned { status: 200u32, headers, chunks: [std.bytes.of_str("PNG1"), std.bytes.of_str("PNG2")], cancel_after: 0u64 })
+    }
+    if url == "http://img.example/redir" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "location", value: "https://img.example/ok.png" })
+        return .Some(Canned { status: 301u32, headers, chunks: [], cancel_after: 0u64 })
+    }
+    if url == "http://img.example/chain1" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "location", value: "/chain2" })
+        return .Some(Canned { status: 302u32, headers, chunks: [], cancel_after: 0u64 })
+    }
+    if url == "http://img.example/chain2" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "location", value: "//img.example/ok.png" })
+        return .Some(Canned { status: 301u32, headers, chunks: [], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/missing.png" {
+        return .Some(Canned { status: 404u32, headers: [], chunks: [std.bytes.of_str("nada")], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/forbidden.png" {
+        return .Some(Canned { status: 403u32, headers: [], chunks: [], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/boom.png" {
+        return .Some(Canned { status: 500u32, headers: [], chunks: [], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/loop.png" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "location", value: "https://img.example/loop.png" })
+        return .Some(Canned { status: 301u32, headers, chunks: [], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/badredir" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "location", value: "ftp://img.example/x.png" })
+        return .Some(Canned { status: 302u32, headers, chunks: [], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/truncated.png" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "content-length", value: "100" })
+        return .Some(Canned { status: 200u32, headers, chunks: [std.bytes.of_str("short")], cancel_after: 0u64 })
+    }
+    if url == "https://img.example/big.png" {
+        let chunks: Vec<Vec<u8>> = []
+        for _i in 0..8u64 {
+            chunks.push(std.bytes.of_str("12345678"))
+        }
+        return .Some(Canned { status: 200u32, headers: [], chunks, cancel_after: 0u64 })
+    }
+    if url == "https://img.example/slow.png" {
+        let headers: Vec<HttpHeader> = []
+        headers.push(HttpHeader { name: "content-length", value: "16" })
+        let chunks: Vec<Vec<u8>> = [
+            std.bytes.of_str("aaaa"), std.bytes.of_str("bbbb"), std.bytes.of_str("cccc"), std.bytes.of_str("dddd"),
+        ]
+        return .Some(Canned { status: 200u32, headers, chunks, cancel_after: 2u64 })
+    }
+    .None
+}
+
+/// Camada gravada do `Http`: entrega o corpo em pedaços como a camada viva
+/// faria — progresso por pedaço, teto cobrado no meio, cancelamento no
+/// pedaço seguinte — e devolve o corpo inteiro só no fim.
+priv layer RecordedHttp: Http {
+    fn send(req: HttpRequest, progress: ProgressSlot, stop: CancelToken) -> HttpResponse fails { HttpError } {
+        let canned: Canned = match canned_for(req.url.clone()) {
+            .Some(value) => value,
+            .None => fail .Failed { message: "no recorded response for this url" },
+        }
+        let sum: u64 = {
+            let acc: u64 = 0u64
+            for chunk in canned.chunks.view_of() {
+                acc += chunk.len()
+            }
+            acc
+        }
+        let total: u64 = match response_header(from_canned_headers(canned.headers.clone()), "content-length") {
+            .Some(text) => {
+                try {
+                    std.num.parse_u64(text)?
+                } catch {
+                    std.Malformed { .. } | std.Overflow { .. } => sum,
+                }
+            },
+            .None => sum,
+        }
+        let body: Vec<u8> = []
+        let delivered: u64 = 0u64
+        let idx: u64 = 0u64
+        for chunk in canned.chunks.view_of() {
+            if CancelToken.is_cancelled(stop) {
+                fail .Cancelled
+            }
+            delivered += chunk.len()
+            body.push_bytes(chunk.view_of())
+            ProgressSlot.report(progress, delivered, total)
+            if req.max_bytes > 0u64 && delivered > req.max_bytes {
+                fail .TooLarge { limit: req.max_bytes }
+            }
+            idx += 1u64
+            if canned.cancel_after > 0u64 && idx == canned.cancel_after {
+                CancelToken.cancel(stop)
+            }
+        }
+        if CancelToken.is_cancelled(stop) && canned.cancel_after > 0u64 && delivered < total {
+            fail .Cancelled
+        }
+        HttpResponse { status: canned.status, headers: canned.headers.clone(), body: body.clone() }
+    }
+}
+
+priv fn from_canned_headers(headers: Vec<HttpHeader>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers.view_of() {
+        out.push(Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+/// Baixa com a camada gravada e devolve o resultado e quantos bytes o
+/// slot viu chegarem (para conferir corte/teto/cancelamento no meio).
+priv fn recorded_download(url: str, max_bytes: u64) -> (Result<Response, NetError>, u64) needs { Http } {
+    let slot: ProgressSlot = ProgressSlot.new()
+    let stop: CancelToken = CancelToken.new()
+    let outcome: Result<Response, NetError> = try {
+        .Ok(download(move Request.get(url), max_bytes, slot, stop)?)
+    } catch {
+        e => .Err(e),
+    }
+    let received: u64 = ProgressSlot.received(slot)
+    ProgressSlot.release(move slot)
+    CancelToken.release(move stop)
+    (outcome, received)
+}
+
+test "200 direto: corpo, status e progresso completo" {
+    provide { RecordedHttp } {
+        let (outcome, received) = recorded_download("https://img.example/ok.png", 0u64)
+        match outcome {
+            .Ok(resp) => {
+                assert resp.status == 200u32
+                assert resp.final_url == "https://img.example/ok.png"
+                assert resp.body == std.bytes.of_str("PNG1PNG2")
+            },
+            .Err(_) => assert false,
+        }
+        assert received == 8u64
+    }
+}
+
+test "301 para https, cadeia relativa e esquema-relativo são seguidos" {
+    provide { RecordedHttp } {
+        let (direct, _) = recorded_download("http://img.example/redir", 0u64)
+        match direct {
+            .Ok(resp) => {
+                assert resp.final_url == "https://img.example/ok.png"
+                assert resp.body.len() == 8u64
+            },
+            .Err(_) => assert false,
+        }
+        let (chained, _) = recorded_download("http://img.example/chain1", 0u64)
+        match chained {
+            .Ok(resp) => assert resp.final_url == "http://img.example/ok.png",
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "404, 403 e 500 viram erro nomeado com o host" {
+    provide { RecordedHttp } {
+        let (missing, _) = recorded_download("https://img.example/missing.png", 0u64)
+        match missing {
+            .Err(error) => match error {
+                .NotFound { host } => assert host == "img.example",
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        let (forbidden, _) = recorded_download("https://img.example/forbidden.png", 0u64)
+        match forbidden {
+            .Err(error) => match error {
+                .Forbidden { host } => assert host == "img.example",
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        let (boom, _) = recorded_download("https://img.example/boom.png", 0u64)
+        match boom {
+            .Err(error) => match error {
+                .HttpStatus { status, host } => assert status == 500u32 && host == "img.example",
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "loop de redirects estoura os 5 saltos; redirect para ftp é recusado" {
+    provide { RecordedHttp } {
+        let (looped, _) = recorded_download("https://img.example/loop.png", 0u64)
+        match looped {
+            .Err(error) => match error {
+                .TooManyRedirects { host } => assert host == "img.example",
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        let (bad, _) = recorded_download("https://img.example/badredir", 0u64)
+        match bad {
+            .Err(error) => assert error is .InvalidUrl,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "corpo menor que o content-length é Truncated" {
+    provide { RecordedHttp } {
+        let (outcome, _) = recorded_download("https://img.example/truncated.png", 0u64)
+        match outcome {
+            .Err(error) => match error {
+                .Truncated { host } => assert host == "img.example",
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "teto estoura no meio do corpo, não no tamanho final" {
+    provide { RecordedHttp } {
+        let (outcome, received) = recorded_download("https://img.example/big.png", 10u64)
+        match outcome {
+            .Err(error) => assert error is .TooLarge,
+            .Ok(_) => assert false,
+        }
+        // Dois pedaços de 8: estourou no segundo, sem o corpo inteiro (64).
+        assert received == 16u64
+    }
+}
+
+test "cancelar no meio do corpo devolve Cancelled e os bytes vistos param" {
+    provide { RecordedHttp } {
+        let (outcome, received) = recorded_download("https://img.example/slow.png", 0u64)
+        match outcome {
+            .Err(error) => assert error is .Cancelled,
+            .Ok(_) => assert false,
+        }
+        assert received == 8u64
+    }
+}
+
+test "URL inválida e quebra de linha não chegam ao transporte" {
+    provide { RecordedHttp } {
+        let (bad, _) = recorded_download("ftp://img.example/ok.png", 0u64)
+        match bad {
+            .Err(error) => assert error is .InvalidUrl,
+            .Ok(_) => assert false,
+        }
+        let (nl, _) = recorded_download("https://img.example/ok.png\nheader = \"x\"", 0u64)
+        match nl {
+            .Err(error) => assert error is .InvalidUrl,
+            .Ok(_) => assert false,
+        }
+    }
 }

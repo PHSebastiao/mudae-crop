@@ -274,3 +274,146 @@ test "shelf: portal indisponível cai para xdg-open; reveal abre a pasta pai" {
         mudae_crop.os.Shelf.reveal("/a/b/carta.png")?
     }
 }
+
+/// Pedido de teste do curl (issue #60): GET com um cabeçalho secreto de
+/// mentira, para conferir que ele só aparece na configuração (stdin).
+priv fn sample_curl_request() -> mudae_crop.net.HttpRequest {
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    headers.push(mudae_crop.net.HttpHeader { name: "Authorization", value: "Bearer SEGREDO-DE-TESTE" })
+    headers.push(mudae_crop.net.HttpHeader { name: "X-Teste", value: "valor" })
+    mudae_crop.net.HttpRequest {
+        method: "GET",
+        url: "https://img.example/carta.png",
+        headers,
+        body: [],
+        max_bytes: 31457280u64,
+        curl_program: "/usr/bin/curl",
+        temp_dir: "/tmp",
+    }
+}
+
+test "curl é chamado só com -q -K -: segredo e URL nunca no argv" {
+    let argv: Vec<str> = curl_argv()
+    assert argv.len() == 3u64
+    assert argv[0] == "-q" && argv[1] == "-K" && argv[2] == "-"
+    let joined: str = ""
+    for arg in argv.view_of() {
+        joined.push(arg)
+        joined.push(" ")
+    }
+    assert !joined.contains("SEGREDO-DE-TESTE")
+    assert !joined.contains("img.example")
+    assert !joined.contains("Authorization")
+}
+
+test "a configuração do curl leva URL, teto e cabeçalhos pela entrada padrão" {
+    let config: str = match curl_config(sample_curl_request(), "/tmp/cabecalhos.txt", .None) {
+        .Ok(text) => text,
+        .Err(_) => "",
+    }
+    assert config.contains("url = \"https://img.example/carta.png\"")
+    assert config.contains("header = \"Authorization: Bearer SEGREDO-DE-TESTE\"")
+    assert config.contains("max-filesize = \"31457280\"")
+    assert config.contains("proto = \"=http,https\"")
+    assert config.contains("dump-header = \"/tmp/cabecalhos.txt\"")
+    assert !config.contains("\nlocation")
+    assert !config.contains("location =")
+}
+
+test "quebra de linha e aspas não entram na configuração do curl" {
+    let mut_req_url: str = "https://img.example/a.png\nheader = \"X: y\""
+    let req = mudae_crop.net.HttpRequest {
+        method: "GET",
+        url: mut_req_url,
+        headers: [],
+        body: [],
+        max_bytes: 0u64,
+        curl_program: "",
+        temp_dir: "",
+    }
+    match curl_config(req, "/tmp/h.txt", .None) {
+        .Err(error) => assert error is .InvalidConfig { .. },
+        .Ok(_) => assert false,
+    }
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    headers.push(mudae_crop.net.HttpHeader { name: "X-Teste", value: "v\r\ninjetado" })
+    let req2 = mudae_crop.net.HttpRequest {
+        method: "POST",
+        url: "https://img.example/a.png",
+        headers,
+        body: [],
+        max_bytes: 0u64,
+        curl_program: "",
+        temp_dir: "",
+    }
+    match curl_config(req2, "/tmp/h.txt", .None) {
+        .Err(error) => assert error is .InvalidConfig { .. },
+        .Ok(_) => assert false,
+    }
+    let req3 = mudae_crop.net.HttpRequest {
+        method: "get",
+        url: "https://img.example/a.png",
+        headers: [],
+        body: [],
+        max_bytes: 0u64,
+        curl_program: "",
+        temp_dir: "",
+    }
+    match curl_config(req3, "/tmp/h.txt", .None) {
+        .Err(error) => assert error is .InvalidConfig { .. },
+        .Ok(_) => assert false,
+    }
+}
+
+test "programa do curl só vale com caminho absoluto" {
+    assert curl_program_from(.Some("/usr/bin/curl")) == .Some("/usr/bin/curl")
+    assert curl_program_from(.Some("C:\\Windows\\System32\\curl.exe")) == .Some("C:\\Windows\\System32\\curl.exe")
+    assert curl_program_from(.Some("curl")) == .None
+    assert curl_program_from(.Some("bin/curl")) == .None
+    assert curl_program_from(.None) == .None
+    let candidates: Vec<str> = curl_candidates()
+    assert candidates.contains("/usr/bin/curl")
+    assert candidates.contains("C:\\Windows\\System32\\curl.exe")
+}
+
+test "cabeçalhos despejados pelo curl viram status e valores" {
+    let (status, headers) = parse_response_head("HTTP/1.1 404 Not Found\r\nContent-Length: 12\r\nX-Custom: valor\r\n\r\n")
+    assert status == 404u32
+    assert headers.len() == 2u64
+    assert http_header_value(headers.clone(), "content-length") == .Some("12")
+    assert http_header_value(headers, "x-custom") == .Some("valor")
+    assert content_length_of("HTTP/1.1 200 OK\ncontent-length: 99\n") == 99u64
+    assert content_length_of("HTTP/1.1 200 OK\n") == 0u64
+    assert content_length_of("HTTP/1.1 200 OK\ncontent-length: doze\n") == 0u64
+    let (zero, none_headers) = parse_response_head("")
+    assert zero == 0u32 && none_headers.len() == 0u64
+}
+
+test "código de saída do curl vira o erro do transporte" {
+    match http_error_of_exit(63i64, "", 31457280u64) {
+        .TooLarge { limit } => assert limit == 31457280u64,
+        other => assert false,
+    }
+    match http_error_of_exit(6i64, "Could not resolve host: x\n", 0u64) {
+        .Unreachable { message } => assert message.contains("Could not resolve"),
+        _ => assert false,
+    }
+    match http_error_of_exit(7i64, "Failed to connect\n", 0u64) {
+        .Unreachable { .. } => assert true,
+        _ => assert false,
+    }
+    match http_error_of_exit(3i64, "", 0u64) {
+        .InvalidConfig { .. } => assert true,
+        _ => assert false,
+    }
+    match http_error_of_exit(18i64, "transfer closed\n", 0u64) {
+        .Failed { message } => assert message.contains("18"),
+        _ => assert false,
+    }
+}
+
+test "o teto só morde acima dele, e zero desliga" {
+    assert !over_limit(100u64, 100u64)
+    assert over_limit(101u64, 100u64)
+    assert !over_limit(4_000_000_000u64, 0u64)
+}

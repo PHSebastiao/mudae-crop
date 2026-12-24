@@ -1,0 +1,519 @@
+/// Transporte HTTP pelo `curl` do sistema (spec §9, issue #60).
+///
+/// Desenho da spec §4: o serviço `Http` recebe o pedido, um `ProgressSlot`
+/// (bytes recebidos/total, lidos por outra thread) e um `CancelToken`;
+/// responde com status, cabeçalhos e corpo ou falha com `HttpError`.
+///
+/// Regras de segurança da spec §9, todas na camada viva:
+/// - `curl` localizado pelo caminho absoluto (`std.sys.which`) e chamado só
+///   com `-q -K -`: a configuração (URL, cabeçalhos — inclusive um futuro
+///   token do Image Chest) vai pela entrada padrão e **nunca** aparece na
+///   linha de comando, onde outro processo poderia ler;
+/// - `-q` ignora o `.curlrc` do usuário;
+/// - só `http`/`https`, inclusive em redirecionamentos: o curl recebe
+///   `proto = "=http,https"` e **não** segue redirect (`location` fica com
+///   a camada `net`, que confere cada salto). O teto de 5 saltos é da `net`;
+/// - o teto de bytes é cobrado duas vezes: `--max-filesize` no curl **e**
+///   contagem nossa em tempo real, a cada leitura do stdout — estourar
+///   aborta o processo, sem esperar o corpo inteiro;
+/// - valor com quebra de linha (ou aspas, que quebraria o quoting da
+///   configuração) é recusado antes de montar o pedido;
+/// - cancelar aborta o processo (`IoChild.abort`) e não deixa corpo
+///   parcial: quem falhou com `HttpError` não recebe resposta nenhuma.
+///
+/// Os cabeçalhos da resposta vão para um arquivo temporário próprio
+/// (`dump-header`), nunca misturados ao corpo, e o arquivo é apagado no
+/// fim de cada envio. O corpo de um POST (etapa do Image Chest, #62) vai
+/// para outro temporário referenciado por `data-binary = "@..."`, pelo
+/// mesmo motivo de não disputar a entrada padrão com a configuração.
+namespace mudae_crop.os
+
+/// A linha de comando inteira do curl: só os interruptores constantes.
+/// URL, cabeçalhos e credenciais ficam fora — vão pela entrada padrão.
+pub fn curl_argv() -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("-q")
+    args.push("-K")
+    args.push("-")
+    args
+}
+
+/// Aceita o caminho que o `which` devolveu só se ele for absoluto
+/// (começa com `/`, ou tem unidade `C:` no Windows): PATH relativo é
+/// recusado, para o curl chamado ser o do sistema, não o da pasta atual.
+pub fn curl_program_from(found: Option<str>) -> Option<str> {
+    match found {
+        .Some(path) => {
+            if path.starts_with("/") { return .Some(path.clone()) }
+            if path.len() >= 2u64 && path.byte(1u64) == 58u8 { return .Some(path.clone()) }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+/// Um valor não pode entrar na configuração do curl se tiver quebra de
+/// linha (injetaria outra diretiva) ou aspas (quebraria o quoting).
+pub fn config_value_ok(value: str) -> bool {
+    !(value.contains("\n") || value.contains("\r") || value.contains("\""))
+}
+
+priv fn method_ok(method: str) -> bool {
+    if method.len() == 0u64 || method.len() > 16u64 { return false }
+    for c in method.chars() {
+        let upper = c >= 65u32 && c <= 90u32
+        if !upper { return false }
+    }
+    true
+}
+
+/// Monta a configuração do curl (o texto que vai pela entrada padrão via
+/// `-K -`). `head_path`/`body_path` já vêm convertidos para `/`.
+///
+/// Esta é a única montagem: conferir aqui que nenhum segredo está no argv
+/// é conferir `curl_argv()`, que é constante.
+pub fn curl_config(req: mudae_crop.net.HttpRequest, head_path: str, body_path: Option<str>) -> Result<str, mudae_crop.net.HttpError> {
+    if !config_value_ok(req.url) {
+        return .Err(mudae_crop.net.HttpError.InvalidConfig { message: "url contains a newline or quote" })
+    }
+    if !method_ok(req.method) {
+        return .Err(mudae_crop.net.HttpError.InvalidConfig { message: "method is not a plain uppercase token" })
+    }
+    if !config_value_ok(head_path) {
+        return .Err(mudae_crop.net.HttpError.InvalidConfig { message: "header file path is not safe for the curl config" })
+    }
+    for h in req.headers.view_of() {
+        if !config_value_ok(h.name.clone()) || !config_value_ok(h.value.clone()) {
+            return .Err(mudae_crop.net.HttpError.InvalidConfig { message: "header contains a newline or quote" })
+        }
+    }
+    match body_path {
+        .Some(path) => {
+            if !config_value_ok(path) {
+                return .Err(mudae_crop.net.HttpError.InvalidConfig { message: "body file path is not safe for the curl config" })
+            }
+        },
+        .None => {}
+    }
+    let out: str = "url = \"${req.url}\"\n".clone()
+    out.push("proto = \"=http,https\"\n")
+    out.push("request = \"${req.method}\"\n")
+    out.push("dump-header = \"$head_path\"\n")
+    out.push("user-agent = \"mudae-crop/0.1\"\n")
+    out.push("connect-timeout = \"15\"\n")
+    out.push("show-error\n")
+    if req.max_bytes > 0u64 {
+        out.push("max-filesize = \"${req.max_bytes}\"\n")
+    }
+    for h in req.headers.view_of() {
+        out.push("header = \"${h.name}: ${h.value}\"\n")
+    }
+    match body_path {
+        .Some(path) => out.push("data-binary = \"@$path\"\n"),
+        .None => {}
+    }
+    .Ok(out)
+}
+
+/// Primeiro valor de um cabeçalho, sem distinção de maiúsculas no nome.
+pub fn http_header_value(headers: Vec<mudae_crop.net.HttpHeader>, name: str) -> Option<str> {
+    header_value_in(headers, name)
+}
+
+priv fn ascii_lower(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push(std.text.from_scalar(c + 32u32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+priv fn header_value_in(headers: Vec<mudae_crop.net.HttpHeader>, name: str) -> Option<str> {
+    let want: str = ascii_lower(name)
+    for h in headers.view_of() {
+        if ascii_lower(h.name.clone()) == want { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// Analisa o arquivo de cabeçalhos que o curl despeja (`dump-header`):
+/// a linha de status e os `Nome: valor` seguintes. Texto torto vira
+/// status 0 e poucos cabeçalhos — quem decide é a camada `net`.
+pub fn parse_response_head(text: str) -> (u32, Vec<mudae_crop.net.HttpHeader>) {
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    let status: u32 = 0u32
+    let first: bool = true
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim().clone()
+        if line.len() == 0u64 { continue }
+        if first {
+            first = false
+            let parts: Vec<str> = line.split(" ")
+            if parts.len() >= 2u64 {
+                let parsed: Option<u64> = try {
+                    .Some(std.num.parse_u64(parts[1].trim())?)
+                } catch {
+                    std.Malformed { .. } | std.Overflow { .. } => .None
+                }
+                match parsed {
+                    .Some(code) => status = code.to_u32(),
+                    .None => {}
+                }
+            }
+            continue
+        }
+        let at: u64 = try {
+            line.find(":")?
+        } catch {
+            std.NotFound { .. } => continue
+        }
+        let name: str = line[0..at].trim().clone()
+        let value: str = line[at + 1u64..line.len()].trim().clone()
+        if name.len() > 0u64 {
+            headers.push(mudae_crop.net.HttpHeader { name, value })
+        }
+    }
+    (status, headers)
+}
+
+/// `Content-Length` de um texto de cabeçalhos; 0 quando não há ou não
+/// presta. Puro, para o progresso poder lê-lo do temporário no meio do
+/// download sem esperar o fim.
+pub fn content_length_of(head_text: str) -> u64 {
+    let (_, headers) = parse_response_head(head_text)
+    match http_header_value(headers, "content-length") {
+        .Some(value) => {
+            try {
+                std.num.parse_u64(value)?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => 0u64
+            }
+        },
+        .None => 0u64,
+    }
+}
+
+/// Traduz o código de saída do curl para o erro do transporte. A primeira
+/// linha do stderr do curl entra no detalhe (nunca a configuração).
+pub fn http_error_of_exit(code: i64, stderr_text: str, limit: u64) -> mudae_crop.net.HttpError {
+    if code == 63i64 { return mudae_crop.net.HttpError.TooLarge { limit } }
+    if code == 3i64 {
+        return mudae_crop.net.HttpError.InvalidConfig { message: "curl could not parse the url" }
+    }
+    let detail: str = first_http_line(stderr_text) ?? { return mudae_crop.net.HttpError.Failed { message: "curl exited with code $code" } }
+    if code == 5i64 || code == 6i64 || code == 7i64 || code == 28i64 {
+        return mudae_crop.net.HttpError.Unreachable { message: detail }
+    }
+    mudae_crop.net.HttpError.Failed { message: "curl exited with code $code: $detail" }
+}
+
+priv fn http_command(program: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    cmd
+}
+
+priv fn slash_path(path: str) -> str {
+    path.replace("\\", "/")
+}
+
+/// Pasta temporária do sistema (`TMPDIR`/`TEMP`/`TMP`), para os arquivos
+/// de cabeçalhos/corpo desta camada. Sem variável nenhuma, a pasta atual.
+/// Pasta temporária do sistema, resolvida por quem tem o ambiente (a
+/// thread da janela): o transporte em si não lê ambiente nenhum.
+pub fn system_temp_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("TMPDIR") {
+        .Some(value) => if value.len() > 0u64 { return value },
+        .None => {}
+    }
+    match std.sys.Env.var("TEMP") {
+        .Some(value) => if value.len() > 0u64 { return value },
+        .None => {}
+    }
+    match std.sys.Env.var("TMP") {
+        .Some(value) => if value.len() > 0u64 { return value },
+        .None => {}
+    }
+    "."
+}
+
+/// Primeiro caminho temporário livre deste envio: pid + sufixo livre
+/// conferido na hora (os arquivos são apagados ao fim de cada envio, e
+/// um pid vivo é único no sistema). Sem relógio nem aleatório.
+priv fn temp_path_for(slot_temp_dir: str, suffix: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let pid: str = "${std.sys.Process.pid()}"
+    let dir: str = if slot_temp_dir.len() > 0u64 { slot_temp_dir.clone() } else { "." }
+    let base: str = if dir.ends_with("/") { dir.clone() } else { "$dir/" }
+    let i: u64 = 0u64
+    loop {
+        let candidate: str = "${base}mudae-crop-curl-$pid-$i$suffix"
+        let taken: bool = try {
+            std.sys.Fs.exists(candidate.clone())?
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        if !taken { return candidate }
+        i += 1u64
+        if i > 1000u64 { return candidate }
+    }
+}
+
+priv fn exit_code_of_http(status: std.sys.Exit) -> i64 {
+    match status {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 128i64 + number.to_i64(),
+        .Unknown => -1i64,
+    }
+}
+
+priv fn first_http_line(text: str) -> Option<str> {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() > 0u64 { return .Some(trimmed.clone()) }
+    }
+    .None
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn read_head_quiet(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match bytes {
+        .Some(value) => {
+            try {
+                .Some(std.text.from_utf8(value)?)
+            } catch {
+                std.Malformed { .. } => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn head_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    match read_head_quiet(path) {
+        .Some(text) => text,
+        .None => "",
+    }
+}
+
+/// `true` quando o corpo já passou do teto (0 = sem teto nesta camada).
+pub fn over_limit(received: u64, max_bytes: u64) -> bool {
+    max_bytes > 0u64 && received > max_bytes
+}
+
+priv fn curl_send_inner(
+    req: mudae_crop.net.HttpRequest,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> mudae_crop.net.HttpResponse needs { std.sys.Process, std.sys.Fs } fails { mudae_crop.net.HttpError } {
+    let program: str = match resolved_curl_program(req) {
+        .Some(path) => path,
+        .None => fail mudae_crop.net.HttpError.Failed { message: "curl was not found as an absolute path" },
+    }
+    let head_path: str = temp_path_for(req.temp_dir.clone(), ".headers")
+    let body_path: Option<str> = if req.body.len() > 0u64 {
+        .Some(temp_path_for(req.temp_dir.clone(), ".body"))
+    } else {
+        .None
+    }
+    let body_cfg: Option<str> = match body_path.clone() {
+        .Some(path) => .Some(slash_path(path)),
+        .None => .None,
+    }
+    let config: str = match curl_config(req, slash_path(head_path.clone()), body_cfg) {
+        .Ok(text) => text,
+        .Err(error) => fail error,
+    }
+    match body_path {
+        .Some(path) => {
+            let wrote: bool = try {
+                std.sys.Fs.write(path.clone(), req.body.clone())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if !wrote {
+                fail mudae_crop.net.HttpError.Failed { message: "could not write the request body to a temporary file" }
+            }
+        },
+        .None => {}
+    }
+    let cmd = http_command(program, curl_argv())
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: false,
+    }
+    let child: std.sys.IoChild = try {
+        std.sys.spawn_io(cmd, opts)?
+    } catch {
+        std.sys.IoError { .. } => fail mudae_crop.net.HttpError.Failed { message: "could not start curl" },
+    }
+    // A configuração inteira (com credenciais) vai pela entrada padrão;
+    // fechar o stdin logo em seguida entrega o EOF que o `-K -` espera.
+    let configured: bool = try {
+        std.sys.IoChild.write_all(mut child, std.bytes.of_str(config))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !configured {
+        std.sys.IoChild.abort(move child)
+        remove_quiet(head_path.clone())
+        match body_path {
+            .Some(path) => remove_quiet(path),
+            .None => {}
+        }
+        fail mudae_crop.net.HttpError.Failed { message: "could not send the curl configuration" }
+    }
+    std.sys.IoChild.close_stdin(mut child)
+
+    let buf = std.bytes.Bytes.new()
+    let total: u64 = 0u64
+    loop {
+        if mudae_crop.net.CancelToken.is_cancelled(stop) {
+            std.sys.IoChild.abort(move child)
+            remove_quiet(head_path.clone())
+            match body_path {
+                .Some(path) => remove_quiet(path),
+                .None => {}
+            }
+            fail mudae_crop.net.HttpError.Cancelled
+        }
+        let n: u64 = try {
+            std.sys.IoChild.read_stdout_some(mut child, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.IoChild.abort(move child)
+                fail mudae_crop.net.HttpError.Failed { message: "could not read the curl output" }
+            },
+        }
+        let received: u64 = buf.len()
+        if over_limit(received, req.max_bytes) {
+            std.sys.IoChild.abort(move child)
+            remove_quiet(head_path.clone())
+            match body_path {
+                .Some(path) => remove_quiet(path),
+                .None => {}
+            }
+            fail mudae_crop.net.HttpError.TooLarge { limit: req.max_bytes }
+        }
+        if total == 0u64 {
+            total = content_length_of(head_text_or_empty(head_path))
+        }
+        mudae_crop.net.ProgressSlot.report(progress, received, total)
+        if n == 0u64 { break }
+    }
+
+    let errbuf = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = try {
+            std.sys.IoChild.read_stderr_some(mut child, mut errbuf)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 { break }
+    }
+    let stderr_opt: Option<str> = try {
+        .Some(std.text.from_utf8(std.bytes.Bytes.into_vec(errbuf))?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let stderr_text: str = match stderr_opt {
+        .Some(text) => text,
+        .None => "",
+    }
+    let exit: std.sys.Exit = try {
+        std.sys.IoChild.close_exit(move child)?
+    } catch {
+        std.sys.IoError { .. } => fail mudae_crop.net.HttpError.Failed { message: "could not wait for curl" },
+    }
+    let head_text: str = head_text_or_empty(head_path.clone())
+    remove_quiet(head_path.clone())
+    match body_path {
+        .Some(path) => remove_quiet(path),
+        .None => {}
+    }
+    let code: i64 = exit_code_of_http(exit)
+    if code != 0i64 {
+        fail http_error_of_exit(code, stderr_text, req.max_bytes)
+    }
+    let (status, headers) = parse_response_head(head_text)
+    let body: Vec<u8> = std.bytes.Bytes.into_vec(buf)
+    mudae_crop.net.ProgressSlot.report(progress, body.len(), total)
+    mudae_crop.net.HttpResponse { status, headers, body }
+}
+
+/// Camada viva do `Http`: o curl do sistema, com a configuração pela
+/// entrada padrão e a contagem de bytes feita aqui, leitura a leitura.
+/// Caminhos de sistema onde o `curl` mora quando ninguém resolveu o
+/// programa antes (quem resolve com o ambiente é a thread da janela).
+pub fn curl_candidates() -> Vec<str> {
+    let paths: Vec<str> = []
+    paths.push("/usr/bin/curl")
+    paths.push("/bin/curl")
+    paths.push("C:\\Windows\\System32\\curl.exe")
+    paths.push("C:\\Windows\\Sysnative\\curl.exe")
+    paths
+}
+
+/// Programa do curl deste envio: o do pedido quando absoluto; senão o
+/// primeiro caminho de sistema que existe. `None` = nenhum dos dois.
+priv fn resolved_curl_program(req: mudae_crop.net.HttpRequest) -> Option<str> needs { std.sys.Fs } {
+    match curl_program_from(.Some(req.curl_program.clone())) {
+        .Some(path) => return .Some(path),
+        .None => {}
+    }
+    for candidate in curl_candidates().view_of() {
+        let there: bool = try {
+            std.sys.Fs.exists(candidate.clone())?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if there { return .Some(candidate.clone()) }
+    }
+    .None
+}
+
+/// Resolve o caminho absoluto do `curl` com o ambiente. É para a thread
+/// da janela chamar uma vez e passar o resultado no pedido: o ambiente
+/// não é alcançável de dentro da tarefa (o erro `worker_violation` do
+/// compilador ao tentar o contrário foi medido nesta issue).
+pub fn resolve_curl_program() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    curl_program_from(std.sys.which("curl", std.sys.WhichMode.BinaryOnly))
+}
+
+pub layer Http.Live: mudae_crop.net.Http needs { std.sys.Process, std.sys.Fs } {
+    fn send(req: mudae_crop.net.HttpRequest, progress: mudae_crop.net.ProgressSlot, stop: mudae_crop.net.CancelToken) -> mudae_crop.net.HttpResponse fails { mudae_crop.net.HttpError } {
+        let outcome: Result<mudae_crop.net.HttpResponse, mudae_crop.net.HttpError> = try {
+            .Ok(curl_send_inner(req, progress, stop)?)
+        } catch {
+            e => .Err(e),
+        }
+        mudae_crop.net.ProgressSlot.mark_finished(progress)
+        match outcome {
+            .Ok(response) => response,
+            .Err(error) => fail error,
+        }
+    }
+}

@@ -640,5 +640,6 @@ priv fn pt_br(key: Key) -> str {
         .ImportStageRendering => "Renderizando prévia…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "imagem colada",
+        .ImportStageDownloading => "Baixando link…",
     }
 }

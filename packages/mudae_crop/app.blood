@@ -56,6 +56,11 @@ pub struct Tile {
     pub src_h: u32
     pub error: Option<mudae_crop.import.ImportError>
     pub error_detail: str
+    /// Erro de download nomeado, quando a origem veio de um link (issue #60);
+    /// a frase sai de `i18n.download_ref`, com host/status preenchidos.
+    pub net_error: Option<mudae_crop.net.NetError>
+    /// URL do link sendo baixado; vazia para caminho local e bytes colados.
+    pub source_url: str
     /// Estágio da importação: 0 lendo, 1 decodificando, 2 renderizando.
     pub stage: u8
     /// Progresso exibido, em percentos ponderados por estágio.
@@ -86,6 +91,8 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         src_h: 0u32,
         error: .None,
         error_detail: "",
+        net_error: .None,
+        source_url: "",
         stage: 0u8,
         progress: 0u64,
         dispatched: false,
@@ -116,7 +123,12 @@ pub enum ImportOutcome {
         preview_h: u32
         pixels: Vec<u8>
     }
-    Failed { generation: u64, error: mudae_crop.import.ImportError, detail: str }
+    Failed {
+        generation: u64
+        error: mudae_crop.import.ImportError
+        detail: str
+        link_error: Option<mudae_crop.net.NetError>
+    }
 }
 
 pub struct State {
@@ -223,6 +235,51 @@ pub fn begin_import_bytes(mut s: State, move name: str, move bytes: Vec<u8>) -> 
     ticket.generation
 }
 
+/// Começa a importação de um link: bloco novo em `Importing` com a URL; a
+/// tarefa baixa pelo `net` com progresso/cancelamento e depois segue o
+/// caminho normal de bytes.
+pub fn begin_import_link(mut s: State, move url: str) -> u64 {
+    let ticket = s.queue.begin()
+    let tile = fresh_tile(move mudae_crop.import.display_name(url.clone()), ticket.generation)
+    tile.source_url = url.clone()
+    s.picked_path = url
+    s.tile = .Some(tile)
+    ticket.generation
+}
+
+/// Traduz o erro do download para o código do bloco (a frase completa sai
+/// de `i18n.download_ref` a partir do `NetError` guardado no bloco).
+pub fn net_import_error(error: mudae_crop.net.NetError) -> mudae_crop.import.ImportError {
+    match error {
+        .InvalidUrl => .DownloadInvalid,
+        .TooManyRedirects { .. } => .DownloadFailed,
+        .NotFound { .. } => .DownloadNotFound,
+        .Forbidden { .. } => .DownloadForbidden,
+        .HttpStatus { .. } => .DownloadStatus,
+        .TooLarge => .DownloadTooLarge,
+        .Cancelled => .DownloadCancelled,
+        .Truncated { .. } => .DownloadTruncated,
+        .Unreachable { .. } => .DownloadUnreachable,
+        .Failed { .. } => .DownloadFailed,
+    }
+}
+
+priv fn begin_failed_link(mut s: State, move url: str, net_error: mudae_crop.net.NetError) -> u64 {
+    let generation = begin_import_link(mut s, move url)
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.phase = .Failed
+            tile.error = .Some(net_import_error(net_error.clone()))
+            tile.net_error = .Some(net_error.clone())
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+    generation
+}
+
 priv fn begin_failed_tile(mut s: State, move name: str, error: mudae_crop.import.ImportError) -> u64 {
     let ticket = s.queue.begin()
     let tile = fresh_tile(move name, ticket.generation)
@@ -232,17 +289,21 @@ priv fn begin_failed_tile(mut s: State, move name: str, error: mudae_crop.import
     ticket.generation
 }
 
-/// Aplica o texto da barra de caminho: caminho local importa, link de rede
-/// vira bloco de erro próprio (a entrada dele é o ticket de HTTP, #60) e
-/// barra vazia não faz nada. Puro — quem lê o arquivo é a tarefa.
+/// Aplica o texto da barra de caminho: caminho local importa, link baixa
+/// pela fila de tarefas (issue #60) e barra vazia não faz nada. Puro —
+/// quem lê o arquivo ou baixa é a tarefa; link inválido vira o bloco de
+/// erro na hora, perto de onde aconteceu.
 pub fn submit_path_text(mut s: State) {
-    match mudae_crop.import.classify_path_input(s.path_text) {
+    match mudae_crop.import.classify_path_input(s.path_text.clone()) {
         .Local { path } => {
             let _ = begin_import_path(mut s, move path)
         },
-        .LinkLater => {
-            let name = mudae_crop.import.display_name(s.path_text)
-            let _ = begin_failed_tile(mut s, move name, .LinkLater)
+        .Link { url } => {
+            if mudae_crop.net.is_http_url(url.clone()) {
+                let _ = begin_import_link(mut s, move url)
+            } else {
+                let _ = begin_failed_link(mut s, move url, .InvalidUrl)
+            }
         },
         .Empty => {}
     }
@@ -308,12 +369,14 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.has_bytes = false
                     tile.error = .None
                     tile.error_detail = ""
+                    tile.net_error = .None
                     tile.progress = 100u64
                 },
-                .Failed { error, detail, .. } => {
+                .Failed { error, detail, link_error, .. } => {
                     tile.phase = .Failed
                     tile.error = .Some(error)
                     tile.error_detail = detail
+                    tile.net_error = link_error
                     tile.source_bytes = []
                     tile.has_bytes = false
                 },
@@ -530,7 +593,10 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
             .Failed => {
                 match tile.error {
                     .Some(error) => {
-                        let notice = import_error_text(s, error, tile.name.clone(), tile.error_detail.clone())
+                        let notice = match tile.net_error.clone() {
+                            .Some(net_error) => s.i18n.render(mudae_crop.i18n.download_ref(net_error)),
+                            .None => import_error_text(s, error, tile.name.clone(), tile.error_detail.clone()),
+                        }
                         v.col("tile-error-row", ui.Box {
                             w: .Fixed { pt: TILE_META_W }
                             h: .Hug
@@ -675,9 +741,12 @@ pub fn request_paste(mut s: State) needs { mudae_crop.os.Clip } {
                 .Local { path } => {
                     let _ = begin_import_path(mut s, move path)
                 },
-                .LinkLater => {
-                    let name = s.i18n.text(.ImportPastedImage)
-                    let _ = begin_failed_tile(mut s, move name, .LinkLater)
+                .Link { url } => {
+                    if mudae_crop.net.is_http_url(url.clone()) {
+                        let _ = begin_import_link(mut s, move url)
+                    } else {
+                        let _ = begin_failed_link(mut s, move url, .InvalidUrl)
+                    }
                 },
                 .Empty => {
                     let name = s.i18n.text(.ImportPastedImage)
@@ -738,11 +807,61 @@ priv fn send_outcome(sink: std.sync.Sink<ImportOutcome>, move outcome: ImportOut
 pub struct ImportJob {
     pub generation: u64
     pub path: str
+    /// Link a baixar (issue #60); vazia para caminho local e bytes colados.
+    pub url: str
+    /// `curl` absoluto e pasta temporária resolvidos na thread da janela
+    /// (o ambiente não alcança a tarefa); vazios = caminhos de sistema.
+    pub curl_program: str
+    pub temp_dir: str
     pub bytes: Vec<u8>
     pub has_bytes: bool
     pub doc: mudae_crop.core.Doc
     pub tex_w: u32
     pub tex_h: u32
+}
+
+/// Repórter do download: enquanto a tarefa baixa, lê o `ProgressSlot` a
+/// cada 50 ms e devolve o progresso pela mesma fila da importação,
+/// acordando a janela. É ele quem percebe o cancelamento da tela (a
+/// geração andou) e cancela o token — o transporte então encerra o
+/// processo do curl na próxima leitura. Sai quando o slot marca fim,
+/// que o trabalhador faz logo após `download_get` voltar.
+priv fn download_reporter(
+    move slot: mudae_crop.net.ProgressSlot,
+    move stop: mudae_crop.net.CancelToken,
+    move sink: std.sync.Sink<ImportOutcome>,
+    host: u64,
+    generation: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys, std.tasks.Tasks } {
+    loop {
+        if mudae_crop.net.ProgressSlot.is_finished(slot) { break }
+        if !gen_is_current(live_gen, generation) {
+            mudae_crop.net.CancelToken.cancel(stop)
+            break
+        }
+        let received: u64 = mudae_crop.net.ProgressSlot.received(slot)
+        let total: u64 = mudae_crop.net.ProgressSlot.total(slot)
+        let percent: u64 = if total > 0u64 && received <= total {
+            let raw: u64 = received * 100u64 / total
+            if raw > 98u64 { 49u64 } else { raw / 2u64 }
+        } else {
+            0u64
+        }
+        let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 3u8, percent })
+        wake_window(host)
+        let slept: bool = try {
+            std.tasks.sleep(std.time.Duration { ns: 50_000_000i64 })?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => false,
+        }
+        if !slept { break }
+    }
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_atomic<u64>(move live_gen)
 }
 
 /// Tarefa pesada da importação: lê (se for caminho), identifica pelo
@@ -754,7 +873,7 @@ priv fn import_worker(
     move sink: std.sync.Sink<ImportOutcome>,
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { std.sys.Fs, HostPostSys } {
+) needs { std.sys.Fs, HostPostSys, mudae_crop.net.Http, std.tasks.Tasks } {
     let job: ImportJob = match std.sync.Channel.try_recv(jobs) {
         .Ok(value) => value,
         .Err(_) => {
@@ -765,6 +884,9 @@ priv fn import_worker(
     }
     let generation = job.generation
     let path = job.path
+    let url = job.url
+    let job_curl_program = job.curl_program
+    let job_temp_dir = job.temp_dir
     let bytes = job.bytes
     let has_bytes = job.has_bytes
     let doc = job.doc
@@ -777,7 +899,54 @@ priv fn import_worker(
     }
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 0u8, percent: 0u64 })
     wake_window(host)
-    let payload: Vec<u8> = if has_bytes {
+    let payload: Vec<u8> = if url.len() > 0u64 {
+        let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+        let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+        let outcome: Result<mudae_crop.net.Response, mudae_crop.net.NetError> = scope {
+            let reporter = fork {
+                download_reporter(
+                    mudae_crop.net.ProgressSlot.share(slot),
+                    mudae_crop.net.CancelToken.share(stop),
+                    std.sync.Sink.share(sink),
+                    host,
+                    generation,
+                    live_gen.share(),
+                )
+            }
+            let dl_req: mudae_crop.net.Request = mudae_crop.net.Request.get(url.clone())
+            dl_req.curl_program = job_curl_program.clone()
+            dl_req.temp_dir = job_temp_dir.clone()
+            let result: Result<mudae_crop.net.Response, mudae_crop.net.NetError> = try {
+                .Ok(mudae_crop.net.download(move dl_req, mudae_crop.net.MAX_BYTES, slot, stop)?)
+            } catch {
+                e => .Err(e),
+            }
+            mudae_crop.net.ProgressSlot.mark_finished(slot)
+            let _ = std.tasks.Task.join_ok(move reporter)
+            result
+        }
+        mudae_crop.net.ProgressSlot.release(move slot)
+        mudae_crop.net.CancelToken.release(move stop)
+        match outcome {
+            .Ok(response) => response.body,
+            .Err(error) => {
+                let link_error = error.clone()
+                send_outcome(
+                    sink,
+                    .Failed {
+                        generation,
+                        error: net_import_error(error),
+                        detail: "",
+                        link_error: .Some(link_error),
+                    },
+                    host,
+                )
+                std.sync.Sink.release(move sink)
+                std.sync.Shared.release_atomic<u64>(move live_gen)
+                return
+            },
+        }
+    } else if has_bytes {
         bytes
     } else {
         let size: Option<u64> = try {
@@ -789,7 +958,7 @@ priv fn import_worker(
             .Some(len) => {
                 match mudae_crop.core.check_source_bytes(len) {
                     .Some(_) => {
-                        send_outcome(sink, .Failed { generation, error: .SourceTooLarge, detail: "" }, host)
+                        send_outcome(sink, .Failed { generation, error: .SourceTooLarge, detail: "", link_error: .None }, host)
                         std.sync.Sink.release(move sink)
                         std.sync.Shared.release_atomic<u64>(move live_gen)
                         return
@@ -798,7 +967,7 @@ priv fn import_worker(
                 }
             },
             .None => {
-                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone() }, host)
+                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone(), link_error: .None }, host)
                 std.sync.Sink.release(move sink)
                 std.sync.Shared.release_atomic<u64>(move live_gen)
                 return
@@ -812,7 +981,7 @@ priv fn import_worker(
         match read {
             .Some(value) => value,
             .None => {
-                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone() }, host)
+                send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone(), link_error: .None }, host)
                 std.sync.Sink.release(move sink)
                 std.sync.Shared.release_atomic<u64>(move live_gen)
                 return
@@ -830,7 +999,7 @@ priv fn import_worker(
         .Ok(value) => value,
         .Err(error) => {
             let detail = if error is .ReadFailed { path.clone() } else { "" }
-            send_outcome(sink, .Failed { generation, error, detail }, host)
+            send_outcome(sink, .Failed { generation, error, detail, link_error: .None }, host)
             std.sync.Sink.release(move sink)
             std.sync.Shared.release_atomic<u64>(move live_gen)
             return
@@ -895,7 +1064,7 @@ priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } 
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -930,6 +1099,11 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
     let jobs = std.sync.Channel.unbounded<ImportJob>()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
+    let curl_program: str = match mudae_crop.os.resolve_curl_program() {
+        .Some(found) => found,
+        .None => "",
+    }
+    let temp_dir: str = mudae_crop.os.system_temp_dir()
     let dispatch_ns: u64 = 0u64
 
     let first_kind = w.step_host_with(state, mut sh, draw)
@@ -1074,6 +1248,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .Some(tile) => tile.source_path.clone(),
                     .None => "",
                 }
+                let job_url: str = match state.tile {
+                    .Some(tile) => tile.source_url.clone(),
+                    .None => "",
+                }
                 let job_bytes: Vec<u8> = match state.tile {
                     .Some(tile) => tile.source_bytes.clone(),
                     .None => [],
@@ -1102,6 +1280,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     let job = ImportJob {
                         generation: gen,
                         path: job_path,
+                        url: job_url,
+                        curl_program: curl_program.clone(),
+                        temp_dir: temp_dir.clone(),
                         bytes: job_bytes,
                         has_bytes: job_has_bytes,
                         doc: mudae_crop.core.Doc.default(),

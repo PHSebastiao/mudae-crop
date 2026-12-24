@@ -39,6 +39,8 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 src_h: 0u32,
                 error: .None,
                 error_detail: "",
+                net_error: .None,
+                source_url: "",
                 stage: 0u8,
                 progress: 0u64,
                 dispatched: false,
@@ -111,7 +113,7 @@ test "progresso anda por estágio e nunca recua" {
 test "arquivo ruim vira bloco em erro com mensagem traduzida no lugar" {
     let s = mudae_crop.app.State.new(.PtBr)
     let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/quebrado.png")
-    let failed = mudae_crop.app.ImportOutcome.Failed { generation: gen, error: .Corrupt, detail: "" }
+    let failed = mudae_crop.app.ImportOutcome.Failed { generation: gen, error: .Corrupt, detail: "", link_error: .None }
     assert mudae_crop.app.apply_import_outcome(mut s, move failed)
     let tile = tile_of(mut s)
     assert tile.phase is .Failed
@@ -123,7 +125,7 @@ test "arquivo ruim vira bloco em erro com mensagem traduzida no lugar" {
     // O estado desenhado é o do bloco em erro, montado de novo para o draw.
     let s2 = mudae_crop.app.State.new(.PtBr)
     let gen2 = mudae_crop.app.begin_import_path(mut s2, "/fotos/quebrado.png")
-    let failed2 = mudae_crop.app.ImportOutcome.Failed { generation: gen2, error: .Corrupt, detail: "" }
+    let failed2 = mudae_crop.app.ImportOutcome.Failed { generation: gen2, error: .Corrupt, detail: "", link_error: .None }
     assert mudae_crop.app.apply_import_outcome(mut s2, move failed2)
     let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
     w2.prefer(.Instant)
@@ -144,21 +146,35 @@ test "cancelar volta à tela vazia e derruba o resultado que chegar depois" {
     assert s.tile is .None
 }
 
-test "barra de caminho: local importa, link vira erro próprio, vazia ignora" {
+test "barra de caminho: local importa, link baixa, link inválido erra, vazia ignora" {
     let s = mudae_crop.app.State.new(.PtBr)
     s.path_text = "\"/fotos/carta.png\""
     mudae_crop.app.submit_path_text(mut s)
     let tile = tile_of(mut s)
     assert tile.phase is .Importing
     assert tile.source_path == "/fotos/carta.png"
+    assert tile.source_url == ""
 
     let s2 = mudae_crop.app.State.new(.PtBr)
     s2.path_text = "https://example.com/carta.png"
     mudae_crop.app.submit_path_text(mut s2)
     let tile2 = tile_of(mut s2)
-    assert tile2.phase is .Failed
-    match tile2.error {
-        .Some(error) => assert error is .LinkLater,
+    assert tile2.phase is .Importing
+    assert tile2.source_url == "https://example.com/carta.png"
+    assert tile2.name == "carta.png"
+    assert tile2.net_error is .None
+
+    let s_bad = mudae_crop.app.State.new(.PtBr)
+    s_bad.path_text = "https://exa mple.com/carta.png"
+    mudae_crop.app.submit_path_text(mut s_bad)
+    let tile_bad = tile_of(mut s_bad)
+    assert tile_bad.phase is .Failed
+    match tile_bad.error {
+        .Some(error) => assert error is .DownloadInvalid,
+        .None => assert false,
+    }
+    match tile_bad.net_error {
+        .Some(error) => assert error is .InvalidUrl,
         .None => assert false,
     }
 
@@ -330,4 +346,58 @@ test "Ctrl+V pede o colar pela Clip" {
         mudae_crop.app.on,
     )
     assert s.paste_requested
+}
+
+test "link que respondeu 404 vira bloco em erro com a frase do download no lugar" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.path_text = "https://img.example/nao-existe.png"
+    mudae_crop.app.submit_path_text(mut s)
+    let gen: u64 = match s.tile {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    assert gen > 0u64
+    let failed = mudae_crop.app.ImportOutcome.Failed {
+        generation: gen,
+        error: .DownloadNotFound,
+        detail: "",
+        link_error: .Some(.NotFound { host: "img.example" }),
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, move failed)
+    let tile = tile_of(mut s)
+    assert tile.phase is .Failed
+    assert tile.net_error == .Some(.NotFound { host: "img.example" })
+
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("não existe (404)")
+}
+
+test "erro de download com host e status preenche os parâmetros da frase" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.path_text = "https://img.example/quebrado.png"
+    mudae_crop.app.submit_path_text(mut s)
+    let gen: u64 = match s.tile {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    let failed = mudae_crop.app.ImportOutcome.Failed {
+        generation: gen,
+        error: .DownloadStatus,
+        detail: "",
+        link_error: .Some(.HttpStatus { status: 500u32, host: "img.example" }),
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, move failed)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("500")
+    assert text.contains("img.example")
+    assert !text.contains("{host}")
+    assert !text.contains("{status}")
 }

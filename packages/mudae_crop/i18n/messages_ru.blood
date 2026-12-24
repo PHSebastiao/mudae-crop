@@ -640,5 +640,6 @@ priv fn ru(key: Key) -> str {
         .ImportStageRendering => "Рендер предпросмотра…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "вставленное изображение",
+        .ImportStageDownloading => "Скачивание по ссылке…",
     }
 }

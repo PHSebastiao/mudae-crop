@@ -640,5 +640,6 @@ priv fn es(key: Key) -> str {
         .ImportStageRendering => "Renderizando vista previa…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "imagen pegada",
+        .ImportStageDownloading => "Descargando enlace…",
     }
 }

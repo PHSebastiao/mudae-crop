@@ -15,7 +15,15 @@ pub fn import_key(error: mudae_crop.import.ImportError) -> Key {
         .Corrupt => .ImportCorrupt,
         .Empty => .ImportEmpty,
         .ReadFailed => .AppReadFailed,
-        .LinkLater => .ImportLinkLater,
+        .DownloadInvalid => .DownloadInvalidUrl,
+        .DownloadNotFound => .DownloadNotFound,
+        .DownloadForbidden => .DownloadForbidden,
+        .DownloadStatus => .DownloadHttpStatus,
+        .DownloadTooLarge => .DownloadTooLarge,
+        .DownloadCancelled => .DownloadCancelled,
+        .DownloadUnreachable => .DownloadUnreachable,
+        .DownloadTruncated => .DownloadFailed,
+        .DownloadFailed => .DownloadFailed,
         .PasteEmpty => .ImportPasteEmpty,
     }
 }
@@ -25,6 +33,30 @@ pub fn import_stage_key(stage: u8) -> Key {
     match stage {
         1u8 => .ImportStageDecoding,
         2u8 => .ImportStageRendering,
+        3u8 => .ImportStageDownloading,
         _ => .ImportStageReading,
+    }
+}
+
+// --- HTTP pelo curl (issue #60) ---
+/// Frase completa de um erro de download, com os parâmetros que a chave
+/// pede (`{host}`, `{status}`, `{detail}`) já preenchidos a partir do
+/// `NetError` — sem isso o placeholder apareceria cru na tela.
+pub fn download_ref(error: mudae_crop.net.NetError) -> TextRef {
+    match error.clone() {
+        .InvalidUrl => TextRef.new(.DownloadInvalidUrl),
+        .TooManyRedirects { .. } => TextRef.new(.DownloadFailed),
+        .NotFound { .. } => TextRef.new(.DownloadNotFound),
+        .Forbidden { host } => TextRef.new(.DownloadForbidden).text("host", host.clone()),
+        .HttpStatus { status, host } => TextRef.new(.DownloadHttpStatus)
+            .text("host", host.clone())
+            .uint("status", status.to_u64()),
+        .TooLarge => TextRef.new(.DownloadTooLarge),
+        .Cancelled => TextRef.new(.DownloadCancelled),
+        .Truncated { .. } => TextRef.new(.DownloadFailed),
+        .Unreachable { host } => TextRef.new(.DownloadUnreachable).text("host", host.clone()),
+        .Failed { host, detail } => TextRef.new(.DownloadFailedHost)
+            .text("host", host.clone())
+            .text("detail", detail.clone()),
     }
 }

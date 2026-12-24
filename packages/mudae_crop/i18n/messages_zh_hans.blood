@@ -640,5 +640,6 @@ priv fn zh_hans(key: Key) -> str {
         .ImportStageRendering => "正在渲染预览…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "粘贴的图片",
+        .ImportStageDownloading => "正在下载链接…",
     }
 }

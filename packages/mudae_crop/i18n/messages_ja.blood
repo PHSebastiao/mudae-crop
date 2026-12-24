@@ -640,5 +640,6 @@ priv fn ja(key: Key) -> str {
         .ImportStageRendering => "プレビューをレンダリング中…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "貼り付けた画像",
+        .ImportStageDownloading => "リンクをダウンロード中…",
     }
 }

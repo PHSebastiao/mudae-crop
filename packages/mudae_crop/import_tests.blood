@@ -132,11 +132,15 @@ test "barra de caminho aceita aspas e <> e separa link de rede do local" {
         _ => assert false,
     }
     match mudae_crop.import.classify_path_input("<https://example.com/a.png>") {
-        .LinkLater => {},
+        .Link { url } => assert url == "https://example.com/a.png",
         _ => assert false,
     }
     match mudae_crop.import.classify_path_input("https://example.com/a.png") {
-        .LinkLater => {},
+        .Link { url } => assert url == "https://example.com/a.png",
+        _ => assert false,
+    }
+    match mudae_crop.import.classify_path_input("HTTP://example.com/a.png") {
+        .Link { url } => assert url == "HTTP://example.com/a.png",
         _ => assert false,
     }
     assert mudae_crop.import.classify_path_input("   ") is .Empty

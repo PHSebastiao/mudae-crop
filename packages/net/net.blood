@@ -1,13 +1,31 @@
-/// `mudae_crop.net`: protocolo HTTP puro sobre o serviço `Http` (spec §9).
+/// `mudae_crop.net`: montagem de pedidos e leitura de respostas HTTP sobre
+/// o serviço `Http` deste pacote, implementado pelo curl em `mudae_crop.os`
+/// (spec §4 e §9, issue #60).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 5: `Request`/`Response`, montagem e leitura de cabeçalhos, progresso,
-///   teto de 30 MB e cancelamento pelo `CancelToken` (O6, §9);
-/// - Etapa 5: camada padrão do `curl` do sistema atrás de `mudae_crop.os.Http`,
-///   com configuração por stdin e respostas gravadas nos testes;
-/// - Etapa 5: download de links colados com detecção por conteúdo (O4, O5).
+/// Este pacote é a política; o transporte (o `curl` do sistema) é a camada
+/// `os`. Aqui mora o que a spec manda conferir antes e depois de cada salto:
 ///
-/// Declara `caps: []`; quem executa o `curl` é `mudae_crop.os`.
+/// - só `http`/`https`, inclusive nos redirecionamentos, no máximo 5;
+/// - o teto de 30 MB (`MAX_BYTES`, o mesmo de `core.MAX_SOURCE_BYTES`) é
+///   passado ao transporte, que o cobra **enquanto os bytes chegam** — e
+///   conferido de novo sobre o corpo recebido, com o `Content-Length`
+///   comparando o que devia ter chegado;
+/// - valores com quebra de linha são recusados antes de montar o pedido
+///   (a recusa final, no quoting do curl, é da camada `os`);
+/// - cancelar é do `CancelToken` compartilhado: o transporte encerra o
+///   processo e esta camada devolve `NetError.Cancelled`;
+/// - 404, 403 e os demais status viram erro nomeado com o host, para a
+///   tela traduzir perto de onde aconteceu, nunca texto cru.
+///
+/// Redirect é seguido aqui, um salto por vez, para cada destino ser
+/// conferido. `303` (e `301`/`302` de um POST) vira GET sem corpo;
+/// `307`/`308` repetem método e corpo. A resolução de `Location`
+/// relativo cobre caminho absoluto, `//host`, caminho relativo simples
+/// e query — segmentos `.`/`..` não são normalizados (um destino assim
+/// continua uma URL http(s) válida para o curl resolver).
+///
+/// Declara `caps: []`: nem disco, nem processo, nem rede — tudo pelo
+/// serviço `os.Http`, que em teste é uma camada de respostas gravadas.
 namespace mudae_crop.net
 
 /// Método HTTP usado nas chamadas do app (spec §9 e §10).
@@ -18,7 +36,541 @@ pub enum Method {
     Put
 }
 
-/// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
+/// Teto de corpo por download, em bytes: 30 × 1024 × 1024, o mesmo teto
+/// de origem de `mudae_crop.core.MAX_SOURCE_BYTES` (spec §9, O6).
+pub const MAX_BYTES: u64 = 30u64 * 1024u64 * 1024u64
+
+/// Máximo de redirecionamentos seguidos num download (spec §9).
+pub const MAX_REDIRECTS: u64 = 5u64
+
+/// Cabeçalho de pedido ou de resposta.
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// Pedido montado pela `net` (ou pela tela, para um GET simples).
+@derive(Eq, Show)
+pub struct Request {
+    pub method: Method
+    pub url: str
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+    /// Caminho do curl e pasta temporária já resolvidos (ver `HttpRequest`).
+    pub curl_program: str
+    pub temp_dir: str
+}
+
+/// Resposta final, depois dos redirects: status, cabeçalhos, corpo e a
+/// URL de onde o corpo realmente veio.
+@derive(Eq, Show)
+pub struct Response {
+    pub status: u32
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+    pub final_url: str
+}
+
+/// Erros do download como códigos pequenos; a tradução para chave de
+/// idioma mora no app (`mudae_crop.i18n`), nunca texto cru na tela.
+@derive(Eq, Show)
+pub enum NetError {
+    /// URL que não é http(s) válida (sem host, com espaço/quebra de linha).
+    InvalidUrl
+    /// Passou de 5 redirecionamentos.
+    TooManyRedirects { host: str }
+    /// O servidor respondeu 404.
+    NotFound { host: str }
+    /// O servidor respondeu 403.
+    Forbidden { host: str }
+    /// Outro status que não é sucesso nem redirect seguido.
+    HttpStatus { status: u32, host: str }
+    /// O corpo passou do teto durante a leitura.
+    TooLarge
+    /// Cancelado pelo `CancelToken`; nenhum corpo parcial é devolvido.
+    Cancelled
+    /// O corpo chegou menor que o `Content-Length` anunciado.
+    Truncated { host: str }
+    /// Não deu para alcançar o servidor.
+    Unreachable { host: str }
+    /// Falha do transporte ou do processo, com o detalhe curto vindo dele
+    /// (nunca a configuração do curl, onde moram credenciais).
+    Failed { host: str, detail: str }
+}
+
+/// Um cabeçalho HTTP nomeado (pedido ou resposta).
+@derive(Eq, Show)
+pub struct HttpHeader {
+    pub name: str
+    pub value: str
+}
+
+/// Pedido de um único salto HTTP: sem seguir redirecionamento (a política
+/// de redirects, teto e erros mora em `mudae_crop.net`).
+@derive(Eq, Show)
+pub struct HttpRequest {
+    pub method: str
+    pub url: str
+    pub headers: Vec<HttpHeader>
+    pub body: Vec<u8>
+    /// Teto de bytes do corpo contado durante a leitura; 0 = sem teto
+    /// nesta camada (a `net` sempre passa o teto dela).
+    pub max_bytes: u64
+    /// Caminho absoluto do `curl` resolvido por quem chamou na thread da
+    /// janela (o `which` e a pasta temporária leem o ambiente, que não é
+    /// alcançável de dentro da tarefa). Vazio = a camada viva procura nos
+    /// caminhos de sistema conhecidos.
+    pub curl_program: str
+    /// Pasta temporária para os arquivos de cabeçalhos/corpo; vazia = "."
+    pub temp_dir: str
+}
+
+/// Resposta de um salto: status, cabeçalhos crus e o corpo inteiro.
+@derive(Eq, Show)
+pub struct HttpResponse {
+    pub status: u32
+    pub headers: Vec<HttpHeader>
+    pub body: Vec<u8>
+}
+
+/// Erro do transporte. Nunca carrega a configuração do curl (onde moram
+/// credenciais): só código de saída e a primeira linha do erro do curl.
+@derive(Eq, Show)
+pub enum HttpError {
+    /// A pessoa/ a tarefa cancelou; o processo foi encerrado.
+    Cancelled
+    /// O corpo passou do teto durante a leitura.
+    TooLarge { limit: u64 }
+    /// URL/cabeçalho inválido recusado antes de entrar na configuração.
+    InvalidConfig { message: str }
+    /// Não deu para alcançar o servidor (DNS, conexão, tempo).
+    Unreachable { message: str }
+    /// CLI, processo ou leitura falhou.
+    Failed { message: str }
+}
+
+/// Progresso de um envio, compartilhado entre threads: quem baixa escreve,
+/// quem mostra (a janela) lê. `total == 0` quer dizer "ainda não sei"
+/// (sem `Content-Length` conhecido). Os três contadores são handles
+/// `Shared<Atomic>`; `share` cria outra alça para a mesma célula e cada
+/// alça se solta com `release`.
+pub struct ProgressSlot {
+    received: std.sync.Shared<std.sync.Atomic<u64>>
+    total: std.sync.Shared<std.sync.Atomic<u64>>
+    finished: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+/// Sinal de cancelamento compartilhado entre threads; quem pede o
+/// cancelamento chama `cancel`, o transporte confere a cada leitura.
+pub struct CancelToken {
+    flag: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+/// Envia um pedido HTTP num único salto, reportando o progresso e
+/// obedecendo ao cancelamento. A camada padrão é o curl do sistema,
+/// em `mudae_crop.os` (`Http.Live`), que precisa só de processo e
+/// filesystem: por isso o programa e a pasta temporária já resolvidos
+/// viajam no pedido — quem os resolve (com o ambiente) é a thread da
+/// janela, nunca a tarefa.
+///
+/// Os tipos e o serviço moram aqui, e não em `os`, porque o compilador
+/// só deixa um pacote depender de outro declarando as capabilities dele:
+/// com o serviço em `os`, a `net` teria de declarar `.Env/.Fs/.Process`,
+/// contra a tabela da spec §4 ("`net`: nenhuma"). A implementação — esta
+/// sim, com processo — continua sendo da camada `os`.
+pub shareable service Http {
+    fn send(req: HttpRequest, progress: ProgressSlot, stop: CancelToken) -> HttpResponse fails { HttpError };
+}
+
+pub fn ProgressSlot.new() -> ProgressSlot {
+    ProgressSlot {
+        received: std.sync.Shared.new_atomic<u64>(0u64),
+        total: std.sync.Shared.new_atomic<u64>(0u64),
+        finished: std.sync.Shared.new_atomic<u64>(0u64),
+    }
+}
+
+pub fn ProgressSlot.share(slot: ProgressSlot) -> ProgressSlot {
+    ProgressSlot {
+        received: std.sync.Shared.share(slot.received),
+        total: std.sync.Shared.share(slot.total),
+        finished: std.sync.Shared.share(slot.finished),
+    }
+}
+
+pub fn ProgressSlot.release(move slot: ProgressSlot) {
+    let ProgressSlot { received, total, finished } = move slot
+    std.sync.Shared.release_atomic<u64>(move received)
+    std.sync.Shared.release_atomic<u64>(move total)
+    std.sync.Shared.release_atomic<u64>(move finished)
+}
+
+pub fn ProgressSlot.report(slot: ProgressSlot, received: u64, total: u64) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(slot.received, |a: std.sync.Atomic<u64>| -> () {
+        a.store(received, std.sync.Ordering.Release)
+    })
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(slot.total, |a: std.sync.Atomic<u64>| -> () {
+        a.store(total, std.sync.Ordering.Release)
+    })
+}
+
+pub fn ProgressSlot.mark_finished(slot: ProgressSlot) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(slot.finished, |a: std.sync.Atomic<u64>| -> () {
+        a.store(1u64, std.sync.Ordering.Release)
+    })
+}
+
+pub fn ProgressSlot.is_finished(slot: ProgressSlot) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(slot.finished, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    }) == 1u64
+}
+
+pub fn ProgressSlot.received(slot: ProgressSlot) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(slot.received, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+pub fn ProgressSlot.total(slot: ProgressSlot) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(slot.total, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+pub fn CancelToken.new() -> CancelToken {
+    CancelToken { flag: std.sync.Shared.new_atomic<u64>(0u64) }
+}
+
+pub fn CancelToken.share(token: CancelToken) -> CancelToken {
+    CancelToken { flag: std.sync.Shared.share(token.flag) }
+}
+
+pub fn CancelToken.release(move token: CancelToken) {
+    let CancelToken { flag } = move token
+    std.sync.Shared.release_atomic<u64>(move flag)
+}
+
+pub fn CancelToken.cancel(token: CancelToken) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(token.flag, |a: std.sync.Atomic<u64>| -> () {
+        a.store(1u64, std.sync.Ordering.Release)
+    })
+}
+
+pub fn CancelToken.is_cancelled(token: CancelToken) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(token.flag, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    }) == 1u64
+}
+
+
+/// Marca do esqueleto original: `true` enquanto o pacote é só estrutura.
+/// Mantida porque os testes do app a citam; o comportamento real é
+/// `download`/`download_get` abaixo.
 pub fn skeleton_ready() -> bool {
     true
+}
+
+pub fn Request.new(method: Method, url: str) -> Request {
+    Request { method, url: url.clone(), headers: [], body: [], curl_program: "", temp_dir: "" }
+}
+
+pub fn Request.get(url: str) -> Request {
+    Request.new(.Get, url)
+}
+
+/// Acrescenta um cabeçalho ao pedido. Valor com quebra de linha é
+/// recusado na hora do envio (`download`), não aqui.
+pub fn Request.with_header(move req: Request, move name: str, move value: str) -> Request {
+    req.headers.push(Header { name, value })
+    req
+}
+
+priv fn method_name(method: Method) -> str {
+    match method {
+        .Get => "GET",
+        .Post => "POST",
+        .Put => "PUT",
+    }
+}
+
+priv fn ascii_lower_into(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push(std.text.from_scalar(c + 32u32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+/// Esquema da URL em minúsculas (`http`/`https`), ou `""` quando não há
+/// `://` nenhum.
+pub fn url_scheme(url: str) -> str {
+    let at: u64 = try {
+        url.find("://")?
+    } catch {
+        std.NotFound { .. } => return ""
+    }
+    ascii_lower_into(url[0..at].clone())
+}
+
+/// Autoridade da URL (host com porta, sem userinfo), ou `""` sem ela.
+pub fn url_authority(url: str) -> str {
+    let at: u64 = try {
+        url.find("://")?
+    } catch {
+        std.NotFound { .. } => return ""
+    }
+    let rest: str = url[at + 3u64..url.len()].clone()
+    let end: u64 = rest.len()
+    let i: u64 = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    let authority: str = rest[0..end].clone()
+    let at_sign: u64 = try {
+        authority.find("@")?
+    } catch {
+        std.NotFound { .. } => return authority
+    }
+    authority[at_sign + 1u64..authority.len()].clone()
+}
+
+/// Host legível para as mensagens (sem porta nem userinfo).
+pub fn host_of(url: str) -> str {
+    let authority: str = url_authority(url)
+    if authority.starts_with("[") {
+        // IPv6 entre colchetes: o host vai até o `]`.
+        let close: u64 = try {
+            authority.find("]")?
+        } catch {
+            std.NotFound { .. } => return authority
+        }
+        return authority[0..close + 1u64].clone()
+    }
+    let colon: u64 = try {
+        authority.find(":")?
+    } catch {
+        std.NotFound { .. } => return authority
+    }
+    authority[0..colon].clone()
+}
+
+/// A URL é um destino http(s) aceitável: esquema certo, host presente e
+/// nenhum caractere de controle/espaço — quebra de linha aqui seria
+/// injeção de diretiva na configuração do curl.
+pub fn is_http_url(url: str) -> bool {
+    let scheme: str = url_scheme(url)
+    if scheme != "http" && scheme != "https" { return false }
+    if host_of(url).len() == 0u64 { return false }
+    if url.contains("\n") || url.contains("\r") || url.contains(" ") || url.contains("\"") { return false }
+    true
+}
+
+/// Origem `esquema://autoridade` de uma URL, para resolver redirects.
+pub fn origin_of(url: str) -> str {
+    let scheme: str = url_scheme(url)
+    let authority: str = url_authority(url)
+    if scheme.len() == 0u64 || authority.len() == 0u64 { return "" }
+    "$scheme://$authority"
+}
+
+/// Resolve um `Location` possivelmente relativo contra a URL atual.
+/// `None` quando a base não é http(s) reconhecível.
+pub fn resolve_redirect(base: str, location: str) -> Option<str> {
+    let loc: str = location.trim().clone()
+    if loc.len() == 0u64 { return .None }
+    if loc.contains("://") { return .Some(loc) }
+    let origin: str = origin_of(base)
+    if origin.len() == 0u64 { return .None }
+    if loc.starts_with("//") {
+        return .Some("${url_scheme(base)}:$loc")
+    }
+    if loc.starts_with("/") {
+        return .Some("$origin$loc")
+    }
+    if loc.starts_with("?") {
+        // Mesma página, outra query: corta a query atual da base.
+        let q: u64 = try {
+            base.find("?")?
+        } catch {
+            std.NotFound { .. } => return .Some("$base$loc")
+        }
+        return .Some("${base[0..q].clone()}$loc")
+    }
+    // Caminho relativo: vale o diretório do caminho atual.
+    let after: str = base[origin.len()..base.len()].clone()
+    let slash: u64 = try {
+        after.rfind("/")?
+    } catch {
+        std.NotFound { .. } => return .Some("$origin/$loc")
+    }
+    .Some("$origin${after[0..slash + 1u64].clone()}$loc")
+}
+
+/// Primeiro cabeçalho com esse nome (sem distinção de maiúsculas).
+pub fn response_header(headers: Vec<Header>, name: str) -> Option<str> {
+    let want: str = ascii_lower_into(name)
+    for h in headers.view_of() {
+        if ascii_lower_into(h.name.clone()) == want { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// `Content-Length` dos cabeçalhos da resposta; `None` quando ausente ou
+/// quando o valor não é um número.
+pub fn content_length(headers: Vec<Header>) -> Option<u64> {
+    match response_header(headers, "content-length") {
+        .Some(value) => {
+            try {
+                .Some(std.num.parse_u64(value.trim())?)
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn to_os_headers(headers: Vec<Header>) -> Vec<HttpHeader> {
+    let out: Vec<HttpHeader> = []
+    for h in headers.view_of() {
+        out.push(HttpHeader { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+priv fn from_os_headers(headers: Vec<HttpHeader>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers.view_of() {
+        out.push(Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+priv fn map_transport_error(error: HttpError, url: str) -> NetError {
+    match error {
+        .Cancelled => .Cancelled,
+        .TooLarge { .. } => .TooLarge,
+        .InvalidConfig { .. } => .InvalidUrl,
+        .Unreachable { .. } => .Unreachable { host: host_of(url) },
+        .Failed { message } => .Failed { host: host_of(url), detail: message.clone() },
+    }
+}
+
+/// Valor de configuração com quebra de linha é recusado antes do envio.
+priv fn config_values_ok(url: str, headers: Vec<Header>) -> bool {
+    if url.contains("\n") || url.contains("\r") { return false }
+    for h in headers.view_of() {
+        if h.name.contains("\n") || h.name.contains("\r") || h.value.contains("\n") || h.value.contains("\r") {
+            return false
+        }
+    }
+    true
+}
+
+/// Baixa `req` seguindo redirects (no máximo `MAX_REDIRECTS`, só destinos
+/// http/https), com o teto `max_bytes` cobrado pelo transporte durante a
+/// leitura e o cancelamento pelo token compartilhado. `0` em `max_bytes`
+/// usa `MAX_BYTES`.
+pub fn download(
+    move req: Request,
+    max_bytes: u64,
+    progress: ProgressSlot,
+    stop: CancelToken,
+) -> Response needs { Http } fails { NetError } {
+    let limit: u64 = if max_bytes == 0u64 { MAX_BYTES } else { max_bytes }
+    if !is_http_url(req.url) || !config_values_ok(req.url.clone(), req.headers.clone()) {
+        fail .InvalidUrl
+    }
+    let Request { method, url, headers, body, curl_program, temp_dir } = move req
+    let current_url: str = url.clone()
+    let current_method: Method = method
+    let current_body: Vec<u8> = body.clone()
+    let hops: u64 = 0u64
+    loop {
+        if CancelToken.is_cancelled(stop) { fail .Cancelled }
+        if !is_http_url(current_url.clone()) {
+            fail .InvalidUrl
+        }
+        let host: str = host_of(current_url.clone())
+        let os_req = HttpRequest {
+            method: method_name(current_method),
+            url: current_url.clone(),
+            headers: to_os_headers(headers),
+            body: current_body.clone(),
+            max_bytes: limit,
+            curl_program: curl_program.clone(),
+            temp_dir: temp_dir.clone(),
+        }
+        let hop: HttpResponse = try {
+            Http.send(os_req, progress, stop)?
+        } catch {
+            e => fail map_transport_error(e, current_url.clone()),
+        }
+        let status: u32 = hop.status
+        let resp_headers: Vec<Header> = from_os_headers(hop.headers.clone())
+        let is_redirect = status == 301u32 || status == 302u32 || status == 303u32 || status == 307u32 || status == 308u32
+        if is_redirect {
+            match response_header(resp_headers.clone(), "location") {
+                .Some(location) => {
+                    if hops >= MAX_REDIRECTS {
+                        fail .TooManyRedirects { host }
+                    }
+                    let next: str = match resolve_redirect(current_url.clone(), location) {
+                        .Some(value) => value,
+                        .None => fail .InvalidUrl,
+                    }
+                    if !is_http_url(next.clone()) {
+                        fail .InvalidUrl
+                    }
+                    hops += 1u64
+                    current_url = next
+                    if status == 303u32 || ((status == 301u32 || status == 302u32) && current_method is .Post) {
+                        current_method = .Get
+                        current_body = []
+                    }
+                    continue
+                },
+                .None => fail .HttpStatus { status, host },
+            }
+        }
+        if status == 404u32 { fail .NotFound { host } }
+        if status == 403u32 { fail .Forbidden { host } }
+        if status < 200u32 || status >= 300u32 {
+            fail .HttpStatus { status, host }
+        }
+        match content_length(resp_headers.clone()) {
+            .Some(expected) => {
+                if hop.body.len() < expected {
+                    fail .Truncated { host }
+                }
+            },
+            .None => {}
+        }
+        return Response {
+            status,
+            headers: resp_headers,
+            body: hop.body.clone(),
+            final_url: current_url.clone(),
+        }
+    }
+}
+
+/// GET simples com o teto da spec (§9): importar por link.
+pub fn download_get(
+    url: str,
+    progress: ProgressSlot,
+    stop: CancelToken,
+) -> Response needs { Http } fails { NetError } {
+    download(move Request.get(url), MAX_BYTES, progress, stop)?
 }

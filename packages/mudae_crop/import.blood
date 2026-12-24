@@ -8,7 +8,7 @@
 /// quadro dele depende do `ffmpeg` da etapa de vídeo (A5): por ora vira
 /// `ImportError.VideoKind`, um bloco de erro traduzido — nunca derruba o app.
 /// O link de rede entra no mesmo ponto em que a barra de caminho o reconhece
-/// (issue #60, HTTP).
+/// (issue #60): a tarefa baixa pelo `net` e entrega os bytes aqui.
 namespace mudae_crop.import
 
 /// Formatos reconhecidos pelo conteúdo (O5): PNG, JPG, GIF, WebP, APNG, MP4,
@@ -46,8 +46,24 @@ pub enum ImportError {
     Empty
     /// O arquivo não pôde ser lido (caminho inexistente, permissão…).
     ReadFailed
-    /// Link de rede na barra: entra com o ticket de HTTP (#60).
-    LinkLater
+    /// Link que não é http(s) válido ou tem quebra de linha.
+    DownloadInvalid
+    /// O servidor respondeu 404 ao link.
+    DownloadNotFound
+    /// O servidor respondeu 403 ao link.
+    DownloadForbidden
+    /// Outro status de erro do servidor ao link.
+    DownloadStatus
+    /// O download passou de 30 MB no meio do corpo.
+    DownloadTooLarge
+    /// Download cancelado pela pessoa.
+    DownloadCancelled
+    /// Não deu para alcançar o servidor do link.
+    DownloadUnreachable
+    /// O corpo veio menor que o anunciado.
+    DownloadTruncated
+    /// Falha de download sem nome melhor (detalhe no bloco).
+    DownloadFailed
     /// Colar não trouxe imagem, arquivos nem caminho legível.
     PasteEmpty
 }
@@ -227,13 +243,12 @@ pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, 
 }
 
 /// O que a barra de caminho aceita (O4): caminho local, com aspas e `<>`
-/// ao redor tolerados. Link de rede é reconhecido aqui e recusado com a
-/// chave própria — a entrada dele é o ticket de HTTP (#60), que vai
-/// baixar para a mesma fila de tarefas antes de chamar
-/// `prepare_first_frame` com os bytes baixados.
+/// ao redor tolerados. Link de rede vira `.Link` com a URL já limpa: a
+/// tarefa baixa pelo `net` (progresso e cancelamento) e chama
+/// `prepare_first_frame` com os bytes baixados, como qualquer origem.
 pub enum PathInput {
     Local { path: str }
-    LinkLater
+    Link { url: str }
     Empty
 }
 
@@ -252,7 +267,7 @@ pub fn classify_path_input(raw: str) -> PathInput {
     if text.is_empty() { return .Empty }
     if text.starts_with("http://") || text.starts_with("https://")
         || text.starts_with("HTTP://") || text.starts_with("HTTPS://") {
-        return .LinkLater
+        return .Link { url: text }
     }
     .Local { path: text }
 }
