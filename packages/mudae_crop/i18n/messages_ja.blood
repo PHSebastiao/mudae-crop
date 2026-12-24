@@ -773,5 +773,7 @@ priv fn ja(key: Key) -> str {
         .UxSpotlightBtn => "スポットライト",
         .UxGifTrimLabel => "範囲",
         .UxGifSpeedLabel => "速度",
+        .UxBadgeUploadFailed => "送信失敗",
+        .UxWaifuGifNote => "waifu2x は GIF には適用されません",
     }
 }

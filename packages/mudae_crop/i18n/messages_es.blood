@@ -773,5 +773,7 @@ priv fn es(key: Key) -> str {
         .UxSpotlightBtn => "Destacar",
         .UxGifTrimLabel => "Tramo",
         .UxGifSpeedLabel => "Velocidad",
+        .UxBadgeUploadFailed => "envío fallido",
+        .UxWaifuGifNote => "waifu2x no se aplica al GIF",
     }
 }

@@ -773,5 +773,7 @@ priv fn ru(key: Key) -> str {
         .UxSpotlightBtn => "В фокусе",
         .UxGifTrimLabel => "Отрезок",
         .UxGifSpeedLabel => "Скорость",
+        .UxBadgeUploadFailed => "ошибка отправки",
+        .UxWaifuGifNote => "waifu2x не применяется к GIF",
     }
 }

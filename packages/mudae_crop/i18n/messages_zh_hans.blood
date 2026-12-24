@@ -773,5 +773,7 @@ priv fn zh_hans(key: Key) -> str {
         .UxSpotlightBtn => "突出显示",
         .UxGifTrimLabel => "片段",
         .UxGifSpeedLabel => "速度",
+        .UxBadgeUploadFailed => "发送失败",
+        .UxWaifuGifNote => "waifu2x 不适用于 GIF",
     }
 }

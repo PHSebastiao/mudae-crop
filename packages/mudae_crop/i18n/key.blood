@@ -777,6 +777,8 @@ pub enum Key {
     UxSpotlightBtn,
     UxGifTrimLabel,
     UxGifSpeedLabel,
+    UxBadgeUploadFailed,
+    UxWaifuGifNote,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1553,5 +1555,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UxSpotlightBtn)
     keys.push(Key.UxGifTrimLabel)
     keys.push(Key.UxGifSpeedLabel)
+    keys.push(Key.UxBadgeUploadFailed)
+    keys.push(Key.UxWaifuGifNote)
     keys
 }
