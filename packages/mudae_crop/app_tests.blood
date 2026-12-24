@@ -138,7 +138,7 @@ test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
 
     // Doze atalhos na tela vazia: Ctrl+O/V, espaço (issue #49), Ctrl+S (#48),
     // Ctrl+Enter de envio (#62) e os sete da prancheta (#54).
-    assert w.slab.v.decl.keys.len() == 12u64
+    assert w.slab.v.decl.keys.len() == 16u64
     w.input_with(
         mut state,
         .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } },

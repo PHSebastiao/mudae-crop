@@ -504,6 +504,26 @@ pub enum Key {
     ShortcutsShift,
     ShortcutsAltKey,
     ShortcutsAlt,
+    // --- configurações, atalhos e tour (issue #65) ---
+    SettingsReducedMotionLabel,
+    SettingsReducedMotionHint,
+    ShortcutsBoardSection,
+    ShortcutsUndoKey,
+    ShortcutsUndo,
+    ShortcutsRedoKey,
+    ShortcutsRedo,
+    ShortcutsFitKey,
+    ShortcutsFit,
+    ShortcutsTabsKey,
+    ShortcutsTabs,
+    ShortcutsRemoveKey,
+    ShortcutsRemove,
+    TourSkip,
+    TourProgress,
+    TourPathTitle,
+    TourPathBody,
+    TourBoardTitle,
+    TourBoardBody,
     UpdateTitle,
     UpdateOpenReleases,
     UpdateNotes,
@@ -1421,5 +1441,25 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ApplyAllSize)
     keys.push(Key.ApplyAllConfirm)
     keys.push(Key.ApplyAllNote)
+    // --- configurações, atalhos e tour (issue #65) ---
+    keys.push(Key.SettingsReducedMotionLabel)
+    keys.push(Key.SettingsReducedMotionHint)
+    keys.push(Key.ShortcutsBoardSection)
+    keys.push(Key.ShortcutsUndoKey)
+    keys.push(Key.ShortcutsUndo)
+    keys.push(Key.ShortcutsRedoKey)
+    keys.push(Key.ShortcutsRedo)
+    keys.push(Key.ShortcutsFitKey)
+    keys.push(Key.ShortcutsFit)
+    keys.push(Key.ShortcutsTabsKey)
+    keys.push(Key.ShortcutsTabs)
+    keys.push(Key.ShortcutsRemoveKey)
+    keys.push(Key.ShortcutsRemove)
+    keys.push(Key.TourSkip)
+    keys.push(Key.TourProgress)
+    keys.push(Key.TourPathTitle)
+    keys.push(Key.TourPathBody)
+    keys.push(Key.TourBoardTitle)
+    keys.push(Key.TourBoardBody)
     keys
 }

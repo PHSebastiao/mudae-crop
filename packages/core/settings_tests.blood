@@ -24,6 +24,7 @@ priv fn full_settings() -> mudae_crop.core.Settings {
         skipped_update_version: "0.2.0",
         tour_seen: true,
         editor_tour_seen: true,
+        reduced_motion: true,
     }
 }
 
