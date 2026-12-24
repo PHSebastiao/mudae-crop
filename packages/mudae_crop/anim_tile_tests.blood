@@ -379,6 +379,8 @@ test "estimativa do vídeo segue os quadros da taxa corrente" {
 
 test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 2)" {
     let s = ready_anim_state()
+    // AnimReady no bloco ativo promove a sessao para GIF sozinho.
+    assert s.export_format is .Gif
     match mudae_crop.app.active_tile(s) {
         .Some(tile) => assert mudae_crop.app.gif_export_ok(tile),
         .None => assert false,
@@ -398,4 +400,7 @@ test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 
         source_pixels: Vec.filled(64u64, 200u8),
     })
     assert s.export_format is .Png
+    // Reativar o bloco GIF promove a sessao de novo (issue #84 rodada 3).
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert s.export_format is .Gif
 }

@@ -902,6 +902,16 @@ pub fn activate_tile(mut s: State, index: u64) {
         let _ = exit_spotlight(mut s)
         s.active = index
         s.pal_snapshot = .None
+        // Bloco animado ativado: o formato da sessão passa a GIF (issue
+        // #84 rodada 2/3); o segmentado ainda permite voltar para PNG.
+        match active_tile(s) {
+            .Some(tile) => {
+                if gif_export_ok(tile) {
+                    s.export_format = .Gif
+                }
+            },
+            .None => {}
+        }
     }
     // O formato GIF da sessão só vale num GIF animado ativo (rodada 2):
     // trocou para uma parada, o segmentado volta para PNG sozinho.
@@ -3848,6 +3858,9 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             ffmpeg: "",
                             ffprobe: "",
                         })
+                        if idx == s.active && gif_export_ok(tile) {
+                            s.export_format = .Gif
+                        }
                     }
                 },
                 .VideoReady { merged, fps_milli, source_fps_milli, duration_ms, start_ms, path, ffmpeg, ffprobe, .. } => {
