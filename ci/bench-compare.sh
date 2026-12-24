@@ -26,6 +26,12 @@
 #
 # Sem revisão anterior com o esqueleto (primeiro commit da branch), gera o
 # baseline inicial e avisa; o compare passa a ser exigido nos próximos pushes.
+#
+# Blood 0.0.21 (issue #74): `blood bench` sem alvo posicional não roda bench
+# nenhum e sai com código 1 ("8 other matching benchmarks were not run") —
+# no 0.0.19 o bench pelado media o workspace inteiro. Por isso os alvos do
+# harness são derivados de packages/*/bench.blood (assinatura exata, sem
+# `needs`) e passados como NAMEs posicionais nas três invocações.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -118,6 +124,23 @@ parallel_rows() {
     fi
 }
 
+# Alvos do harness do `blood bench` na árvore $1: namespace + nome de cada
+# `pub fn bench_*(mut b: std.perf.Bencher) -> u64` sem `needs` (os com
+# `needs { Tasks }` são medidos pelo driver packages/bench_tasks, #73).
+# Lista vazia => invocação pelada (comportamento anterior ao Blood 0.0.21).
+bench_targets_for() {
+    local dir=$1 f ns line name
+    for f in "$dir"/packages/*/bench.blood; do
+        [ -f "$f" ] || continue
+        ns=$(sed -n 's/^namespace //p' "$f" | head -n 1)
+        [ -n "$ns" ] || continue
+        while IFS= read -r line; do
+            name=$(printf '%s' "$line" | sed -n 's/.*fn \(bench_[A-Za-z0-9_]*\).*/\1/p')
+            [ -n "$name" ] && printf '%s.%s\n' "$ns" "$name"
+        done < <(grep -E '^pub fn bench_[A-Za-z0-9_]*\(mut b: std\.perf\.Bencher\) -> u64 \{' "$f" | grep -v 'needs' || true)
+    done
+}
+
 # Funde as linhas do driver paralelo no envelope JSONL de $1 (última
 # linha), traduzindo `BenchReport` para o formato de row do `--save`
 # (`name/ck/ips/batch_ns/median_ns/p95_ns/insts/...`). Sem hardware
@@ -188,12 +211,16 @@ measure_pair() {
         if [ -f package.lock ]; then
             "$blood_bin" pkg fetch
         fi
-        "$blood_bin" bench --samples "$samples" --hw --save "$base_i"
+        targets=$(bench_targets_for "$prev_dir")
+        # shellcheck disable=SC2086
+        "$blood_bin" bench $targets --samples "$samples" --hw --save "$base_i"
     ); then
         return 1
     fi
     compare_rc=0
-    "$blood_bin" bench --samples "$samples" --compare "$base_i" --save "$cur_i" || compare_rc=$?
+    targets=$(bench_targets_for "$root")
+    # shellcheck disable=SC2086
+    "$blood_bin" bench $targets --samples "$samples" --compare "$base_i" --save "$cur_i" || compare_rc=$?
     parallel_rows "$prev_dir" "$baseline_parallel"
     merge_parallel_rows "$base_i" "$baseline_parallel"
     parallel_rows "$root" "$current_parallel" strict
@@ -241,7 +268,9 @@ if has_previous_skeleton; then
                 if [ -f package.lock ]; then
                     "$blood_bin" pkg fetch
                 fi
-                "$blood_bin" bench --samples "$samples" --hw --save "$current"
+                targets=$(bench_targets_for "$root")
+                # shellcheck disable=SC2086
+                "$blood_bin" bench $targets --samples "$samples" --hw --save "$current"
                 exit 0
             fi
             echo "::warning title=blood bench::par de confirmação $attempt não mediu; julgando com os ${#pair_files[@]} arquivos já medidos"
@@ -296,7 +325,9 @@ if has_previous_skeleton; then
     exit "$gate_rc"
 else
     echo "::notice title=blood bench::Revisão anterior (${base:-ausente}) sem o esqueleto Blood; gerando baseline inicial. O --compare passa a ser exigido no próximo push."
-    "$blood_bin" bench --samples "$samples" --hw --save "$current"
+    targets=$(bench_targets_for "$root")
+    # shellcheck disable=SC2086
+    "$blood_bin" bench $targets --samples "$samples" --hw --save "$current"
     parallel_rows "$root" "$current_parallel" strict
     merge_parallel_rows "$current" "$current_parallel"
     exit 0
