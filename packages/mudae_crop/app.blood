@@ -1336,6 +1336,10 @@ priv fn download_reporter(
     }
     mudae_crop.net.ProgressSlot.release(move slot)
     mudae_crop.net.CancelToken.release(move stop)
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_atomic<u64>(move live_gen)
+}
+
 /// Um quadro unido pedido ao trabalhador persistente de animação: o
 /// produtor sequencial dele avança um `gif_next` por quadro quando os
 /// pedidos vêm em sequência e usa o ponto de retomada quando a janela pula.
