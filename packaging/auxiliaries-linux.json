@@ -1,0 +1,21 @@
+{
+  "comment": "Pinos dos programas auxiliares do pacote Linux (issue #69, spec §14). Espelham as variantes do pacote Windows (#68, packaging/auxiliaries.json): waifu2x nas duas, ffmpeg LGPL só no full. Os binários são Linux, então os SHA-256 diferem dos de Windows; os valores dos executáveis são os mesmos compilados em packages/os/auxiliary.blood (WAIFU2X_LINUX_SHA256, FFMPEG_LINUX_SHA256, FFPROBE_LINUX_SHA256) e conferidos em execução. Trocar de versão = trocar este arquivo e auxiliary.blood na mesma mudança. O ffmpeg é o build linux64-lgpl 8.1 do mesmo autobuild datado do pacote Windows (estático; sem partes GPL).",
+  "waifu2x": {
+    "version": "20250915",
+    "name": "waifu2x-ncnn-vulkan",
+    "url": "https://github.com/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/waifu2x-ncnn-vulkan-20250915-linux.zip",
+    "zip_sha256": "848e0fba55657d34da90b775b8139e9806dc754798b029f95e106ba8850a731f",
+    "exe_sha256": "c18f4ec21879a8b91263551ebaab0a5b5f45ad4c456d90cf626aaaf561b42280",
+    "exe": "waifu2x-ncnn-vulkan",
+    "license": "MIT (arquivo LICENSE da distribuição, copiado para licenses/)"
+  },
+  "ffmpeg": {
+    "version": "n8.1.4-43-gfc652537fd",
+    "name": "FFmpeg (build LGPL linux64 do FFmpeg-Builds, autobuild-2026-12-23-12-40)",
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n8.1.4-43-gfc652537fd-linux64-lgpl-8.1.tar.xz",
+    "zip_sha256": "580b2472c3c801ab25b01c70b2c4b393c461cdb766278d0412eed926cf3ee8b3",
+    "ffmpeg_exe_sha256": "637e75f7a61946c6d29d52c02edcc8aea4bdc194939eb87cc16fa0c7f0eb9af4",
+    "ffprobe_exe_sha256": "4fe21573370f8f86238dc79bbf5b0a97ade34a66110a28fe346b04f854762750",
+    "license": "GNU LGPLv3 (arquivo LICENSE.txt do build, copiado para licenses/); build sem partes GPL"
+  }
+}

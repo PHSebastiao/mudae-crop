@@ -416,7 +416,7 @@ priv fn waifu_candidate_blocked(program: str) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => false,
     }
     if !there { return false }
-    !file_sha256_ok(program, WAIFU2X_EXE_SHA256)
+    !file_sha256_ok_any(program, WAIFU2X_EXE_SHA256, WAIFU2X_LINUX_SHA256)
 }
 
 /// Camada viva do `Upscaler`: PNGs temporários + o auxiliar pelo `Runner`.

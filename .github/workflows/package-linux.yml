@@ -1,0 +1,219 @@
+name: Pacote Linux (issue #69)
+
+# Pacote do Linux (spec §3 S5, §13, §14): compila o mudae_crop com o Blood
+# pinado (mesmo artefato do CI, run 51462803539) contra a libwgpu
+# econômica recompilada do fonte (packaging/build-wgpu-economical.sh —
+# primeiros blocos de 8 MiB em vez de 128 MiB) e gera, para cada variante,
+# tar.gz e AppImage:
+#   - basic: waifu2x Linux, sem ffmpeg (origem de vídeo desligada);
+#   - full:  waifu2x + ffmpeg/ffprobe LGPL Linux pinados por SHA-256.
+# Os artefatos do run são a entrega desta issue (nenhum release é
+# publicado aqui). O empacotamento confere os pinos, calcula a glibc
+# exigida pelos binários e grava tudo no BUILD-INFO.json de cada pacote;
+# o lançador das duas formas confere a glibc na abertura.
+on:
+  # Molde do pacote Windows (#68): push restrito à branch deste ticket
+  # permite disparar da própria branch; após o merge na blood-rewrite
+  # volta a ser só workflow_dispatch manual.
+  push:
+    branches:
+      - blood-pkglinux
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
+        required: false
+        default: '0.1.0'
+      blood_g1_run_id:
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51462803539)'
+        required: false
+        default: '51462803539'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: package-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51462803539' }}
+  PACKAGE_VERSION: ${{ inputs.version || '0.1.0' }}
+  # appimagetool do AppImageKit (release "continuous", commit 5735cc5):
+  # baixado e conferido por SHA-256 antes de rodar. Se o upstream
+  # reconstruir a tag contínua, o download diverge e o passo falha de
+  # propósito — atualize o valor ao trocar a ferramenta.
+  APPIMAGETOOL_URL: https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2
+
+jobs:
+  package:
+    name: Linux (build, tar.gz, AppImage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang 16+ and desktop build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libglib2.0-dev libfreetype-dev \
+            libharfbuzz-dev libfontconfig-dev libwayland-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev
+          clang --version | head -n 1
+          major=$(clang --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          if [ -z "$major" ] || [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16+ (found major '${major:-unknown}')" >&2; exit 1
+          fi
+
+      - name: Download pinned Blood compiler from toolchain artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: blood-linux-x86_64
+          run-id: ${{ env.BLOOD_G1_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blood-linux
+
+      - name: Verify pinned Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          . toolchain/blood/versions.env
+          dir="$RUNNER_TEMP/blood-linux"
+          blood="$dir/blood"
+          [ -f "$blood" ] || { echo "blood missing in artifact at $dir" >&2; exit 1; }
+          chmod +x "$blood"
+          python3 - "$dir/BUILD-INFO.json" "$blood" "$BLOOD_VERSION" "$BLOOD_COMMIT" <<'PY'
+          import hashlib, json, sys
+          info_path, binary_path, want_version, want_commit = sys.argv[1:5]
+          info = json.load(open(info_path, encoding="utf-8"))
+          def fail(m): raise SystemExit(f"BUILD-INFO.json: {m}")
+          if info.get("blood_version") != want_version: fail("blood_version mismatch")
+          if info.get("blood_commit") != want_commit: fail("blood_commit mismatch")
+          if info.get("target") != "x86_64-unknown-linux-gnu": fail("target mismatch")
+          h = hashlib.sha256(open(binary_path, "rb").read()).hexdigest()
+          if h != info.get("blood_exe_sha256"): fail(f"blood SHA-256 {h} != blood_exe_sha256")
+          PY
+          echo "BLOOD_VERSION=$BLOOD_VERSION" >> "$GITHUB_ENV"
+          echo "BLOOD_COMMIT=$BLOOD_COMMIT" >> "$GITHUB_ENV"
+          dirname "$blood" >> "$GITHUB_PATH"
+
+      - name: Build economical wgpu-native (8 MiB first blocks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging/build-wgpu-economical.sh "$RUNNER_TEMP/wgpu-economical"
+          cat "$RUNNER_TEMP/wgpu-economical/WGPU-BUILD-INFO.txt"
+
+      - name: Fetch pinned Blood package dependencies
+        run: blood pkg fetch
+
+      - name: blood check, test and lint
+        run: |
+          blood check
+          blood test
+          blood lint
+
+      - name: blood build (against the economical wgpu) and smoke-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          # pkg/ui procura webgpu.h/libwgpu_native no prefixo /usr/local;
+          # o wrapper BLOOD_CC aponta o clang para o prefixo econômico.
+          cat > "$RUNNER_TEMP/wgpu-cc" <<EOF
+          #!/bin/sh
+          exec clang -I"$RUNNER_TEMP/wgpu-economical/include" -L"$RUNNER_TEMP/wgpu-economical/lib" -Wl,-rpath,"$RUNNER_TEMP/wgpu-economical/lib" "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/wgpu-cc"
+          BLOOD_CC="$RUNNER_TEMP/wgpu-cc" blood build mudae_crop.main -o "$RUNNER_TEMP/mudae_crop"
+          ver=$("$RUNNER_TEMP/mudae_crop" --version)
+          [ "$ver" = "mudae_crop $PACKAGE_VERSION" ] || { echo "exe reports '$ver'" >&2; exit 1; }
+          ldd "$RUNNER_TEMP/mudae_crop" | grep wgpu_native
+          node bench/verify-corpus.mjs "$RUNNER_TEMP/mudae_crop"
+
+      - name: Download pinned appimagetool
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$APPIMAGETOOL_URL"
+          echo "$APPIMAGETOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/appimagetool"
+
+      - name: Build packages (tar.gz + AppImage, basic e full)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/package-linux.sh \
+            --exe "$RUNNER_TEMP/mudae_crop" \
+            --wgpu-lib "$RUNNER_TEMP/wgpu-economical/lib/libwgpu_native.so" \
+            --version "$PACKAGE_VERSION" \
+            --out-dir "$RUNNER_TEMP/pkg-out" \
+            --work-dir "$RUNNER_TEMP/pkg-work" \
+            --blood-version "$BLOOD_VERSION" \
+            --blood-commit "$BLOOD_COMMIT" \
+            --git-sha "${{ github.sha }}" \
+            --run-id "${{ github.run_id }}" \
+            --appimagetool "$RUNNER_TEMP/appimagetool"
+
+      - name: Smoke-test the basic tar.gz and the full AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pkg-out"
+          ls -lh "$out"
+          cat "$out/SHA256SUMS.txt"
+          # tar.gz basic: extrai, confere o conteúdo essencial e roda pelo lançador
+          mkdir -p "$RUNNER_TEMP/smoke-tar"
+          tar -xzf "$out/mudae_crop-$PACKAGE_VERSION-linux-basic.tar.gz" -C "$RUNNER_TEMP/smoke-tar"
+          root="$RUNNER_TEMP/smoke-tar/mudae_crop-$PACKAGE_VERSION-linux-basic"
+          for rel in bin/mudae_crop.bin lib/libwgpu_native.so bin/waifu2x-ncnn-vulkan \
+                     licenses/THIRD-PARTY-NOTICES.txt licenses/waifu2x-ncnn-vulkan-MIT.txt \
+                     BUILD-INFO.json README.txt; do
+            [ -f "$root/$rel" ] || { echo "tar basic missing $rel" >&2; exit 1; }
+          done
+          [ ! -e "$root/bin/ffmpeg" ] || { echo "tar basic must not carry ffmpeg" >&2; exit 1; }
+          "$root/mudae_crop" --version
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["glibc_required"], d; print("glibc_required:", d["glibc_required"], "spec_met:", d["glibc_spec_met"])' "$root/BUILD-INFO.json"
+          # AppImage full: extrai (sem FUSE) e roda o AppRun; confere o ffmpeg pinado
+          mkdir -p "$RUNNER_TEMP/smoke-ai"
+          (cd "$RUNNER_TEMP/smoke-ai" && "$out/mudae_crop-$PACKAGE_VERSION-linux-full.AppImage" --appimage-extract >/dev/null)
+          ai="$RUNNER_TEMP/smoke-ai/squashfs-root"
+          [ -f "$ai/usr/bin/ffmpeg" ] || { echo "AppImage full missing usr/bin/ffmpeg" >&2; exit 1; }
+          python3 - "$ai/usr/bin/ffmpeg" <<'PY'
+          import hashlib, json, sys
+          pins = json.load(open("packaging/auxiliaries-linux.json"))
+          want = pins["ffmpeg"]["ffmpeg_exe_sha256"]
+          got = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
+          assert got == want, f"ffmpeg empacotado {got} != pino {want}"
+          print("ok sha256 ffmpeg empacotado")
+          PY
+          APPIMAGE_EXTRACT_AND_RUN=1 "$out/mudae_crop-$PACKAGE_VERSION-linux-full.AppImage" --version
+          echo "smoke ok: tar basic extrai e roda pelo lançador; AppImage full extrai, confere o ffmpeg e roda"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: mudae-crop-linux-${{ env.PACKAGE_VERSION }}
+          path: ${{ runner.temp }}/pkg-out
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo "### Pacote Linux $PACKAGE_VERSION"
+            echo ""
+            echo "- Blood: $BLOOD_VERSION ($BLOOD_COMMIT), artefato do run $BLOOD_G1_RUN_ID"
+            echo "- wgpu: wgpu-native v29.0.1.1 recompilado com MemoryHints::MemoryUsage (8 MiB iniciais)"
+            echo "- Artefato do run: \`mudae-crop-linux-$PACKAGE_VERSION\` (tar.gz + AppImage, basic e full, + SHA256SUMS.txt)"
+            echo "- Auxiliares conferidos por SHA-256 no empacotamento e em execução (packaging/auxiliaries-linux.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$RUNNER_TEMP/pkg-out"
+          cat "$RUNNER_TEMP/pkg-out/SHA256SUMS.txt"

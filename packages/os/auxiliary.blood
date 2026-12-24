@@ -24,6 +24,20 @@ pub const FFMPEG_EXE_SHA256: str = "83198913f5044a395d981170ab47fe3300357be0fa75
 /// `ffprobe.exe` do mesmo build LGPL.
 pub const FFPROBE_EXE_SHA256: str = "d5295fbfb2826a8abb2333a02c14bb7f77e08d6f886002fe11402be624fc9975"
 
+/// Pinos do pacote Linux (issue #69): os mesmos auxiliares, mesmos
+/// tamanhos de versão (#68), binários Linux — daí o hash diferente.
+/// Um único par de constantes por papel não serve aos dois sistemas:
+/// a cópia empacotada é conferida contra os dois pinos e passa com
+/// qualquer um deles (o do sistema em que o pacote roda é o que o
+/// arquivo de fato tem). Valores em `packaging/auxiliaries-linux.json`.
+pub const WAIFU2X_LINUX_SHA256: str = "c18f4ec21879a8b91263551ebaab0a5b5f45ad4c456d90cf626aaaf561b42280"
+
+/// `ffmpeg` linux64-lgpl do mesmo autobuild pinado no pacote Windows.
+pub const FFMPEG_LINUX_SHA256: str = "637e75f7a61946c6d29d52c02edcc8aea4bdc194939eb87cc16fa0c7f0eb9af4"
+
+/// `ffprobe` do mesmo build linux64-lgpl.
+pub const FFPROBE_LINUX_SHA256: str = "4fe21573370f8f86238dc79bbf5b0a97ade34a66110a28fe346b04f854762750"
+
 /// Versões empacotadas, para avisos e diagnóstico (o texto voltado à
 /// pessoa sai por chave de i18n no app; isto é registro interno).
 pub const WAIFU2X_PINNED_VERSION: str = "20250915"
@@ -38,6 +52,15 @@ pub fn sha256_matches(data: [u8], expected: str) -> bool {
     sha256_hex(data) == expected
 }
 
+/// Como `sha256_matches`, mas aceitando qualquer um dos dois pinos de um
+/// papel (Windows ou Linux, issue #69). Pino vazio é ignorado; os dois
+/// vazios são "sem pino" e aprovam qualquer coisa, como na versão simples.
+pub fn sha256_matches_any(data: [u8], expected_a: str, expected_b: str) -> bool {
+    if expected_a.len() == 0u64 && expected_b.len() == 0u64 { return true }
+    let hex: str = sha256_hex(data)
+    (expected_a.len() > 0u64 && hex == expected_a) || (expected_b.len() > 0u64 && hex == expected_b)
+}
+
 /// Lê o arquivo e confere o SHA-256 com o pino. Arquivo ilegível é
 /// `false` quando há pino: um auxiliar que não dá para ler não deve ser
 /// executado como se tivesse conferido.
@@ -50,6 +73,20 @@ pub fn file_sha256_ok(path: str, expected: str) -> bool needs { std.sys.Fs } {
     }
     match bytes {
         .Some(data) => sha256_matches(data.view_of(), expected),
+        .None => false,
+    }
+}
+
+/// Como `file_sha256_ok`, conferindo os dois pinos de um papel (issue #69).
+pub fn file_sha256_ok_any(path: str, expected_a: str, expected_b: str) -> bool needs { std.sys.Fs } {
+    if expected_a.len() == 0u64 && expected_b.len() == 0u64 { return true }
+    let bytes: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match bytes {
+        .Some(data) => sha256_matches_any(data.view_of(), expected_a, expected_b),
         .None => false,
     }
 }
@@ -76,12 +113,21 @@ pub fn auxiliary_candidate_ok(program: str, role: str) -> bool needs { std.sys.F
     } else {
         ""
     }
-    if expected.len() == 0u64 { return true }
+    let expected_linux: str = if role == "waifu2x" {
+        WAIFU2X_LINUX_SHA256.clone()
+    } else if role == "ffmpeg" {
+        FFMPEG_LINUX_SHA256.clone()
+    } else if role == "ffprobe" {
+        FFPROBE_LINUX_SHA256.clone()
+    } else {
+        ""
+    }
+    if expected.len() == 0u64 && expected_linux.len() == 0u64 { return true }
     let there: bool = try {
         std.sys.Fs.exists(program.clone())?
     } catch {
         std.sys.IoError { .. } => false,
     }
     if !there { return true }
-    file_sha256_ok(program, expected)
+    file_sha256_ok_any(program, expected, expected_linux)
 }

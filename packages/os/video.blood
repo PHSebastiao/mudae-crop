@@ -125,29 +125,29 @@ pub fn resolve_video_tools() -> VideoTools needs { std.sys.Env, std.sys.Fs } {
         .None => "",
     }
     VideoTools {
-        ffmpeg: resolve_one_tool(app_dir.clone(), "ffmpeg", FFMPEG_EXE_SHA256),
-        ffprobe: resolve_one_tool(app_dir, "ffprobe", FFPROBE_EXE_SHA256),
+        ffmpeg: resolve_one_tool(app_dir.clone(), "ffmpeg", FFMPEG_EXE_SHA256, FFMPEG_LINUX_SHA256),
+        ffprobe: resolve_one_tool(app_dir, "ffprobe", FFPROBE_EXE_SHA256, FFPROBE_LINUX_SHA256),
     }
 }
 
 /// Cópia empacotada só vale com o SHA-256 pinado (issue #68, spec §14):
 /// arquivo na pasta do app que não confere é ignorado e a resolução cai
 /// para o nome puro (PATH da pessoa), nunca executa o arquivo divergente.
-priv fn resolve_one_tool(app_dir: str, name: str, expected_sha256: str) -> str needs { std.sys.Fs } {
+priv fn resolve_one_tool(app_dir: str, name: str, expected_sha256: str, expected_linux_sha256: str) -> str needs { std.sys.Fs } {
     if app_dir.len() > 0u64 {
         let candidate = tool_path_in_app_dir(app_dir.clone(), name)
-        if candidate_is_bundled(candidate.clone(), name, expected_sha256) {
+        if candidate_is_bundled(candidate.clone(), name, expected_sha256, expected_linux_sha256) {
             return candidate
         }
         let exe_candidate = tool_path_in_app_dir(app_dir.clone(), "$name.exe".clone())
-        if candidate_is_bundled(exe_candidate.clone(), name, expected_sha256) {
+        if candidate_is_bundled(exe_candidate.clone(), name, expected_sha256, expected_linux_sha256) {
             return exe_candidate
         }
     }
     name.clone()
 }
 
-priv fn candidate_is_bundled(candidate: str, name: str, expected_sha256: str) -> bool needs { std.sys.Fs } {
+priv fn candidate_is_bundled(candidate: str, name: str, expected_sha256: str, expected_linux_sha256: str) -> bool needs { std.sys.Fs } {
     let _ = name
     let there: bool = try {
         std.sys.Fs.exists(candidate.clone())?
@@ -155,7 +155,7 @@ priv fn candidate_is_bundled(candidate: str, name: str, expected_sha256: str) ->
         std.sys.IoError { .. } => false,
     }
     if !there { return false }
-    file_sha256_ok(candidate, expected_sha256)
+    file_sha256_ok_any(candidate, expected_sha256, expected_linux_sha256)
 }
 
 /// Argumentos do `ffprobe` da sondagem: texto chave=valor, um fluxo.

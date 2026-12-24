@@ -28,8 +28,19 @@ test "arquivo: confere o pino pelo conteúdo; ilegível reprova com pino" {
     }
 }
 
+test "sha256_matches_any: aceita qualquer um dos dois pinos (issue #69)" {
+    let abc = std.bytes.of_str("abc")
+    let abc_sha: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let zero: str = "0000000000000000000000000000000000000000000000000000000000000000"
+    assert sha256_matches_any(abc.view_of(), abc_sha, zero)
+    assert sha256_matches_any(abc.view_of(), zero, abc_sha)
+    assert !sha256_matches_any(abc.view_of(), zero, zero)
+    assert sha256_matches_any(abc.view_of(), "", "")
+    assert !sha256_matches_any(abc.view_of(), zero, "")
+}
+
 test "pinos dos auxiliares: formato de SHA-256 (64 hex minúsculos)" {
-    for pin in [WAIFU2X_EXE_SHA256, FFMPEG_EXE_SHA256, FFPROBE_EXE_SHA256] {
+    for pin in [WAIFU2X_EXE_SHA256, FFMPEG_EXE_SHA256, FFPROBE_EXE_SHA256, WAIFU2X_LINUX_SHA256, FFMPEG_LINUX_SHA256, FFPROBE_LINUX_SHA256] {
         assert pin.len() == 64u64
         for ch in pin.chars() {
             let ok = (ch >= 48u32 && ch <= 57u32) || (ch >= 97u32 && ch <= 102u32)
@@ -38,6 +49,9 @@ test "pinos dos auxiliares: formato de SHA-256 (64 hex minúsculos)" {
     }
     assert WAIFU2X_EXE_SHA256 != FFMPEG_EXE_SHA256
     assert FFMPEG_EXE_SHA256 != FFPROBE_EXE_SHA256
+    assert WAIFU2X_LINUX_SHA256 != WAIFU2X_EXE_SHA256
+    assert FFMPEG_LINUX_SHA256 != FFMPEG_EXE_SHA256
+    assert FFPROBE_LINUX_SHA256 != FFPROBE_EXE_SHA256
 }
 
 test "candidata: nome puro é PATH da pessoa; caminho ausente não bloqueia" {

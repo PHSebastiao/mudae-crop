@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mudae Crop
+Comment=Editor de cartas Mudae — enquadrar e exportar imagens
+Exec=mudae_crop
+Icon=mudae_crop
+Categories=Graphics;
+Terminal=false
+StartupWMClass=mudae_crop
