@@ -640,5 +640,10 @@ priv fn ja(key: Key) -> str {
         .ImportStageRendering => "プレビューをレンダリング中…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "貼り付けた画像",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "スポイト",
+        .CropEyedropperHint => "画像をクリックして、その色を塗りつぶしに使います。",
+        .CropAdjustHint => "Shiftで比率を解除 · Altで吸착なし · Escで完了",
+        .CropRotateLabel => "回転 (R)",
     }
 }

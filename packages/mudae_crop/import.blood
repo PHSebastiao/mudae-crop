@@ -214,11 +214,42 @@ pub fn prepare_first_frame(bytes: Vec<u8>) -> Result<DecodedFirst, ImportError> 
 /// (amostragem → nitidez → borda). Serial de propósito: quem chama já está
 /// numa tarefa da fila, e faixas paralelas são do `render_frame` do gesto.
 pub fn render_first_preview(move first: DecodedFirst, doc: mudae_crop.core.Doc, out_w: u32, out_h: u32) -> PreviewPixels {
-    let info = mudae_crop.core.SourceInfo.still(first.width, first.height)
+    render_pixels_preview(first.pixels, first.width, first.height, doc, out_w, out_h, .Final)
+}
+
+/// Igual a `render_first_preview`, mas sobre pixels já decodificados que o
+/// chamador guarda (o conta-gotas lê da origem, issue #46) e na qualidade
+/// pedida: `.Preview` durante um gesto, `.Final` ao soltar/concluir.
+pub fn render_pixels_preview(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    out_w: u32,
+    out_h: u32,
+    quality: mudae_crop.pixels.RenderQuality,
+) -> PreviewPixels {
+    render_pixels_preview_bordered(pixels, width, height, doc, out_w, out_h, quality, true)
+}
+
+/// Igual a `render_pixels_preview`, decidindo se a borda entra no plano.
+/// O modo Ajustar desenha a origem inteira sem borda (a borda é do recorte
+/// concluído, issue #46).
+pub fn render_pixels_preview_bordered(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    out_w: u32,
+    out_h: u32,
+    quality: mudae_crop.pixels.RenderQuality,
+    border: bool,
+) -> PreviewPixels {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
     let clean = doc.normalize(info)
-    let src = mudae_crop.pixels.Pixels.new(first.width, first.height, move first.pixels)
+    let src = mudae_crop.pixels.Pixels.new(width, height, move pixels)
     let pyramid = mudae_crop.pixels.Pyramid.new(src)
-    let pl = mudae_crop.pixels.plan_quality(clean, info, out_w, out_h, .Final)
+    let pl = mudae_crop.pixels.plan_quality_with_border(clean, info, out_w, out_h, quality, border)
     pyramid.ensure(pl.lod)
     let view = pyramid.view_at(pl.lod)
     let out = mudae_crop.pixels.Pixels.empty(pl.out_w, pl.out_h)

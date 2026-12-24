@@ -640,5 +640,10 @@ priv fn pt_br(key: Key) -> str {
         .ImportStageRendering => "Renderizando prévia…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "imagem colada",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "Conta-gotas",
+        .CropEyedropperHint => "Clique na imagem para usar a cor como preenchimento.",
+        .CropAdjustHint => "Shift solta a proporção · Alt sem encaixes · Esc conclui",
+        .CropRotateLabel => "Girar (R)",
     }
 }

@@ -640,5 +640,10 @@ priv fn ru(key: Key) -> str {
         .ImportStageRendering => "Рендер предпросмотра…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "вставленное изображение",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "Пипетка",
+        .CropEyedropperHint => "Нажмите на изображение, чтобы взять его цвет как заливку.",
+        .CropAdjustHint => "Shift отпускает пропорцию · Alt без привязок · Esc завершает",
+        .CropRotateLabel => "Повернуть (R)",
     }
 }

@@ -1,0 +1,486 @@
+/// Ligação ponteiro → geometria (issue #46, spec M4/M6).
+///
+/// Só matemática e decisão de estado: nenhuma matemática de recorte mora
+/// aqui. Pan, resize, encaixes, zoom e rotação são os helpers do núcleo
+/// (`mudae_crop.core.geometry`, testados na issue #35); este módulo converte
+/// pontos da tela em deslocamentos acumulados sobre um `DragAnchor` do
+/// núcleo e aplica o resultado ao `Doc`. Sem janela, sem `ui`: os testes
+/// rodam em `crop_tests.blood` e o laço da janela só traduz eventos.
+///
+/// Convenções (espelho da spec §12):
+/// - arrastar no modo normal agarra a imagem recortada: a imagem segue o
+///   ponteiro, então a janela do recorte anda contra o deslocamento;
+/// - arrastar no modo Ajustar move a janela junto com o ponteiro;
+/// - Shift numa alça solta a proporção travada; Alt ignora os encaixes
+///   (centro em pan, proporção preset em resize livre).
+namespace mudae_crop.crop
+
+/// Raio, em pontos, para acertar uma alça no modo Ajustar.
+pub const HANDLE_HIT_PT: f64 = 14.0
+/// Tamanho máximo, em pontos, da origem inteira mostrada no modo Ajustar.
+pub const ADJUST_MAX_W_PT: f64 = 640.0
+pub const ADJUST_MAX_H_PT: f64 = 540.0
+/// Lado da lupa do conta-gotas, em células de origem (9×9, spec M6).
+pub const LOUPE_CELLS: u64 = 9
+/// Fator de zoom de um clique de teclado (`+`/`-`) e da roda discreta.
+pub const ZOOM_STEP: f64 = 1.15
+
+/// A origem girada que a geometria enxerga.
+pub fn bounds_of(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> mudae_crop.core.SizeF {
+    mudae_crop.core.rotated_size(source, doc.crop.quarter_turns)
+}
+
+/// Mapa tela↔origem girada: `pt = (src - origin) * scale`, `scale` em
+/// pontos por pixel da origem. No modo normal a origem do mapa é o canto
+/// do recorte (o recorte preenche o bloco); no Ajustar é (0, 0) (a origem
+/// inteira preenche o palco).
+@derive(Copy, Eq, Show)
+pub struct DisplayMap {
+    pub scale: f64
+    pub origin_x: f64
+    pub origin_y: f64
+}
+
+pub fn DisplayMap.pt_to_src_x(m: DisplayMap, pt: f64) -> f64 {
+    if m.scale > 0.0 && std.f64.is_finite(m.scale) && std.f64.is_finite(pt) {
+        m.origin_x + pt / m.scale
+    } else {
+        m.origin_x
+    }
+}
+
+pub fn DisplayMap.pt_to_src_y(m: DisplayMap, pt: f64) -> f64 {
+    if m.scale > 0.0 && std.f64.is_finite(m.scale) && std.f64.is_finite(pt) {
+        m.origin_y + pt / m.scale
+    } else {
+        m.origin_y
+    }
+}
+
+pub fn DisplayMap.src_to_pt_x(m: DisplayMap, src: f64) -> f64 {
+    (src - m.origin_x) * m.scale
+}
+
+pub fn DisplayMap.src_to_pt_y(m: DisplayMap, src: f64) -> f64 {
+    (src - m.origin_y) * m.scale
+}
+
+/// Mapa do modo normal: o recorte ocupa `frame_w_pt` de largura.
+pub fn normal_map(rect: mudae_crop.core.RectF, frame_w_pt: f64) -> DisplayMap {
+    if !rect.is_valid() || !(frame_w_pt > 0.0) || !std.f64.is_finite(frame_w_pt) {
+        return DisplayMap { scale: 0.0, origin_x: rect.x, origin_y: rect.y }
+    }
+    DisplayMap { scale: frame_w_pt / rect.w, origin_x: rect.x, origin_y: rect.y }
+}
+
+/// Tamanho em pontos da origem girada ajustada ao palco, sem distorcer.
+pub fn adjust_size_pt(bounds: mudae_crop.core.SizeF) -> (f64, f64) {
+    if bounds.w <= 0.0 || bounds.h <= 0.0 {
+        return (0.0, 0.0)
+    }
+    let scale = std.num.min<f64>(ADJUST_MAX_W_PT / bounds.w, ADJUST_MAX_H_PT / bounds.h)
+    (bounds.w * scale, bounds.h * scale)
+}
+
+/// Mapa do modo Ajustar: a origem girada inteira ocupa o tamanho ajustado.
+pub fn adjust_map(bounds: mudae_crop.core.SizeF) -> DisplayMap {
+    let (w, _) = adjust_size_pt(bounds)
+    if bounds.w <= 0.0 || w <= 0.0 {
+        return DisplayMap { scale: 0.0, origin_x: 0.0, origin_y: 0.0 }
+    }
+    DisplayMap { scale: w / bounds.w, origin_x: 0.0, origin_y: 0.0 }
+}
+
+/// O ponto de tela de uma alça, já no mapa dado.
+pub fn handle_point(map: DisplayMap, rect: mudae_crop.core.RectF, handle: mudae_crop.core.Handle) -> (f64, f64) {
+    let mid_x = rect.x + rect.w / 2.0
+    let mid_y = rect.y + rect.h / 2.0
+    let (sx, sy) = match handle {
+        .Nw => (rect.x, rect.y),
+        .N => (mid_x, rect.y),
+        .Ne => (rect.x + rect.w, rect.y),
+        .E => (rect.x + rect.w, mid_y),
+        .Se => (rect.x + rect.w, rect.y + rect.h),
+        .S => (mid_x, rect.y + rect.h),
+        .Sw => (rect.x, rect.y + rect.h),
+        .W => (rect.x, mid_y),
+    }
+    (map.src_to_pt_x(sx), map.src_to_pt_y(sy))
+}
+
+priv fn all_handles() -> [mudae_crop.core.Handle; 8] {
+    [
+        mudae_crop.core.Handle.Nw,
+        mudae_crop.core.Handle.N,
+        mudae_crop.core.Handle.Ne,
+        mudae_crop.core.Handle.E,
+        mudae_crop.core.Handle.Se,
+        mudae_crop.core.Handle.S,
+        mudae_crop.core.Handle.Sw,
+        mudae_crop.core.Handle.W,
+    ]
+}
+
+/// A alça sob o ponto de tela, se houver alguma a `hit_pt` pontos ou menos.
+pub fn handle_at(map: DisplayMap, rect: mudae_crop.core.RectF, x_pt: f64, y_pt: f64, hit_pt: f64) -> Option<mudae_crop.core.Handle> {
+    if map.scale <= 0.0 || !rect.is_valid() {
+        return .None
+    }
+    let limit = if hit_pt > 0.0 && std.f64.is_finite(hit_pt) { hit_pt } else { HANDLE_HIT_PT }
+    let found: Option<mudae_crop.core.Handle> = .None
+    let best: f64 = limit * limit
+    for handle in all_handles() {
+        let (hx, hy) = handle_point(map, rect, handle)
+        let dx = x_pt - hx
+        let dy = y_pt - hy
+        let d2 = dx * dx + dy * dy
+        if d2 <= best {
+            best = d2
+            found = .Some(handle)
+        }
+    }
+    found
+}
+
+/// O ponto está dentro do retângulo do recorte (bordas inclusas).
+pub fn inside_crop(map: DisplayMap, rect: mudae_crop.core.RectF, x_pt: f64, y_pt: f64) -> bool {
+    if map.scale <= 0.0 || !rect.is_valid() {
+        return false
+    }
+    let (x0, y0) = handle_point(map, rect, .Nw)
+    let (x1, y1) = handle_point(map, rect, .Se)
+    x_pt >= x0 && x_pt <= x1 && y_pt >= y0 && y_pt <= y1
+}
+
+/// Um gesto em curso: âncora crua do núcleo + último ponto da tela. Cada
+/// passo entrega só o delta desde o último ponto; o núcleo acumula.
+pub struct Gesture {
+    pub handle: Option<mudae_crop.core.Handle>
+    pub anchor: mudae_crop.core.DragAnchor
+    pub last_x: f64
+    pub last_y: f64
+    /// Proporção do início do gesto (excluída do encaixe de proporção).
+    pub start_ratio: f64
+}
+
+/// Começa um pan (arrastar) a partir do ponto de tela dado.
+pub fn begin_pan(doc: mudae_crop.core.Doc, x_pt: f64, y_pt: f64) -> Gesture {
+    Gesture {
+        handle: .None,
+        anchor: mudae_crop.core.start_drag(doc.crop.rect, doc.ratio.value()),
+        last_x: x_pt,
+        last_y: y_pt,
+        start_ratio: doc.ratio.value(),
+    }
+}
+
+/// Começa um resize pela alça dada, a partir do ponto de tela dado.
+pub fn begin_resize(doc: mudae_crop.core.Doc, handle: mudae_crop.core.Handle, x_pt: f64, y_pt: f64) -> Gesture {
+    Gesture {
+        handle: .Some(handle),
+        anchor: mudae_crop.core.start_drag(doc.crop.rect, doc.ratio.value()),
+        last_x: x_pt,
+        last_y: y_pt,
+        start_ratio: doc.ratio.value(),
+    }
+}
+
+/// Um passo de pan: converte o delta de tela em pixels da origem girada e
+/// entrega ao `drag_pan` do núcleo, que decide o encaixe de centro pelo
+/// deslocamento acumulado. `image_follows` (modo normal) inverte o sinal:
+/// a imagem segue o ponteiro e a janela anda contra ele.
+pub fn gesture_pan_step(
+    mut doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    mut gesture: Gesture,
+    x_pt: f64,
+    y_pt: f64,
+    map: DisplayMap,
+    snap_centre: bool,
+    image_follows: bool,
+) -> Gesture {
+    if map.scale <= 0.0 || !std.f64.is_finite(x_pt) || !std.f64.is_finite(y_pt) {
+        return gesture
+    }
+    let sign = if image_follows { -1.0 } else { 1.0 }
+    let dx = sign * (x_pt - gesture.last_x) / map.scale
+    let dy = sign * (y_pt - gesture.last_y) / map.scale
+    let bounds = bounds_of(doc, source)
+    let result = mudae_crop.core.drag_pan(
+        bounds,
+        doc.ratio,
+        doc.crop.mode,
+        gesture.anchor,
+        dx,
+        dy,
+        mudae_crop.core.DragPanOptions {
+            snap_centre,
+            threshold: mudae_crop.core.centre_snap_threshold(map.scale),
+        },
+    )
+    doc.crop.rect = result.rect
+    gesture.anchor = result.anchor
+    gesture.last_x = x_pt
+    gesture.last_y = y_pt
+    gesture
+}
+
+/// Um passo de resize pela alça do gesto. Travado (sem Shift) mantém a
+/// proporção ancorando o lado/canto oposto; solto (Shift) devolve a
+/// proporção nova, que o núcleo pode encaixar num preset (sem Alt). O
+/// resultado volta ao `Doc`: retângulo sempre, proporção só quando solto.
+pub fn gesture_resize_step(
+    mut doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    mut gesture: Gesture,
+    x_pt: f64,
+    y_pt: f64,
+    map: DisplayMap,
+    locked: bool,
+    snap: bool,
+) -> Gesture {
+    let handle = match gesture.handle {
+        .Some(value) => value,
+        .None => return gesture,
+    }
+    if map.scale <= 0.0 || !std.f64.is_finite(x_pt) || !std.f64.is_finite(y_pt) {
+        return gesture
+    }
+    let dx = (x_pt - gesture.last_x) / map.scale
+    let dy = (y_pt - gesture.last_y) / map.scale
+    let bounds = bounds_of(doc, source)
+    let result = mudae_crop.core.drag_resize(
+        bounds,
+        doc.crop.mode,
+        gesture.anchor,
+        handle,
+        dx,
+        dy,
+        mudae_crop.core.ResizeOptions {
+            locked,
+            snap,
+            start_ratio: .Some(gesture.start_ratio),
+        },
+    )
+    doc.crop.rect = result.rect
+    if !locked {
+        doc.ratio = ratio_from_value(result.ratio)
+    }
+    gesture.anchor = result.anchor
+    gesture.last_x = x_pt
+    gesture.last_y = y_pt
+    gesture
+}
+
+/// Converte uma proporção f64 (de um resize solto) para `Ratio`: aproxima
+/// em milésimos e canoniza para o preset quando é um (o núcleo já encaixou;
+/// aqui só o vaivém de representação). Fora do intervalo são, vale Mudae.
+pub fn ratio_from_value(value: f64) -> mudae_crop.core.Ratio {
+    if !std.f64.is_finite(value) || value <= 0.0 {
+        return .Mudae
+    }
+    let clamped = std.num.min<f64>(1000.0, std.num.max<f64>(0.001, value))
+    let w = std.num.max<f64>(1.0, std.f64.round(clamped * 10000.0)).to_u32()
+    mudae_crop.core.Ratio.from_sides(w, 10000u32)
+}
+
+/// Zoom pela roda/teclado mantendo fixo o ponto da origem sob o ponteiro.
+pub fn zoom_at_pointer(
+    mut doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    map: DisplayMap,
+    x_pt: f64,
+    y_pt: f64,
+    factor: f64,
+) {
+    if map.scale <= 0.0 || !doc.crop.rect.is_valid() {
+        return
+    }
+    let bounds = bounds_of(doc, source)
+    doc.crop.rect = mudae_crop.core.zoom_at(
+        bounds,
+        doc.ratio,
+        doc.crop.mode,
+        doc.crop.rect,
+        factor,
+        map.pt_to_src_x(x_pt),
+        map.pt_to_src_y(y_pt),
+    )
+}
+
+/// Zoom em torno do centro do recorte (teclas `+`/`-`).
+pub fn zoom_centre(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, factor: f64) {
+    if !doc.crop.rect.is_valid() {
+        return
+    }
+    let rect = doc.crop.rect
+    let bounds = bounds_of(doc, source)
+    doc.crop.rect = mudae_crop.core.zoom_at(
+        bounds,
+        doc.ratio,
+        doc.crop.mode,
+        rect,
+        factor,
+        rect.x + rect.w / 2.0,
+        rect.y + rect.h / 2.0,
+    )
+}
+
+/// Fator de zoom de um evento de roda: wheel para cima (`dy < 0`) amplia.
+/// `dy` é limitado para que um detentão não pule o gesto inteiro; eventos
+/// precisos pequenos viram passos pequenos.
+pub fn zoom_factor_wheel(dy: f32) -> f64 {
+    if !std.f32.is_finite(dy) {
+        return 1.0
+    }
+    let step = std.f64.clamp(dy.to_f64(), -100.0, 100.0)
+    std.num.max<f64>(0.5, std.num.min<f64>(2.0, 1.0 - step * 0.0015))
+}
+
+/// Mover o recorte pelo teclado, em pixels da origem girada (sem encaixe:
+/// 1 px é 1 px, para o ajuste fino ser previsível).
+pub fn pan_keys(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, dx_px: f64, dy_px: f64) {
+    if !doc.crop.rect.is_valid() {
+        return
+    }
+    let bounds = bounds_of(doc, source)
+    doc.crop.rect = mudae_crop.core.pan_by(
+        bounds,
+        doc.ratio,
+        doc.crop.mode,
+        doc.crop.rect,
+        dx_px,
+        dy_px,
+        mudae_crop.core.PanOptions { snap_centre: false, threshold: 0.0 },
+    )
+}
+
+/// Girar 90° no sentido horário (tecla R), pelo helper do núcleo.
+pub fn rotate_crop(mut doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) {
+    doc.crop = mudae_crop.core.rotate90(source, doc.ratio, doc.crop)
+}
+
+/// `Doc` sintético da origem inteira girada (a textura do modo Ajustar):
+/// proporção da origem girada e recorte zerado (o `normalize` do render
+/// expande para a base Fit, que é a origem inteira), sem borda.
+pub fn full_source_doc(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> mudae_crop.core.Doc {
+    let turns = doc.crop.quarter_turns % 4u8
+    let bounds = mudae_crop.core.rotated_size(source, turns)
+    let w = if bounds.w < 1.0 { 1u32 } else { bounds.w.to_u32() }
+    let h = if bounds.h < 1.0 { 1u32 } else { bounds.h.to_u32() }
+    let out = mudae_crop.core.Doc.default()
+    out.ratio = mudae_crop.core.Ratio.from_sides(w, h)
+    out.crop = mudae_crop.core.Crop {
+        rect: mudae_crop.core.RectF.zero(),
+        mode: mudae_crop.core.ScaleMode.Fit,
+        quarter_turns: turns,
+    }
+    out.pad_color = doc.pad_color
+    out
+}
+
+/// Inversa da rotação do núcleo, em coordenadas contínuas: um ponto da
+/// origem girada volta para a origem decodificada (sem rotação).
+pub fn rotated_to_original(rx: f64, ry: f64, turns: u8, src_w: u32, src_h: u32) -> (f64, f64) {
+    let w = src_w.to_f64()
+    let h = src_h.to_f64()
+    match turns % 4u8 {
+        1u8 => (ry, h - rx),
+        2u8 => (w - rx, h - ry),
+        3u8 => (w - ry, rx),
+        _ => (rx, ry),
+    }
+}
+
+priv fn clamp_sample(v: f64, max: u32) -> u32 {
+    if max == 0u32 {
+        return 0u32
+    }
+    let hi = (max - 1u32).to_f64()
+    let clamped = std.num.min<f64>(hi, std.num.max<f64>(0.0, v))
+    std.f64.round(clamped).to_u32()
+}
+
+/// Amostra a origem decodificada (nunca a prévia) no ponto girado dado,
+/// pelo pixel mais próximo, com clamp nas bordas.
+pub fn sample_rotated(pixels: [u8], src_w: u32, src_h: u32, turns: u8, rx: f64, ry: f64) -> Option<mudae_crop.core.Rgb> {
+    if src_w == 0u32 || src_h == 0u32 {
+        return .None
+    }
+    let (ox, oy) = rotated_to_original(rx, ry, turns, src_w, src_h)
+    let ix = clamp_sample(ox, src_w).to_u64()
+    let iy = clamp_sample(oy, src_h).to_u64()
+    let at = (iy * src_w.to_u64() + ix) * 4u64
+    if at + 2u64 >= pixels.len() {
+        return .None
+    }
+    .Some(mudae_crop.core.Rgb { r: pixels[at], g: pixels[at + 1u64], b: pixels[at + 2u64] })
+}
+
+/// Amostra a origem decodificada sob um ponto de tela, pelo mapa dado.
+pub fn sample_at_pointer(
+    doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    pixels: [u8],
+    map: DisplayMap,
+    x_pt: f64,
+    y_pt: f64,
+) -> Option<mudae_crop.core.Rgb> {
+    if map.scale <= 0.0 {
+        return .None
+    }
+    sample_rotated(
+        pixels,
+        source.width,
+        source.height,
+        doc.crop.quarter_turns,
+        map.pt_to_src_x(x_pt),
+        map.pt_to_src_y(y_pt),
+    )
+}
+
+/// A lupa 9×9 da origem decodificada em torno do ponto de tela, em ordem
+/// de leitura (canto superior esquerdo primeiro). Fora da origem, repete
+/// a cor de preenchimento do `Doc`.
+pub fn loupe(
+    doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    pixels: [u8],
+    map: DisplayMap,
+    x_pt: f64,
+    y_pt: f64,
+) -> Vec<mudae_crop.core.Rgb> {
+    let cells: Vec<mudae_crop.core.Rgb> = []
+    if map.scale <= 0.0 {
+        return cells
+    }
+    let cx = map.pt_to_src_x(x_pt)
+    let cy = map.pt_to_src_y(y_pt)
+    for i in 0..LOUPE_CELLS * LOUPE_CELLS {
+        let col = (i % LOUPE_CELLS).to_f64() - 4.0
+        let row = (i / LOUPE_CELLS).to_f64() - 4.0
+        let sampled = sample_rotated(pixels, source.width, source.height, doc.crop.quarter_turns, cx + col, cy + row)
+        match sampled {
+            .Some(color) => cells.push(color),
+            .None => cells.push(doc.pad_color),
+        }
+    }
+    cells
+}
+
+priv fn hex2(v: u8) -> str {
+    let digits: [str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F",
+    ]
+    let hi = digits[(v >> 4u8).to_u64()]
+    let lo = digits[(v & 15u8).to_u64()]
+    "$hi$lo"
+}
+
+/// `#RRGGBB` maiúsculo de uma cor (a etiqueta do preenchimento, spec M6).
+pub fn hex_of(color: mudae_crop.core.Rgb) -> str {
+    let r = hex2(color.r)
+    let g = hex2(color.g)
+    let b = hex2(color.b)
+    "#$r$g$b"
+}

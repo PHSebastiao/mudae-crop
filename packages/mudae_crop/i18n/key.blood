@@ -643,6 +643,11 @@ pub enum Key {
     ImportStageRendering,
     ImportProgressPercent,
     ImportPastedImage,
+    // --- recorte interativo (issue #46) ---
+    CropEyedropper,
+    CropEyedropperHint,
+    CropAdjustHint,
+    CropRotateLabel,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1286,5 +1291,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ImportStageRendering)
     keys.push(Key.ImportProgressPercent)
     keys.push(Key.ImportPastedImage)
+    // --- recorte interativo (issue #46) ---
+    keys.push(Key.CropEyedropper)
+    keys.push(Key.CropEyedropperHint)
+    keys.push(Key.CropAdjustHint)
+    keys.push(Key.CropRotateLabel)
     keys
 }

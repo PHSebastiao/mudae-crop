@@ -640,5 +640,10 @@ priv fn zh_hans(key: Key) -> str {
         .ImportStageRendering => "正在渲染预览…",
         .ImportProgressPercent => "{percent} %",
         .ImportPastedImage => "粘贴的图片",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "取色器",
+        .CropEyedropperHint => "点击图像，将其颜色用作填充色。",
+        .CropAdjustHint => "Shift 解锁比例 · Alt 跳过吸附 · Esc 完成",
+        .CropRotateLabel => "旋转 (R)",
     }
 }
