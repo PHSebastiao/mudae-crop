@@ -1,0 +1,22 @@
+/// `g5_retest`: harness descartável do reteste do portão G5 (issue #33).
+/// Mesmo molde instrumentado do `tools/g2` (issue #30), adaptado para rodar
+/// como pacote do workspace no Linux: abre a janela, conta quadros, recebe
+/// clique/teclado, acorda a UI via `post_event` de uma tarefa em outra thread
+/// e fecha limpo com exit 0 só se tudo conferir. Fora do app de propósito.
+Package {
+    name: "g5_retest"
+    version: "0.1.0"
+    entry: "g5_retest.main"
+    deps: [
+        Dep { name: "ui", caps: [], allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    batches: [
+        Batch {
+            name: "g5_retest"
+            marks: [.Leaf]
+            include: ["packages/g5_retest/*.blood"]
+            exclude: ["packages/g5_retest/*_tests.blood"]
+        }
+    ]
+}
