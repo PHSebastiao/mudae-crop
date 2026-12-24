@@ -20,20 +20,21 @@ Tudo vem de [`versions.env`](versions.env), o pin único da toolchain:
 
 | Campo | Valor |
 |---|---|
-| Blood | v0.0.19 |
-| Commit | `0154c82ca169f3809c1c4db43080b37073abb193` |
+| Blood | v0.0.21 |
+| Commit | `37743b769c9addf5c6ed0357caede6d6e8979992` |
 | Seed Linux (bootstrap) | `blood-0.0.19-linux-x86_64.tar.gz`, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8` |
 | LLVM Windows | 21.1.8 (`clang.exe`, `lld-link.exe`, `LLVM-C.dll`) |
 
-A spec foi escrita lendo o v0.0.19 no commit
-`5fe4578751c919d84edf8d6b83ee6e86cc21a44f`, mas esse commit falha no
-cross-emit para Windows: o `blood build --emit-ir --target
-x86_64-pc-windows-msvc` recusa `fstat` (só Linux/macOS/wasm) alcançável em
-`blood_blood.runner.host_temp_fd_dir_id`. O primeiro commit seguinte que
-corrige isso — ainda na versão 0.0.19 e com o mesmo seed — é
-`0154c82ca169f3809c1c4db43080b37073abb193`
-("fix(runner): use DirFd.borrow().fstat() in host_temp_fd_dir_id for Windows
-emit (#2544)"). A versão e o motivo ficam registrados em `versions.env`.
+O pin anterior (v0.0.19 @ `0154c82ca169f3809c1c4db43080b37073abb193`) foi
+subido na issue #74 para o tag v0.0.21. O v0.0.22 foi tentado primeiro e
+reprovou: o compilador dessa versão aplica a leitura de campos `priv` entre
+pacotes de usuário, mas o `pkg/image` do tag v0.0.22 sela
+`GifReader.frame`/`loop_count` sem nenhum acessor público, então o
+`packages/anim` não lê mais o canvas do GIF (`sealed_field_read`). O fix
+upstream (`GifReader.frame()`/`loop_count()`, commit `33fd9f5c`) é posterior
+ao tag e os deps `.Blood` resolvem por ref de tag, então ele não chega ao
+`package.lock`; o re-pin para 0.0.22+ fica para quando uma release o carregar.
+Detalhes e evidência na issue #74 e em `versions.env`.
 
 Antes da issue #70 o CI usava o seed v0.0.19 (tag) no Linux e o artefato do
 `0154c82c` no Windows; o skew reprovava código bom no Linux (run
@@ -87,7 +88,7 @@ Ele publica três artefatos no mesmo run:
      liga `blood0.exe` com `lld-link.exe`;
    - monta o workspace mínimo de bootstrap e roda os estágios
      `B0 -> B1 -> B2` (e `B2 -> B3` se `B1 != B2`), exigindo ponto fixo
-     (`B1 == B2` ou `B2 == B3`), PE32+ x86-64 e versão `blood 0.0.19`;
+     (`B1 == B2` ou `B2 == B3`), PE32+ x86-64 e versão `blood 0.0.21`;
    - constrói o `std-store` selado com o compilador final;
    - monta a distribuição (`blood.exe` + `std-store/` lado a lado), copia para
      fora do checkout e testa: `blood new hello`, `blood load .`, `blood check`,
@@ -97,14 +98,14 @@ Ele publica três artefatos no mesmo run:
    - sobe o artefato `blood-windows-x86_64`.
 
 Os dois compiladores publicados no mesmo run reportam a mesma versão
-(`0.0.19`) e foram construídos do mesmo commit (`0154c82c`).
+(`0.0.21`) e foram construídos do mesmo commit (`37743b76`).
 
 ## Artefatos
 
 ### `blood-linux-x86_64`
 
 - `blood` — compilador Linux x86-64 (ELF 64-bit); `--version` diz
-  `blood 0.0.19 ...`;
+  `blood 0.0.21 ...`;
 - `std-store/` — biblioteca padrão selada (fica ao lado do `blood`, que a
   encontra sozinho sem `BLOOD_STD_STORE`);
 - `BUILD-INFO.json` — schema `mudae-crop.blood-toolchain.v1`:
@@ -117,7 +118,7 @@ Os dois compiladores publicados no mesmo run reportam a mesma versão
 
 ### `blood-windows-x86_64`
 
-- `blood.exe` — compilador Windows x86-64; `--version` deve dizer `blood 0.0.19 ...`;
+- `blood.exe` — compilador Windows x86-64; `--version` deve dizer `blood 0.0.21 ...`;
 - `std-store/` — biblioteca padrão selada (fica ao lado do `blood.exe`; o
   compilador a encontra sozinho, sem `BLOOD_STD_STORE`);
 - `BUILD-INFO.json` — versão, commit, hashes dos estágios, SHA-256 do
@@ -140,8 +141,8 @@ mesmo run e conferem, contra `toolchain/blood/versions.env`:
 - SHA-256 do binário `blood`/`blood.exe` contra `blood_exe_sha256`;
 - `--version` do compilador executado.
 
-Os logs dos dois jobs imprimem a mesma versão/commit (`blood_version=0.0.19`,
-`blood_commit=0154c82c...`) e o SHA-256 do binário. O seed v0.0.19 não é
+Os logs dos dois jobs imprimem a mesma versão/commit (`blood_version=0.0.21`,
+`blood_commit=37743b76...`) e o SHA-256 do binário. O seed v0.0.19 não é
 baixado pelo `ci.yml`; ele só existe dentro da construção do toolchain. Se o
 artefato expirar (retenção de 14 dias), rode o workflow de novo e passe o novo
 run id no dispatch.
@@ -196,7 +197,7 @@ Para desenvolver no dia a dia sem depender do CI, use o artefato
 `blood-linux-x86_64` do run do workflow (ou gere-o localmente com
 `linux-build.sh`) e coloque o diretório do `blood` no `PATH`. O seed oficial
 v0.0.19 serve só para bootstrapar essa construção; o compilador resultante é
-o do commit `0154c82c`.
+o do commit `37743b76`.
 
 1. No WSL2 (Ubuntu 24.04), instale `clang` 16+ e as bibliotecas de sistema que
    o Blood pede (Vulkan/Wayland/X11 etc. para `pkg/ui`).

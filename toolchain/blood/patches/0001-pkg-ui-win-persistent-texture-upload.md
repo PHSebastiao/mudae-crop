@@ -2,7 +2,7 @@
 
 Arquivo: [`0001-pkg-ui-win-persistent-texture-upload.patch`](0001-pkg-ui-win-persistent-texture-upload.patch)
 Alvo: `pkg/ui/win/d3d12_win.c` (somente este arquivo)
-Base: Blood v0.0.19 @ `0154c82ca169f3809c1c4db43080b37073abb193`
+Base: Blood v0.0.21 @ `37743b769c9addf5c6ed0357caede6d6e8979992` (rebaseado na issue #74; o `d3d12_win.c` upstream é o mesmo blob do pin v0.0.19 anterior)
 
 ## O quê
 
@@ -64,7 +64,7 @@ no Windows") e na mitigação da issue #71.
 
 O app não compila o `pkg/ui` do checkout do Blood: usa a cópia local reduzida
 `packages/ui/`, vinda do tag v0.0.19 (issue #43). Como o `d3d12_win.c` local
-diverge do commit preso `0154c82c` só nas partes de swapchain/waitable, o
+diverge do upstream só nas partes de swapchain/waitable, o
 mesmo patch 0001 foi **portado hunk a hunk** para
 `packages/ui/win/d3d12_win.c` (issue #71, remate) em vez de substituir o arquivo.
 O resultado é o mesmo caminho quente: `TexSlot.fmt`, anel de staging
@@ -75,6 +75,12 @@ local mediu p50 de 0,13–0,15 ms em 450×700 e 0,26 ms em 1 MP (antes ~2,9 ms e
 
 ## Verificação feita neste pin
 
+- Rebase da issue #74 (pin v0.0.21): upstream **não** corrigiu o upload (o
+  `d3d12_win.c` do tag continua com os dois `wait_gpu_idle` e criação por
+  envio), então o patch foi mantido e regenerado a partir do checkout limpo
+  do novo commit — `git apply --check` limpo e arquivo resultante idêntico
+  ao do pin anterior (SHA-256 `2609f0a3bf2c0807627c243674c8d82bbede99d2363408f7dcc442a0978ffb20`).
+  O patch antigo também aplicava limpo no v0.0.22.
 - `tools/g3` (60 s, 3 slots rotativos, auto-checagem vermelho→verde): 450×700 e
   1 MP cumprem p95 ≤ 2 ms / ≤ 4 ms, FPS ≥ 58, WorkingSet e heap estáveis.
 - `pkg/ui/win/smoke_win.c` (`--headless-render --both`): WARP e HW, 257×193

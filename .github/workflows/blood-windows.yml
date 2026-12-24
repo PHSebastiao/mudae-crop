@@ -1,8 +1,8 @@
 name: Blood toolchain (G1)
 
 # Pipeline do portão G1 (issue #28) e do compilador Linux unificado (issue #70):
-# tudo sai do commit preso em toolchain/blood/versions.env (v0.0.19, commit
-# 0154c82c), com o seed oficial v0.0.19 usado só como bootstrap.
+# tudo sai do commit preso em toolchain/blood/versions.env, com o seed
+# oficial do release anterior usado só como bootstrap.
 #   - build-linux: o seed compila o fonte preso no Linux e roda o bootstrap de
 #     ponto fixo (B1 -> B2 -> B3), gera o std-store, testa um programa novo e
 #     publica o artefato blood-linux-x86_64.

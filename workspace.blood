@@ -1,8 +1,8 @@
 /// Workspace da reescrita Mudae Crop (spec da issue #27, seção 4).
 /// `packages/*` lista os oito pacotes do esqueleto; o compilador vem preso em
-/// `toolchain/blood/versions.env` (v0.0.19, commit 0154c82c) e o pin abaixo
+/// `toolchain/blood/versions.env` (v0.0.21, commit 37743b76) e o pin abaixo
 /// só aceita essa versão.
 Workspace {
     members: ["packages/*"]
-    toolchain: "0.0.19"
+    toolchain: "0.0.21"
 }

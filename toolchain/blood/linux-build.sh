@@ -2,11 +2,11 @@
 # linux-build.sh <out-dir>
 #
 # Constroi nativamente no Linux x86-64 o compilador Blood preso em
-# toolchain/blood/versions.env (commit 0154c82c, versao 0.0.19), fazendo
-# bootstrap a partir do seed oficial v0.0.19 e conferindo o ponto fixo dos
+# toolchain/blood/versions.env, fazendo bootstrap a partir do seed oficial
+# do release anterior (BLOOD_SEED_TAG) e conferindo o ponto fixo dos
 # estagios auto-hospedados:
 #
-#   B0 = seed oficial v0.0.19 (so bootstrap)
+#   B0 = seed oficial do release anterior (so bootstrap)
 #   B1 = B0 compila o fonte preso
 #   B2 = B1 compila o fonte preso
 #   B3 = B2 compila o fonte preso (somente se B1 != B2)
@@ -15,7 +15,7 @@
 # compilador final, testa um programa Blood novo num diretorio limpo e grava em
 # <out-dir>: blood (ELF x86-64), std-store/, BUILD-INFO.json e as licencas.
 #
-# O seed v0.0.19 e usado apenas aqui (e no linux-emit-ir.sh) como bootstrap da
+# O seed de versions.env e usado apenas aqui (e no linux-emit-ir.sh) como bootstrap da
 # construcao; o CI do esqueleto consome o artefato blood-linux-x86_64 gerado por
 # este script, nao o seed.
 set -euo pipefail
@@ -113,7 +113,7 @@ src_version=$(awk '
 echo "linux-build: source commit=$BLOOD_COMMIT version=$src_version"
 
 # ---------------------------------------------------------------------------
-# 2. Official v0.0.19 Linux seed (B0, bootstrap only).
+# 2. Official previous-release Linux seed (B0, bootstrap only).
 # ---------------------------------------------------------------------------
 seed_dir=$work/seed
 seed_bin=$(bash "$here/linux-seed.sh" "$seed_dir") ||

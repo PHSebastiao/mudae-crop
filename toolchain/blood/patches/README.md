@@ -1,8 +1,8 @@
 # Patches locais do Blood (mitigação do G3 — issue #71)
 
 Série pequena e documentada de patches sobre o código-fonte do Blood preso em
-[`../versions.env`](../versions.env) (v0.0.19, commit
-`0154c82ca169f3809c1c4db43080b37073abb193`). O projeto Blood não aceita
+[`../versions.env`](../versions.env) (v0.0.21, commit
+`37743b769c9addf5c6ed0357caede6d6e8979992`). O projeto Blood não aceita
 contribuições externas; a licença MIT permite manter esta cópia local mínima.
 
 O passo de aplicação fica isolado no bloco **"1b. Apply local Blood patches"**

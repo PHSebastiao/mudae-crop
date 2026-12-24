@@ -46,6 +46,7 @@ index 805dcce..3317907 100644
 -) {
 -    *out_tex = NULL;
 -    if (!g || !g->shared || !g->shared->device || !pixels || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) {
+-        return false;
 +static bool ensure_upload_stage(UiGpu *g, uint64_t need_bytes) {
 +    if (need_bytes == 0uLL) return false;
 +    uint64_t stride = align_up(need_bytes, (uint64_t)D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
@@ -56,7 +57,20 @@ index 805dcce..3317907 100644
 +    if (g->upload_stage && g->upload_stage_ptr) {
 +        ID3D12Resource_Unmap(g->upload_stage, 0u, NULL);
 +        g->upload_stage_ptr = NULL;
-+    }
+     }
+-    ID3D12Device *dev = g->shared->device;
+-    ID3D12Resource *tex = create_tex2d(dev, w, h, tex_fmt, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, NULL);
+-    if (!tex) return false;
+-
+-    uint32_t aligned_pitch = (uint32_t)align_up((uint64_t)w * 4uLL, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+-    uint64_t stage_bytes = (uint64_t)aligned_pitch * (uint64_t)h;
+-    ID3D12Resource *stage = create_buffer(dev, D3D12_HEAP_TYPE_UPLOAD, stage_bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+-    if (!stage) {
+-        COM_RELEASE(tex);
+-        return false;
+-    }
+-
+-    uint8_t *mapped = NULL;
 +    COM_RELEASE(g->upload_stage);
 +    g->upload_slot_bytes = 0uLL;
 +    if (stride > UINT64_MAX / UPLOAD_RING) return false;
@@ -67,25 +81,20 @@ index 805dcce..3317907 100644
 +    );
 +    if (!buf) return false;
 +    uint8_t *ptr = NULL;
-+    D3D12_RANGE zero_r = { 0u, 0u };
+     D3D12_RANGE zero_r = { 0u, 0u };
+-    if (FAILED(ID3D12Resource_Map(stage, 0u, &zero_r, (void **)&mapped)) || !mapped) {
+-        COM_RELEASE(stage);
+-        COM_RELEASE(tex);
 +    if (FAILED(ID3D12Resource_Map(buf, 0u, &zero_r, (void **)&ptr)) || !ptr) {
 +        COM_RELEASE(buf);
-         return false;
-     }
--    ID3D12Device *dev = g->shared->device;
--    ID3D12Resource *tex = create_tex2d(dev, w, h, tex_fmt, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, NULL);
--    if (!tex) return false;
++        return false;
++    }
 +    g->upload_stage = buf;
 +    g->upload_stage_ptr = ptr;
 +    g->upload_slot_bytes = stride;
 +    return true;
 +}
- 
--    uint32_t aligned_pitch = (uint32_t)align_up((uint64_t)w * 4uLL, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
--    uint64_t stage_bytes = (uint64_t)aligned_pitch * (uint64_t)h;
--    ID3D12Resource *stage = create_buffer(dev, D3D12_HEAP_TYPE_UPLOAD, stage_bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
--    if (!stage) {
--        COM_RELEASE(tex);
++
 +// Uploads RGBA/BGRA pixels into a persistent per-slot texture. Same-dimension
 +// updates reuse both texture and staging ring and only await the fence of the
 +// staging slot being reused; the copy rides on the queue order, never on a
@@ -98,17 +107,12 @@ index 805dcce..3317907 100644
 +    if (!g || !g->shared || !g->shared->device || !slot || !pixels || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) {
          return false;
      }
-+    uint32_t tight = w * 4u;
+     uint32_t tight = w * 4u;
 +    if (src_row_bytes < tight) return false;
 +    uint32_t aligned_pitch = (uint32_t)align_up((uint64_t)tight, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
 +    uint64_t stage_bytes = (uint64_t)aligned_pitch * (uint64_t)h;
 +    if (stage_bytes == 0uLL || stage_bytes > (uint64_t)SIZE_MAX) return false;
- 
--    uint8_t *mapped = NULL;
--    D3D12_RANGE zero_r = { 0u, 0u };
--    if (FAILED(ID3D12Resource_Map(stage, 0u, &zero_r, (void **)&mapped)) || !mapped) {
--        COM_RELEASE(stage);
--        COM_RELEASE(tex);
++
 +    bool fresh = !slot->tex || slot->w != w || slot->h != h || slot->fmt != tex_fmt;
 +    ID3D12Resource *new_tex = NULL;
 +    if (fresh) {
@@ -123,9 +127,8 @@ index 805dcce..3317907 100644
 +    }
 +    if (!ensure_upload_stage(g, stage_bytes)) {
 +        COM_RELEASE(new_tex);
-         return false;
-     }
--    uint32_t tight = w * 4u;
++        return false;
++    }
 +
 +    uint32_t ri = g->upload_ix;
 +    g->upload_ix = (g->upload_ix + 1u) % UPLOAD_RING;

@@ -7,7 +7,7 @@
 #
 # Etapas:
 #   1. baixa o codigo-fonte do Blood no commit preso;
-#   2. baixa e confere o SHA-256 do seed Linux v0.0.19;
+#   2. baixa e confere o SHA-256 do seed Linux de versions.env;
 #   3. monta o workspace minimo de bootstrap (tools/stage-bootstrap-ws.sh);
 #   4. compila o stage 1 com o seed a partir do commit preso;
 #   5. emite o IR Windows com o stage 1.
@@ -100,7 +100,8 @@ src_version=$(awk '
 # 2. Pinned Linux seed compiler.
 seed_dir=$work/seed
 seed_bin=$seed_dir/blood
-archive_name="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+# Seed is the previous release (upstream seed.json): version comes from the tag.
+archive_name="blood-${BLOOD_SEED_TAG#v}-linux-x86_64.tar.gz"
 archive=$seed_dir/$archive_name
 mkdir -p -- "$seed_dir"
 if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$BLOOD_SEED_SHA256_LINUX_X86_64" ]; then
