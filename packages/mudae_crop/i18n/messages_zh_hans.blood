@@ -656,5 +656,13 @@ priv fn zh_hans(key: Key) -> str {
         .SecretsTokenSaved => "令牌已保存在此设备上。",
         .ImagechestInvalidToken => "此令牌无效：不能为空，也不能包含换行或引号。",
         .ImagechestAccountConfirmed => "账户已确认：{name}。",
+        // --- GIF 优化: 目标面板 (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "压缩 {compression} · {colors} 色",
+        .OptimizePanelTargetMet => "已达到目标",
+        .OptimizePanelTargetMissed => "未达到目标",
+        .OptimizePanelNoTarget => "无目标",
+        .OptimizePanelShowBefore => "显示之前",
+        .OptimizePanelShowAfter => "显示之后",
     }
 }

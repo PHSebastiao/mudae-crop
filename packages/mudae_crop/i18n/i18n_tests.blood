@@ -35,7 +35,7 @@ priv fn same_placeholders(a: Vec<str>, b: Vec<str>) -> bool {
 test "every key resolves in all six languages" {
     let keys = mudae_crop.i18n.Key.all()
     let locales = mudae_crop.i18n.Locale.all()
-    assert keys.len() == 647
+    assert keys.len() == 654
     assert locales.len() == 6
     for locale in locales {
         for key in keys {
@@ -275,4 +275,34 @@ test "settings JSON patch preserves other fields and drops duplicate language" {
     assert mudae_crop.i18n.saved_language("not json") == .None
     assert mudae_crop.i18n.saved_language("{}") == .None
     assert mudae_crop.i18n.saved_language("{\"language\":42}") == .None
+}
+
+test "optimize panel maps to its keys and toggle label follows the preview side" {
+    let panel = mudae_crop.gif.OptimizePanel {
+        before_bytes: 9000u64,
+        after_bytes: 4200u64,
+        compression: 100u32,
+        colors_used: 65u32,
+        target_bytes: 5000u64,
+        target_reached: true,
+        showing_after: true,
+    }
+    assert mudae_crop.i18n.optimize_target_key(panel) == .OptimizePanelTargetMet
+    assert mudae_crop.i18n.optimize_toggle_key(panel) == .OptimizePanelShowBefore
+    assert mudae_crop.i18n.render_text(.PtBr, mudae_crop.i18n.optimize_size_ref("9,0 MB", "4,2 MB")) == "9,0 MB → 4,2 MB"
+    assert mudae_crop.i18n.render_text(.En, mudae_crop.i18n.optimize_compression_ref(panel)) == "compression 100 · 65 colors"
+    assert mudae_crop.i18n.render_text(.PtBr, mudae_crop.i18n.optimize_compression_ref(panel)) == "compressão 100 · 65 cores"
+
+    let missed = panel
+    missed.target_reached = false
+    assert mudae_crop.i18n.optimize_target_key(missed) == .OptimizePanelTargetMissed
+
+    let off = panel
+    off.target_bytes = 0u64
+    assert mudae_crop.i18n.optimize_target_key(off) == .OptimizePanelNoTarget
+
+    let before_panel = panel
+    before_panel.showing_after = false
+    assert mudae_crop.i18n.optimize_toggle_key(before_panel) == .OptimizePanelShowAfter
+    assert mudae_crop.i18n.render_text(.PtBr, mudae_crop.i18n.TextRef.new(.OptimizePanelShowAfter)) == "Mostrar depois"
 }

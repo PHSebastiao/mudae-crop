@@ -656,5 +656,13 @@ priv fn es(key: Key) -> str {
         .SecretsTokenSaved => "Token guardado en este dispositivo.",
         .ImagechestInvalidToken => "Este token no es válido: no puede estar vacío ni contener saltos de línea o comillas.",
         .ImagechestAccountConfirmed => "Cuenta confirmada: {name}.",
+        // --- optimizar GIF: panel del objetivo (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "compresión {compression} · {colors} colores",
+        .OptimizePanelTargetMet => "objetivo alcanzado",
+        .OptimizePanelTargetMissed => "objetivo no alcanzado",
+        .OptimizePanelNoTarget => "sin objetivo",
+        .OptimizePanelShowBefore => "Mostrar antes",
+        .OptimizePanelShowAfter => "Mostrar después",
     }
 }

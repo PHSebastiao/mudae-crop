@@ -656,5 +656,13 @@ priv fn ja(key: Key) -> str {
         .SecretsTokenSaved => "トークンはこのデバイスに保存されました。",
         .ImagechestInvalidToken => "このトークンは無効です。空にしたり、改行や引用符を含めたりできません。",
         .ImagechestAccountConfirmed => "アカウントを確認しました：{name}。",
+        // --- GIF 最適化: 目標パネル (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "圧縮 {compression} · {colors} 色",
+        .OptimizePanelTargetMet => "目標に到達",
+        .OptimizePanelTargetMissed => "目標に未到達",
+        .OptimizePanelNoTarget => "目標なし",
+        .OptimizePanelShowBefore => "変更前を表示",
+        .OptimizePanelShowAfter => "変更後を表示",
     }
 }

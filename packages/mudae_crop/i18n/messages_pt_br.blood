@@ -656,5 +656,13 @@ priv fn pt_br(key: Key) -> str {
         .SecretsTokenSaved => "Token guardado neste dispositivo.",
         .ImagechestInvalidToken => "Este token não é válido: ele não pode estar vazio nem ter quebra de linha ou aspas.",
         .ImagechestAccountConfirmed => "Conta confirmada: {name}.",
+        // --- otimizar GIF: painel do alvo (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "compressão {compression} · {colors} cores",
+        .OptimizePanelTargetMet => "alvo alcançado",
+        .OptimizePanelTargetMissed => "alvo não alcançado",
+        .OptimizePanelNoTarget => "sem alvo",
+        .OptimizePanelShowBefore => "Mostrar antes",
+        .OptimizePanelShowAfter => "Mostrar depois",
     }
 }

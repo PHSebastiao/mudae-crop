@@ -432,3 +432,308 @@ test "ida e volta com o GIF do corpus: mesmos quadros unidos, tempos e cores per
         }
     }
 }
+
+// --- busca pelo alvo, pontilhado e perda (issue #52) ---
+
+/// Quadro de duas cores vizinhas em Oklab, escolhidas por um LCG por
+/// pixel: sem padrão repetido para o LZW exato aproveitar, mas com uma
+/// cor vizinha para a perda aceitar dentro da tolerância.
+priv fn t_two_tone_frame(w: u32, h: u32, seed: u32, delay_ms: u32) -> InputFrame {
+    let npix = w.to_u64() * h.to_u64()
+    let data: Vec<u8> = Vec.with_capacity(npix * 4u64)
+    let state: u32 = seed
+    let i: u64 = 0u64
+    while i < npix {
+        state = state.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        if (state >> 31u32) == 0u32 {
+            data.push(110u8)
+            data.push(120u8)
+            data.push(130u8)
+        } else {
+            data.push(120u8)
+            data.push(124u8)
+            data.push(126u8)
+        }
+        data.push(255u8)
+        i += 1u64
+    }
+    InputFrame { pixels: data, delay_ms }
+}
+
+priv fn t_two_tone_frames() -> Vec<InputFrame> {
+    [
+        t_two_tone_frame(48u32, 32u32, 12345u32, 20u32),
+        t_two_tone_frame(48u32, 32u32, 67890u32, 20u32),
+        t_two_tone_frame(48u32, 32u32, 24680u32, 30u32),
+    ]
+}
+
+priv fn t_smooth_gradient_frame(w: u32, h: u32, delay_ms: u32) -> InputFrame {
+    let data: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let x: u32 = 0u32
+    while x < w {
+        let y: u32 = 0u32
+        while y < h {
+            data.push(((x.to_u64() * 255u64) / w.to_u64()).to_u8())
+            data.push(((y.to_u64() * 255u64) / h.to_u64()).to_u8())
+            data.push(128u8)
+            data.push(255u8)
+            y += 1u32
+        }
+        x += 1u32
+    }
+    InputFrame { pixels: data, delay_ms }
+}
+
+test "escada: sem perda primeiro, compressão 40 a 200, depois cores 128 a 16" {
+    let ladder = gif_ladder()
+    assert ladder.len() == 15u64
+    assert ladder[0] == LadderRung { compression: 0u32, colors: 256u32, axis: SearchAxis.Compression }
+    let i: u64 = 1u64
+    while i < 9u64 {
+        assert ladder[i].axis == SearchAxis.Compression
+        assert ladder[i].colors == 256u32
+        assert ladder[i].compression > ladder[i - 1u64].compression
+        i += 1u64
+    }
+    assert ladder[1].compression == 40u32
+    assert ladder[8].compression == 200u32
+    let j: u64 = 9u64
+    while j < 15u64 {
+        assert ladder[j].axis == SearchAxis.Colors
+        assert ladder[j].compression == 200u32
+        assert ladder[j].colors < ladder[j - 1u64].colors
+        j += 1u64
+    }
+    assert ladder[9].colors == 128u32
+    assert ladder[14].colors == 16u32
+    assert gif_lossy_tolerance_sq(0u32) == 0.0
+    assert gif_lossy_tolerance_sq(40u32) < gif_lossy_tolerance_sq(100u32)
+    assert gif_lossy_tolerance_sq(100u32) < gif_lossy_tolerance_sq(200u32)
+}
+
+test "pontilhado automático: degradê suave vira ordenado, sólido não" {
+    let solid: Vec<InputFrame> = [t_solid(32u32, 16u32, 90u8, 90u8, 90u8, 20u32)]
+    assert gif_gradient_score(32u32, 16u32, solid.view_of()) == 0.0
+    assert gif_auto_dither(32u32, 16u32, solid.view_of()) == Dither.None
+    assert gif_resolve_dither(Dither.Auto, 32u32, 16u32, solid.view_of()) == Dither.None
+
+    let grad: Vec<InputFrame> = [t_smooth_gradient_frame(64u32, 32u32, 20u32)]
+    assert gif_gradient_score(64u32, 32u32, grad.view_of()) >= GRADIENT_THRESHOLD
+    assert gif_auto_dither(64u32, 32u32, grad.view_of()) == Dither.Ordered
+    assert gif_resolve_dither(Dither.Auto, 64u32, 32u32, grad.view_of()) == Dither.Ordered
+    assert gif_resolve_dither(Dither.Diffusion, 64u32, 32u32, grad.view_of()) == Dither.Diffusion
+    assert gif_resolve_dither(Dither.None, 64u32, 32u32, grad.view_of()) == Dither.None
+}
+
+test "ruído azul fixo: área parada fica idêntica entre quadros, por bytes" {
+    let frame = t_smooth_gradient_frame(64u32, 32u32, 20u32)
+    let frames: Vec<InputFrame> = [frame.clone(), frame]
+    let prep = gif_prepare_variant(64u32, 32u32, frames.view_of(), 16u32, Dither.Ordered)?
+    let npix = 64u64 * 32u64
+    let p: u64 = 0u64
+    while p < npix {
+        assert prep.indices[p] == prep.indices[npix + p]
+        p += 1u64
+    }
+    // E o pontilhado realmente mexe no mapeamento frente ao sem pontilhar.
+    let plain = gif_prepare_variant(64u32, 32u32, frames.view_of(), 16u32, Dither.None)?
+    let diffs: u64 = 0u64
+    let q: u64 = 0u64
+    while q < npix {
+        if prep.indices[q] != plain.indices[q] { diffs += 1u64 }
+        q += 1u64
+    }
+    assert diffs > 0u64
+    let n: f64 = gif_blue_noise(7u64, 3u64)
+    assert n >= 0.0 && n < 1.0
+    assert n == gif_blue_noise(7u64, 3u64)
+}
+
+test "difusão: ida e volta com tempos certos e erro contido" {
+    let frames: Vec<InputFrame> = [t_smooth_gradient_frame(48u32, 24u32, 20u32)]
+    let prep = gif_prepare_variant(48u32, 24u32, frames.view_of(), 16u32, Dither.Diffusion)?
+    let ws = Workspace.new()
+    let out: Vec<u8> = []
+    gif_write_lossy_into(prep, EncodeOptions.default(), mut ws, 0.0, mut out)
+    let back = t_decode_all(out)?
+    assert back.len() == 1u64
+    assert back[0].delay_ms == 20u32
+    assert t_mean_channel_delta(back[0].pixels.view_of(), frames[0].pixels.view_of()) <= 20u64
+}
+
+test "LZW com perda diminui e tolerância zero é o LZW exato" {
+    let frames = t_two_tone_frames()
+    let prep = gif_prepare_variant(48u32, 32u32, frames.view_of(), 256u32, Dither.None)?
+    let opts = EncodeOptions.default()
+    let ws = Workspace.new()
+    let exact: Vec<u8> = []
+    gif_write_into(prep.clone(), opts, mut ws.clone(), mut exact)
+    let zero_tol: Vec<u8> = []
+    gif_write_lossy_into(prep.clone(), opts, mut ws.clone(), 0.0, mut zero_tol)
+    assert zero_tol == exact
+    let lossy: Vec<u8> = []
+    gif_write_lossy_into(prep, opts, mut ws, gif_lossy_tolerance_sq(200u32), mut lossy)
+    assert lossy.len() < exact.len()
+    assert gif_validate_candidate(move lossy.clone(), 48u32, 32u32, 3u64, gif_expected_total_ms(frames.view_of()))
+    let back = t_decode_all(lossy)?
+    assert back.len() == 3u64
+    assert back[2].delay_ms == 30u32
+}
+
+test "leitura de volta reprova candidato corrompido em cada dimensão" {
+    let frames: Vec<InputFrame> = [
+        t_solid(8u32, 6u32, 200u8, 10u8, 10u8, 20u32),
+        t_solid(8u32, 6u32, 10u8, 10u8, 200u8, 40u32),
+    ]
+    let encoded = gif_encode(8u32, 6u32, frames.view_of(), EncodeOptions.default())?
+    assert gif_candidate_problem(move encoded.clone(), 8u32, 6u32, 2u64, 60u64) == CandidateProblem.Ok
+    assert gif_candidate_problem(move encoded.clone(), 9u32, 6u32, 2u64, 60u64) == CandidateProblem.Dimensions
+    assert gif_candidate_problem(move encoded.clone(), 8u32, 6u32, 3u64, 60u64) == CandidateProblem.VisibleFrames
+    assert gif_candidate_problem(move encoded.clone(), 8u32, 6u32, 2u64, 61u64) == CandidateProblem.Duration
+    let truncated: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < encoded.len() / 2u64 {
+        truncated.push(encoded[i])
+        i += 1u64
+    }
+    assert gif_candidate_problem(move truncated, 8u32, 6u32, 2u64, 60u64) != CandidateProblem.Ok
+    let garbage: Vec<u8> = [1u8, 2u8, 3u8]
+    assert gif_candidate_problem(move garbage, 8u32, 6u32, 2u64, 60u64) == CandidateProblem.BadDecode
+}
+
+test "sem perda que cabe encerra na hora; alvo desligado não aplica perda" {
+    let frames = t_two_tone_frames()
+    let lossless = gif_encode(48u32, 32u32, frames.view_of(), EncodeOptions.default())?
+    let fits = OptimizeOptions { target_bytes: lossless.len() + 100u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+    let res = gif_optimize_to_target(48u32, 32u32, frames.view_of(), fits)?
+    assert res.rung == 0u64
+    assert res.compression == 0u32
+    assert res.evaluations == 1u64
+    assert res.rounds == 0u64
+    assert res.target_reached
+    assert res.size == lossless.len()
+    assert res.bytes == lossless
+
+    let off = gif_optimize_to_target(48u32, 32u32, frames.view_of(), OptimizeOptions.default())?
+    assert off.rung == 0u64
+    assert off.compression == 0u32
+    assert off.bytes == lossless
+}
+
+test "a busca encontra o alvo, reaproveita cores e monta o painel" {
+    let frames = t_two_tone_frames()
+    let lossless = gif_encode(48u32, 32u32, frames.view_of(), EncodeOptions.default())?
+    let target = lossless.len() * 3u64 / 4u64
+    let opts = OptimizeOptions { target_bytes: target, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+    let res = gif_optimize_to_target(48u32, 32u32, frames.view_of(), opts)?
+    assert res.target_reached
+    assert res.size <= target
+    assert res.rung >= 1u64
+    assert res.rounds >= 1u64 && res.rounds <= 3u64
+    // Reaproveitamento: menos preparações quantizadas do que avaliações —
+    // os degraus de compressão dividem a preparação de 256 cores.
+    assert res.prepares < res.evaluations
+    assert res.lossless_size == lossless.len()
+    assert res.bytes.len() == res.size
+    let ladder = gif_ladder()
+    assert res.compression == ladder[res.rung].compression
+    assert res.colors == ladder[res.rung].colors
+    assert res.colors_used >= 1u32 && res.colors_used <= res.colors
+    assert gif_validate_candidate(move res.bytes.clone(), 48u32, 32u32, 3u64, gif_expected_total_ms(frames.view_of()))
+
+    let panel = gif_optimize_panel(res)
+    assert panel.before_bytes == lossless.len()
+    assert panel.after_bytes == res.size
+    assert panel.compression == res.compression
+    assert panel.colors_used == res.colors_used
+    assert panel.target_bytes == target
+    assert panel.target_reached
+    assert panel.showing_after
+    let toggled = panel
+    toggled.toggle_preview()
+    assert !toggled.showing_after
+    toggled.toggle_preview()
+    assert toggled.showing_after
+}
+
+test "alvo impossível devolve o menor candidato válido, sem alcançá-lo" {
+    let frames = t_two_tone_frames()
+    let opts = OptimizeOptions { target_bytes: 1u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+    let res = gif_optimize_to_target(48u32, 32u32, frames.view_of(), opts)?
+    assert !res.target_reached
+    assert res.size > 1u64
+    assert res.rung >= 1u64
+    assert gif_validate_candidate(move res.bytes.clone(), 48u32, 32u32, 3u64, gif_expected_total_ms(frames.view_of()))
+}
+
+test "busca paralela por rodadas produz os mesmos bytes que a serial" {
+    let frames = t_two_tone_frames()
+    let lossless = gif_encode(48u32, 32u32, frames.view_of(), EncodeOptions.default())?
+    let opts = OptimizeOptions { target_bytes: lossless.len() * 3u64 / 4u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+    let serial = gif_optimize_to_target(48u32, 32u32, frames.view_of(), opts)?
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let parallel = gif_optimize_to_target_parallel(48u32, 32u32, frames.view_of(), opts)?
+        assert parallel.bytes == serial.bytes
+        assert parallel.rung == serial.rung
+        assert parallel.size == serial.size
+    }
+}
+
+test "estimativa E3: exata até 8 quadros, proporcional depois" {
+    let few: Vec<InputFrame> = [
+        t_smooth_gradient_frame(32u32, 24u32, 20u32),
+        t_smooth_gradient_frame(32u32, 24u32, 20u32),
+        t_smooth_gradient_frame(32u32, 24u32, 20u32),
+        t_smooth_gradient_frame(32u32, 24u32, 20u32),
+    ]
+    let exact = gif_encode(32u32, 24u32, few.view_of(), EncodeOptions.default())?
+    assert gif_estimate_size(32u32, 24u32, few.view_of())? == exact.len()
+
+    let many: Vec<InputFrame> = []
+    let f: u64 = 0u64
+    while f < 16u64 {
+        many.push(t_two_tone_frame(32u32, 24u32, 1000u32 + f.to_u32(), 20u32))
+        f += 1u64
+    }
+    let actual = gif_encode(32u32, 24u32, many.view_of(), EncodeOptions.default())?
+    let estimate = gif_estimate_size(32u32, 24u32, many.view_of())?
+    assert estimate > 0u64
+    assert estimate * 2u64 >= actual.len()
+    assert estimate <= actual.len() + actual.len() / 2u64
+}
+
+test "corpus: com o alvo do original (escalado), o GIF não passa dele" {
+    provide { std.sys.SystemFs } {
+        let bytes: Vec<u8> = std.sys.Fs.read(GIF_CORPUS)?
+        let raw = t_decode_all(bytes.clone())?
+        let merged = mudae_crop.anim.merge_frames(raw)
+        let take = if merged.len() > 8u64 { 8u64 } else { merged.len() }
+        let frames: Vec<InputFrame> = []
+        let fi: u64 = 0u64
+        while fi < take {
+            frames.push(InputFrame { pixels: merged[fi].pixels.clone(), delay_ms: merged[fi].delay_ms })
+            fi += 1u64
+        }
+        // O codificador do original fez 5.227.465 B nos 150 quadros do
+        // corpus (#34); escalado para os 8 quadros desta prova (8 em vez
+        // dos 24 do #51 porque a busca codifica cada degrau — a busca
+        // paralela por rodadas mantém o caso dentro do timeout):
+        let target = 5227465u64 * take / 150u64
+        let opts = OptimizeOptions { target_bytes: target, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            let res = gif_optimize_to_target_parallel(450u32, 700u32, frames.view_of(), opts)?
+            assert res.target_reached
+            assert res.size <= target
+            assert res.dither == Dither.Ordered
+            assert gif_validate_candidate(move res.bytes.clone(), 450u32, 700u32, take, gif_expected_total_ms(frames.view_of()))
+            let back = t_decode_all(res.bytes.clone())?
+            assert back.len() == take
+            let gi: u64 = 0u64
+            while gi < take {
+                assert t_mean_channel_delta(back[gi].pixels.view_of(), frames[gi].pixels.view_of()) <= 16u64
+                gi += 1u64
+            }
+        }
+    }
+}

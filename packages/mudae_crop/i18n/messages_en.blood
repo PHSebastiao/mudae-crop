@@ -656,5 +656,13 @@ priv fn en(key: Key) -> str {
         .SecretsTokenSaved => "Token saved on this device.",
         .ImagechestInvalidToken => "This token is not valid: it cannot be empty or contain a newline or quotes.",
         .ImagechestAccountConfirmed => "Account confirmed: {name}.",
+        // --- optimize GIF: target panel (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "compression {compression} · {colors} colors",
+        .OptimizePanelTargetMet => "target reached",
+        .OptimizePanelTargetMissed => "target not reached",
+        .OptimizePanelNoTarget => "no target",
+        .OptimizePanelShowBefore => "Show before",
+        .OptimizePanelShowAfter => "Show after",
     }
 }

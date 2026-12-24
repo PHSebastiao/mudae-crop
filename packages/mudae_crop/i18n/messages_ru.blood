@@ -656,5 +656,13 @@ priv fn ru(key: Key) -> str {
         .SecretsTokenSaved => "Токен сохранён на этом устройстве.",
         .ImagechestInvalidToken => "Этот токен недействителен: он не может быть пустым или содержать перевод строки или кавычки.",
         .ImagechestAccountConfirmed => "Аккаунт подтверждён: {name}.",
+        // --- оптимизация GIF: панель цели (issue #52) ---
+        .OptimizePanelBeforeAfter => "{before} → {after}",
+        .OptimizePanelCompressionColors => "сжатие {compression} · {colors} цветов",
+        .OptimizePanelTargetMet => "цель достигнута",
+        .OptimizePanelTargetMissed => "цель не достигнута",
+        .OptimizePanelNoTarget => "без цели",
+        .OptimizePanelShowBefore => "Показать до",
+        .OptimizePanelShowAfter => "Показать после",
     }
 }

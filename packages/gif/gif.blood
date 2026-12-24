@@ -1,6 +1,7 @@
-/// `mudae_crop.gif`: codificador de GIF próprio (spec §8, issue #51).
+/// `mudae_crop.gif`: codificador de GIF próprio (spec §8, issues #51/#52).
 ///
-/// Sem perda (pontilhado e escada de compressão são o ticket #52):
+/// Sem perda (a busca pelo alvo, o pontilhado e a LZW com perda vivem em
+/// `optimize.blood` e em `lzw_compress_lossy_into`):
 /// paleta global em Oklab sobre todos os quadros (um quadro ganha paleta
 /// própria só quando o erro quadrático médio amostrado passa de
 /// `EncodeOptions.error_limit`), depois só índices de um byte na memória,
@@ -16,13 +17,16 @@
 /// de 1×1 transparente, para a duração não se perder.
 namespace mudae_crop.gif
 
-/// Opções de pontilhado da etapa 3 (spec §8). Reservado ao ticket #52:
-/// o codificador sem perda desta etapa nunca pontilha.
+/// Opções de pontilhado da etapa 3 (spec §8, issue #52). `Auto` é o
+/// padrão da spec: a amostragem dos quadros decide — ordenado com ruído
+/// azul fixo quando há degradê, nenhum quando não há. O codificador sem
+/// perda nunca pontilha (o caminho de `gif_encode` ignora este eixo).
 @derive(Copy, Eq, Show)
 pub enum Dither {
     None
     Ordered
     Diffusion
+    Auto
 }
 
 /// Eixo da escada de compressão com perda (spec §8). Ticket #52.
@@ -666,6 +670,37 @@ pub fn gif_write_parallel(prep: Prepared, opts: EncodeOptions) -> Vec<u8> needs 
     }
     out.push(0x3bu8)
     out
+}
+
+/// Como `gif_write_into`, mas comprimindo cada quadro com o LZW com perda
+/// de tolerância `tol_sq` (distância quadrática em Oklab; ver
+/// `lzw_compress_lossy_into`). Com `tol_sq` ≤ 0 delega para a escrita sem
+/// perda, byte a byte.
+pub fn gif_write_lossy_into(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, tol_sq: f64, mut out: Vec<u8>) {
+    if tol_sq <= 0.0 {
+        gif_write_into(prep, opts, mut ws, mut out)
+        return
+    }
+    out.clear()
+    gif_write_header(prep, opts.loop_count, mut out)
+    let f: u64 = 0u64
+    while f < prep.frame_count {
+        let rect = prep.rects[f]
+        let empty = rect.w == 0u32 || rect.h == 0u32
+        let emit_w = if empty { 1u32 } else { rect.w }
+        let emit_h = if empty { 1u32 } else { rect.h }
+        let shown = if empty { FrameRect { x: 0u32, y: 0u32, w: 1u32, h: 1u32 } } else { rect }
+        gif_write_frame_head(prep, f, shown, emit_w, emit_h, mut out)
+        gif_extract_rect(prep, f, mut ws)
+        let pal = gif_palette_for(prep, f)
+        let labs = palette_labs(pal)
+        let min_code = gif_code_bits(pal.len())
+        out.push(min_code.to_u8())
+        lzw_compress_lossy_into(mut ws.dict, ws.rect_buf.view_of(), min_code, labs.view_of(), tol_sq, mut ws.comp_buf)
+        gif_write_subblocks(ws.comp_buf.view_of(), mut out)
+        f += 1u64
+    }
+    out.push(0x3bu8)
 }
 
 /// Codifica quadros já unidos (`mudae_crop.anim.Frame`) em sequência.

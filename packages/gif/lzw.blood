@@ -196,6 +196,144 @@ pub fn gif_write_subblocks(raw: [u8], mut out: Vec<u8>) {
     out.push(0u8)
 }
 
+/// Vizinhos de paleta de cada índice dentro da tolerância (distância
+/// quadrática em Oklab até `tol_sq`), sem a transparência (índice 0) e sem
+/// o próprio índice, do mais perto ao mais longe. É a vizinhança que a
+/// compressão com perda pode trocar.
+pub fn gif_color_neighbors(labs: [mudae_crop.pixels.Oklab], tol_sq: f64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0u64
+    while i < labs.len() {
+        let row: Vec<u8> = []
+        if i > 0u64 {
+            let j: u64 = 1u64
+            while j < labs.len() {
+                if j != i && oklab_dist_sq(labs[i], labs[j]) <= tol_sq {
+                    row.push(j.to_u8())
+                }
+                j += 1u64
+            }
+            row.sort_by(|a: u8, b: u8| -> std.Ordering {
+                let da = oklab_dist_sq(labs[i], labs[a.to_u64()])
+                let db = oklab_dist_sq(labs[i], labs[b.to_u64()])
+                if da < db { return .Less }
+                if da > db { return .Greater }
+                .Equal
+            })
+        }
+        out.push(row)
+        i += 1u64
+    }
+    out
+}
+
+/// Comprimento da continuação exata de `code` sobre `indices[from..]`,
+/// parado assim que passa de `limit`: quantos símbolos a mais o
+/// dicionário casa a partir desse código, sem varrer a continuação inteira
+/// quando ela já é longa o bastante para vencer a troca corrente.
+priv fn lzw_lossy_run(dict: LzwDict, code: u64, indices: [u8], from: u64, limit: u64) -> u64 {
+    let cur: u64 = code
+    let run: u64 = 0u64
+    let j: u64 = from
+    while j < indices.len() && run <= limit {
+        let found = dict.find(cur, indices[j].to_u64())
+        if found < 0i32 { break }
+        cur = found.to_u64()
+        run += 1u64
+        j += 1u64
+    }
+    run
+}
+
+/// Quantos vizinhos a perda prova por símbolo que falha: os mais perto
+/// primeiro (a lista vem ordenada pela distância), com teto para o custo
+/// por posição ficar limitado em quadro fotográfico.
+pub const LZW_LOSSY_MAX_NEIGHBORS: u64 = 12u64
+
+/// LZW com perda (issue #52), escrito a partir da descrição da técnica —
+/// sem consultar código de terceiros: quando o par (prefixo, símbolo)
+/// exato não está no dicionário, procura um símbolo vizinho na paleta
+/// (dentro da tolerância, nunca a transparência) tal que (prefixo,
+/// vizinho) exista e a continuação a partir dele case pelo menos mais um
+/// símbolo exato. Aceitar a troca mantém o prefixo corrente sem emitir
+/// código — a repetição se alonga e o quadro sai menor; cada símbolo
+/// trocado fica dentro da tolerância em Oklab. Sem troca aceita, o
+/// comportamento é o LZW exato de `lzw_compress_into` (com `tol_sq` 0 e
+/// paleta sem duplicatas, os bytes são os mesmos).
+pub fn lzw_compress_lossy_into(mut dict: LzwDict, indices: [u8], min_code_size: u32, labs: [mudae_crop.pixels.Oklab], tol_sq: f64, mut scratch: Vec<u8>) {
+    scratch.clear()
+    if indices.len() == 0u64 { return }
+    let neighbors = gif_color_neighbors(labs, tol_sq)
+    let clear_code: u64 = 1u64 << min_code_size.to_u64()
+    let eoi_code: u64 = clear_code + 1u64
+    let writer = BitWriter { buffer: 0u64, bits: 0u32 }
+    dict.reset()
+    let width: u32 = min_code_size + 1u32
+    let next_code: u64 = eoi_code + 1u64
+    bit_write(mut writer, clear_code, width, mut scratch)
+    let prefix: u64 = indices[0].to_u64()
+    let i: u64 = 1u64
+    while i < indices.len() {
+        let symbol: u64 = indices[i].to_u64()
+        let found = dict.find(prefix, symbol)
+        if found >= 0i32 {
+            prefix = found.to_u64()
+            i += 1u64
+            continue
+        }
+        // Troca com perda: um vizinho que alonga a repetição.
+        let sub_code: i64 = -1i64
+        let sub_run: u64 = 1u64
+        if symbol > 0u64 && symbol < neighbors.len() {
+            let tries: u64 = 0u64
+            for cand_u8 in neighbors[symbol].view_of() {
+                if tries >= LZW_LOSSY_MAX_NEIGHBORS { break }
+                tries += 1u64
+                let cand = cand_u8.to_u64()
+                let code = dict.find(prefix, cand)
+                if code >= 0i32 {
+                    let run = 1u64 + lzw_lossy_run(dict, code.to_u64(), indices, i + 1u64, sub_run)
+                    if run >= 2u64 && run > sub_run {
+                        sub_run = run
+                        sub_code = code.to_i64()
+                    }
+                }
+            }
+        }
+        if sub_code >= 0i64 {
+            prefix = sub_code.to_u64()
+            i += 1u64
+            continue
+        }
+        bit_write(mut writer, prefix, width, mut scratch)
+        if next_code <= LZW_MAX_CODE {
+            dict.insert(prefix, symbol, next_code)
+            next_code += 1u64
+            if next_code > (1u64 << width.to_u64()) && width < 12u32 {
+                width += 1u32
+            }
+            if next_code > LZW_MAX_CODE {
+                bit_write(mut writer, clear_code, width, mut scratch)
+                dict.reset()
+                next_code = eoi_code + 1u64
+                width = min_code_size + 1u32
+            }
+        } else {
+            bit_write(mut writer, clear_code, width, mut scratch)
+            dict.reset()
+            next_code = eoi_code + 1u64
+            width = min_code_size + 1u32
+        }
+        prefix = symbol
+        i += 1u64
+    }
+    bit_write(mut writer, prefix, width, mut scratch)
+    bit_write(mut writer, eoi_code, width, mut scratch)
+    if writer.bits > 0u32 {
+        scratch.push((writer.buffer & 0xffu64).to_u8())
+    }
+}
+
 /// Comprime alocando o dicionário e o rascunho (caminho simples, fora do
 /// laço aquecido). O resultado já sai fatiado em sub-blocos.
 pub fn lzw_compress(indices: [u8], min_code_size: u32) -> Vec<u8> {
