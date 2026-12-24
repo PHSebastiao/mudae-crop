@@ -702,6 +702,8 @@ pub enum Key {
     BoardRedoLabel,
     BoardFitLabel,
     BoardRemoveLabel,
+    // --- lote de importação (issue #56) ---
+    BatchCancelImports,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1403,5 +1405,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.BoardRedoLabel)
     keys.push(Key.BoardFitLabel)
     keys.push(Key.BoardRemoveLabel)
+    // --- lote de importação (issue #56) ---
+    keys.push(Key.BatchCancelImports)
     keys
 }

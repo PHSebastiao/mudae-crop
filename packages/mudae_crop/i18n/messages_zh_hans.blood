@@ -698,5 +698,7 @@ priv fn zh_hans(key: Key) -> str {
         .BoardRedoLabel => "重做",
         .BoardFitLabel => "适配全部",
         .BoardRemoveLabel => "移除",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "取消导入",
     }
 }

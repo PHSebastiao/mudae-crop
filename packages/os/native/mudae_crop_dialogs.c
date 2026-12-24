@@ -186,11 +186,12 @@ static bool brj_build_filter_pattern(const uint8_t *exts, uint64_t exts_len, WCH
     return true;
 }
 
-static int32_t brj_dialog_open_file(
+static int32_t brj_dialog_open_impl(
     const uint8_t *title, uint64_t title_len,
     const uint8_t *filter_label, uint64_t filter_label_len,
     const uint8_t *exts, uint64_t exts_len,
-    uint8_t *out, uint64_t out_cap
+    uint8_t *out, uint64_t out_cap,
+    int multiple
 ) {
     if (out == NULL || out_cap == 0u || out_cap > (uint64_t)INT32_MAX) return -3;
     if (title == NULL && title_len > 0u) return -3;
@@ -204,6 +205,7 @@ static int32_t brj_dialog_open_file(
     COMDLG_FILTERSPEC filter = { NULL, NULL };
     IFileOpenDialog *dlg = NULL;
     IShellItem *item = NULL;
+    IShellItemArray *items = NULL;
     PWSTR wpath = NULL;
     bool com_inited = false;
     bool com_ok = false;
@@ -229,6 +231,7 @@ static int32_t brj_dialog_open_file(
     DWORD options = 0u;
     if (FAILED(IFileOpenDialog_GetOptions(dlg, &options))) goto cleanup;
     options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+    if (multiple) options |= FOS_ALLOWMULTISELECT;
     if (FAILED(IFileOpenDialog_SetOptions(dlg, options))) goto cleanup;
     if (wtitle != NULL && wtitle[0] != L'\0'
         && FAILED(IFileOpenDialog_SetTitle(dlg, wtitle))) goto cleanup;
@@ -247,6 +250,51 @@ static int32_t brj_dialog_open_file(
         goto cleanup;
     }
     if (FAILED(hr)) goto cleanup;
+
+    if (multiple) {
+        /* Seleção múltipla (issue #56): GetResults devolve todos os itens;
+           cada caminho entra em UTF-8 no buffer, unidos por '\n'. */
+        hr = IFileOpenDialog_GetResults(dlg, &items);
+        if (FAILED(hr) || items == NULL) goto cleanup;
+        DWORD count = 0u;
+        hr = IShellItemArray_GetCount(items, &count);
+        if (FAILED(hr) || count == 0u) goto cleanup;
+        uint64_t used = 0u;
+        for (DWORD i = 0u; i < count; i++) {
+            IShellItem *one = NULL;
+            hr = IShellItemArray_GetItemAt(items, i, &one);
+            if (FAILED(hr) || one == NULL) goto cleanup;
+            PWSTR one_path = NULL;
+            hr = IShellItem_GetDisplayName(one, SIGDN_FILESYSPATH, &one_path);
+            IShellItem_Release(one);
+            if (FAILED(hr) || one_path == NULL) goto cleanup;
+            size_t wlen = 0u;
+            while (one_path[wlen] != L'\0') wlen++;
+            int n = wlen > 0u ? WideCharToMultiByte(
+                CP_UTF8, WC_ERR_INVALID_CHARS, one_path, (int)wlen, NULL, 0, NULL, NULL
+            ) : 0;
+            if (n <= 0) {
+                CoTaskMemFree(one_path);
+                goto cleanup;
+            }
+            uint64_t sep = used > 0u ? 1u : 0u;
+            if (sep + (uint64_t)n + used >= out_cap) {
+                CoTaskMemFree(one_path);
+                goto cleanup;
+            }
+            if (sep) out[used++] = (uint8_t)'\n';
+            int wrote = WideCharToMultiByte(
+                CP_UTF8, WC_ERR_INVALID_CHARS, one_path, (int)wlen,
+                (char *)out + used, n, NULL, NULL
+            );
+            CoTaskMemFree(one_path);
+            if (wrote != n) goto cleanup;
+            used += (uint64_t)n;
+        }
+        if (used == 0u) goto cleanup;
+        result = (int32_t)used;
+        goto cleanup;
+    }
 
     hr = IFileOpenDialog_GetResult(dlg, &item);
     if (FAILED(hr) || item == NULL) goto cleanup;
@@ -270,6 +318,7 @@ static int32_t brj_dialog_open_file(
 cleanup:
     if (wpath != NULL) CoTaskMemFree(wpath);
     if (item != NULL) IShellItem_Release(item);
+    if (items != NULL) IShellItemArray_Release(items);
     if (dlg != NULL) IFileOpenDialog_Release(dlg);
     if (com_inited) CoUninitialize();
     free(wtitle);
@@ -287,8 +336,33 @@ int32_t mudae_crop_os_dialog_open_file(
     uint8_t *out, uint64_t out_cap
 ) {
 #if defined(_WIN32)
-    return brj_dialog_open_file(
-        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap
+    return brj_dialog_open_impl(
+        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 0
+    );
+#else
+    (void)title;
+    (void)title_len;
+    (void)filter_label;
+    (void)filter_label_len;
+    (void)exts;
+    (void)exts_len;
+    (void)out;
+    (void)out_cap;
+    return -2;
+#endif
+}
+
+/* Seleção múltipla (issue #56): como o de cima, com todos os caminhos
+   escolhidos unidos por '\n' no buffer. */
+int32_t mudae_crop_os_dialog_open_files(
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *filter_label, uint64_t filter_label_len,
+    const uint8_t *exts, uint64_t exts_len,
+    uint8_t *out, uint64_t out_cap
+) {
+#if defined(_WIN32)
+    return brj_dialog_open_impl(
+        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 1
     );
 #else
     (void)title;

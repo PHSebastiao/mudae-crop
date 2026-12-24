@@ -73,7 +73,21 @@ priv layer MockNativeDialogsUnsupported: mudae_crop.os.NativeDialogs {
         .Unsupported
     }
 
+    fn open_files_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
     fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .Unsupported
+    }
+
+    fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult {
         let _ = title
         let _ = filter_label
         let _ = extensions
@@ -149,6 +163,59 @@ priv fn png_exts() -> Vec<str> {
     let exts: Vec<str> = []
     exts.push("png")
     exts
+}
+
+/// `zenity` múltiplo falso: entrega dois caminhos, um por linha.
+priv layer MockRunnerZenityMany: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "zenity" {
+            return outcome(0i64, std.bytes.of_str("/tmp/a.png\n/tmp/b 9x14.jpg\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+test "open_files: linhas do zenity viram a lista na ordem escolhida (issue #56)" {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerZenityMany, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        let picked = mudae_crop.os.Dialogs.open_files("Abrir", "Imagens", png_exts())?
+        match picked {
+            .Some(paths) => {
+                assert paths.len() == 2u64
+                assert paths[0] == "/tmp/a.png"
+                assert paths[1] == "/tmp/b 9x14.jpg"
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "open_files: cancelar no zenity encerra sem chamar o resto" {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeDialogsUnsupported, MockRunnerZenityCancels, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUDAE_CROP_NO_PORTAL", "1")
+        let picked = mudae_crop.os.Dialogs.open_files("Abrir", "Imagens", png_exts())?
+        assert picked is .None
+    }
+}
+
+test "argumentos múltiplos do zenity e caminhos por linha" {
+    let exts: Vec<str> = []
+    exts.push("png")
+    let many = zenity_open_many_args("Abrir", "Imagens", exts)
+    assert many.len() == 5u64
+    assert many[1] == "--multiple"
+    assert many[2] == "--separator=\n"
+    assert paths_from_lines("/a.png\n\n  /b.jpg \r\n").len() == 2u64
+    assert paths_from_lines("/a.png\n\n  /b.jpg \r\n")[1] == "/b.jpg"
+    assert paths_from_lines("").len() == 0u64
 }
 
 test "portal e zenity falham, kdialog escolhe (cadeia da spec §13)" {

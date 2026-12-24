@@ -698,5 +698,7 @@ priv fn ru(key: Key) -> str {
         .BoardRedoLabel => "Повторить",
         .BoardFitLabel => "Вписать всё",
         .BoardRemoveLabel => "Убрать",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "Отменить импорт",
     }
 }

@@ -166,6 +166,15 @@ priv layer MockOpenOk: mudae_crop.os.Dialogs {
         .Some("C:\\fotos\\carta 9x14.png")
     }
 
+    fn open_files(title: str, filter_label: str, extensions: [str]) -> Option<Vec<str>> fails { mudae_crop.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        let out: Vec<str> = []
+        out.push("C:\\fotos\\carta 9x14.png")
+        .Some(out)
+    }
+
     fn choose_folder(title: str) -> Option<str> fails { mudae_crop.os.DialogError } {
         let _ = title
         .Some("/home/alguem/Imagens")
@@ -180,6 +189,13 @@ priv layer MockOpenCancel: mudae_crop.os.Dialogs {
         .None
     }
 
+    fn open_files(title: str, filter_label: str, extensions: [str]) -> Option<Vec<str>> fails { mudae_crop.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        .None
+    }
+
     fn choose_folder(title: str) -> Option<str> fails { mudae_crop.os.DialogError } {
         let _ = title
         .None
@@ -188,6 +204,13 @@ priv layer MockOpenCancel: mudae_crop.os.Dialogs {
 
 priv layer MockOpenFail: mudae_crop.os.Dialogs {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { mudae_crop.os.DialogError } {
+        let _ = title
+        let _ = filter_label
+        let _ = extensions
+        fail .Failed { message: "host recusou" }
+    }
+
+    fn open_files(title: str, filter_label: str, extensions: [str]) -> Option<Vec<str>> fails { mudae_crop.os.DialogError } {
         let _ = title
         let _ = filter_label
         let _ = extensions

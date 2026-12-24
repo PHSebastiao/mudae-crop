@@ -698,5 +698,7 @@ priv fn ja(key: Key) -> str {
         .BoardRedoLabel => "やり直す",
         .BoardFitLabel => "全体に合わせる",
         .BoardRemoveLabel => "削除",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "読み込みを中止",
     }
 }

@@ -698,5 +698,7 @@ priv fn pt_br(key: Key) -> str {
         .BoardRedoLabel => "Refazer",
         .BoardFitLabel => "Enquadrar tudo",
         .BoardRemoveLabel => "Remover",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "Cancelar importações",
     }
 }

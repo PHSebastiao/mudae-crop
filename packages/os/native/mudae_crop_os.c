@@ -37,6 +37,23 @@ int32_t mudae_crop_os_dialog_open_file_portal(
     return -2;
 }
 
+int32_t mudae_crop_os_dialog_open_files_portal(
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *filter_label, uint64_t filter_label_len,
+    const uint8_t *exts, uint64_t exts_len,
+    uint8_t *out, uint64_t out_cap
+) {
+    (void)title;
+    (void)title_len;
+    (void)filter_label;
+    (void)filter_label_len;
+    (void)exts;
+    (void)exts_len;
+    (void)out;
+    (void)out_cap;
+    return -2;
+}
+
 int32_t mudae_crop_os_dialog_choose_folder_portal(
     const uint8_t *title, uint64_t title_len,
     uint8_t *out, uint64_t out_cap

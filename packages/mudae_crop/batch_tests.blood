@@ -1,0 +1,302 @@
+/// Testes do lote de importação e da substituição (O7/O8, issue #56) sem
+/// janela: N arquivos viram N blocos importando ao mesmo tempo, cada um
+/// conclui (pronto ou em erro traduzido) assim que a tarefa dele entrega,
+/// o lote inteiro é um passo só do histórico, substituir desfaz para a
+/// prancheta anterior inteira, o despacho respeita o teto da fila e o
+/// cancelamento do lote descarta o que ainda está em voo.
+namespace mudae_crop.batch_tests
+
+priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn failed_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Failed {
+        generation,
+        error: .Corrupt,
+        detail: "",
+        link_error: .None,
+    }
+}
+
+priv fn paths3() -> Vec<str> {
+    let paths: Vec<str> = []
+    paths.push("/fotos/a.png")
+    paths.push("/fotos/quebrado.png")
+    paths.push("/fotos/c.jpg")
+    paths
+}
+
+priv fn name_at(s: mudae_crop.app.State, index: u64) -> str {
+    match mudae_crop.app.tile_at(s, index) {
+        .Some(tile) => tile.name.clone(),
+        .None => "",
+    }
+}
+
+test "lote: três caminhos nascem três blocos importando, num passo só" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
+    assert gens.len() == 3u64
+    assert s.tiles.len() == 3u64
+    // Os três nasceram na hora, antes de qualquer decodificação rodar.
+    assert name_at(s, 0u64) == "a.png"
+    assert name_at(s, 1u64) == "quebrado.png"
+    assert name_at(s, 2u64) == "c.jpg"
+    for i in 0..3u64 {
+        match mudae_crop.app.tile_at(s, i) {
+            .Some(tile) => assert tile.phase is .Importing,
+            .None => assert false,
+        }
+    }
+    // Um passo de histórico para o lote inteiro (ReplaceBoard).
+    assert s.history.undo_len() == 1u64
+    // O ativo é o primeiro do lote.
+    assert s.active == 0u64
+}
+
+test "lote: cada bloco conclui ao carregar, fora de ordem, e erro não derruba os outros" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
+    // Progresso por bloco: só o do meio anda.
+    assert mudae_crop.app.apply_import_outcome(mut s, .Progress { generation: gens[1u64], stage: 1u8, percent: 50u64 })
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.progress == 50u64 && tile.phase is .Importing,
+        .None => assert false,
+    }
+    let (done0, total0) = mudae_crop.app.batch_progress(s)
+    assert done0 == 0u64 && total0 == 3u64
+    // O terceiro termina primeiro: pronto, sem esperar os outros.
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gens[2u64]))
+    match mudae_crop.app.tile_at(s, 2u64) {
+        .Some(tile) => assert tile.phase is .Ready,
+        .None => assert false,
+    }
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.phase is .Importing,
+        .None => assert false,
+    }
+    // O do meio falha: bloco em erro traduzido, o resto segue.
+    assert mudae_crop.app.apply_import_outcome(mut s, failed_outcome(gens[1u64]))
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => {
+            assert tile.phase is .Failed
+            let text = mudae_crop.app.import_error_text(s, .Corrupt, tile.name.clone(), "")
+            assert text.len() > 0u64
+            assert text.contains("quebrado.png")
+        },
+        .None => assert false,
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gens[0u64]))
+    let (done, total) = mudae_crop.app.batch_progress(s)
+    assert done == 3u64 && total == 3u64
+    assert !mudae_crop.app.batch_importing(s)
+}
+
+test "lote todo em erro: todos os blocos em Failed, nada pronto" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let paths: Vec<str> = []
+    paths.push("/fotos/x.png")
+    paths.push("/fotos/y.png")
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths, .Append)
+    for gen in gens.view_of() {
+        assert mudae_crop.app.apply_import_outcome(mut s, failed_outcome(gen))
+    }
+    assert s.tiles.len() == 2u64
+    for i in 0..2u64 {
+        match mudae_crop.app.tile_at(s, i) {
+            .Some(tile) => assert tile.phase is .Failed,
+            .None => assert false,
+        }
+    }
+    assert !mudae_crop.app.batch_importing(s)
+}
+
+test "lote somando: desfazer tira o lote inteiro e refazer devolve" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen0 = mudae_crop.app.begin_import_path(mut s, "/fotos/base.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen0))
+    let paths: Vec<str> = []
+    paths.push("/fotos/n1.png")
+    paths.push("/fotos/n2.png")
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths, .Append)
+    assert s.tiles.len() == 3u64
+    assert s.history.undo_len() == 2u64
+    for gen in gens.view_of() {
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    }
+    // Um Ctrl+Z só: somem os dois do lote, o bloco base fica.
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 1u64
+    assert name_at(s, 0u64) == "base.png"
+    assert mudae_crop.app.redo_board(mut s)
+    assert s.tiles.len() == 3u64
+    assert name_at(s, 1u64) == "n1.png"
+    assert name_at(s, 2u64) == "n2.png"
+}
+
+test "substituir: troca a prancheta inteira num passo e desfazer restaura a anterior" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen_a = mudae_crop.app.begin_import_path(mut s, "/fotos/antes-a.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen_a))
+    let gen_b = mudae_crop.app.begin_import_path(mut s, "/fotos/antes-b.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen_b))
+    s.tiles[0u64].doc.border.width = 9u32
+    assert s.history.undo_len() == 2u64
+    let paths: Vec<str> = []
+    paths.push("/fotos/depois-a.png")
+    paths.push("/fotos/depois-b.png")
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths, .Replace)
+    // A prancheta nova é só o lote; o passo é um só sobre os dois Adds.
+    assert s.tiles.len() == 2u64
+    assert name_at(s, 0u64) == "depois-a.png"
+    assert name_at(s, 1u64) == "depois-b.png"
+    assert s.history.undo_len() == 3u64
+    for gen in gens.view_of() {
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    }
+    // Resultado tardio de bloco substituído é descartado (bilhete vencido).
+    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen_a))
+    // Ctrl+Z restaura a prancheta anterior inteira, com pixels e Doc.
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 2u64
+    assert name_at(s, 0u64) == "antes-a.png"
+    assert name_at(s, 1u64) == "antes-b.png"
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => {
+            assert tile.doc.border.width == 9u32
+            assert tile.phase is .Ready
+            assert !tile.preview_pixels.is_empty()
+        },
+        .None => assert false,
+    }
+    // Refazer volta à prancheta substituinte.
+    assert mudae_crop.app.redo_board(mut s)
+    assert s.tiles.len() == 2u64
+    assert name_at(s, 0u64) == "depois-a.png"
+}
+
+test "cancelar o lote: saem os que importam, ficam os prontos, tardios são descartados" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gens[0u64]))
+    let removed = mudae_crop.app.cancel_batch_import(mut s)
+    assert removed == 2u64
+    assert s.tiles.len() == 1u64
+    assert name_at(s, 0u64) == "a.png"
+    assert !s.queue.is_current(gens[1u64])
+    assert !s.queue.is_current(gens[2u64])
+    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(gens[2u64]))
+    assert !mudae_crop.app.batch_importing(s)
+}
+
+test "paralelismo: o despacho para no teto núcleos−1 e os blocos já estão na tela" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    // Pool de 4 núcleos: no máximo 3 decodificações ao mesmo tempo (§4).
+    s.queue = mudae_crop.queue.TaskQueue.new(mudae_crop.queue.cap_from_width(4u64))
+    assert s.queue.cap == 3u64
+    let paths: Vec<str> = []
+    for i in 0..5u64 {
+        paths.push("/fotos/lote-$i.png")
+    }
+    let gens = mudae_crop.app.begin_import_paths(mut s, paths, .Append)
+    // Os cinco blocos existem e estão importando já: nada bloqueou a UI.
+    assert s.tiles.len() == 5u64
+    // O laço despacha enquanto há vaga — exatamente o teto, nunca além.
+    let started: u64 = 0u64
+    for gen in gens.view_of() {
+        let ticket = mudae_crop.queue.Ticket { generation: gen, priority: 0u32 }
+        if s.queue.mark_started(ticket) {
+            started += 1u64
+        }
+    }
+    assert started == 3u64
+    assert s.queue.in_flight_count() == 3u64
+    assert !s.queue.can_dispatch()
+    // Liberando uma vaga, o quarto entra.
+    s.queue.finish(gens[0u64])
+    assert s.queue.can_dispatch()
+    let ticket4 = mudae_crop.queue.Ticket { generation: gens[3u64], priority: 0u32 }
+    assert s.queue.mark_started(ticket4)
+    assert mudae_crop.queue.cap_from_width(1u64) == 1u64
+    assert mudae_crop.queue.cap_from_width(0u64) == 1u64
+}
+
+test "modo: alternar somar/substituir e lote vazio não mexe em nada" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert s.import_mode == .Append
+    mudae_crop.app.toggle_import_mode(mut s)
+    assert s.import_mode == .Replace
+    mudae_crop.app.toggle_import_mode(mut s)
+    assert s.import_mode == .Append
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/base.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
+    let vazios: Vec<str> = []
+    let gens = mudae_crop.app.begin_import_paths(mut s, vazios, .Replace)
+    assert gens.len() == 0u64
+    assert s.tiles.len() == 1u64
+    assert s.history.undo_len() == 1u64
+}
+
+test "painel esquerdo: botão do modo e, durante o lote, progresso e cancelar" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let left = ui.key("root").child("stage").child("left-panel")
+    assert ui.Scene.rect_of(w, left.child("left-import-mode-btn")) is .Some(_)
+    assert ui.Scene.rect_of(w, left.child("left-batch-progress")) is .Some(_)
+    assert ui.Scene.rect_of(w, left.child("left-batch-cancel-btn")) is .Some(_)
+    // Alternar pelo botão (Msg) troca o modo corrente.
+    let _ = mudae_crop.app.on(mut s, .ToggleImportMode, ui.Cmds.new())
+    assert s.import_mode == .Replace
+}
+
+test "core: replace_board guarda os dois lados e desfazer/refazer trocam a lista inteira" {
+    let history = mudae_crop.core.History.new()
+    let board = mudae_crop.core.Board.new()
+    let depot = mudae_crop.core.MemoryDepot.new(1_000_000u64)
+    let doc = mudae_crop.core.Doc.default()
+    let t1 = mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(1u64), mudae_crop.core.SourceId.new(11u64), doc.clone())
+    let t2 = mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(2u64), mudae_crop.core.SourceId.new(12u64), doc.clone())
+    depot.preload(mudae_crop.core.SourceId.new(11u64), 10u64)
+    depot.preload(mudae_crop.core.SourceId.new(12u64), 10u64)
+    depot.preload(mudae_crop.core.SourceId.new(21u64), 10u64)
+    assert history.add(mut board, mut depot, 0u64, t1, 0u64) == .Changed
+    assert history.add(mut board, mut depot, 1u64, t2, 0u64) == .Changed
+    let t3 = mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(3u64), mudae_crop.core.SourceId.new(21u64), doc.clone())
+    let after: Vec<mudae_crop.core.Tile> = []
+    after.push(t3)
+    assert history.replace_board(mut board, mut depot, after, 0u64) == .Changed
+    assert board.len() == 1u64
+    assert board.tiles[0u64].id.raw == 3u64
+    assert history.undo_len() == 3u64
+    assert history.undo(mut board, mut depot) == .Changed
+    assert board.len() == 2u64
+    assert board.tiles[0u64].id.raw == 1u64
+    assert board.tiles[1u64].id.raw == 2u64
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.len() == 1u64
+    assert board.tiles[0u64].id.raw == 3u64
+    // Origem que o depósito não conhece: nada muda.
+    let t9 = mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(9u64), mudae_crop.core.SourceId.new(99u64), doc.clone())
+    let bad: Vec<mudae_crop.core.Tile> = []
+    bad.push(t9)
+    match history.replace_board(mut board, mut depot, bad, 0u64) {
+        .MissingOrigin { source } => assert source.raw == 99u64,
+        other => assert other == .Changed && false,
+    }
+    assert board.len() == 1u64
+    assert board.tiles[0u64].id.raw == 3u64
+}

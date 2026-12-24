@@ -698,5 +698,7 @@ priv fn en(key: Key) -> str {
         .BoardRedoLabel => "Redo",
         .BoardFitLabel => "Fit all",
         .BoardRemoveLabel => "Remove",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "Cancel imports",
     }
 }
