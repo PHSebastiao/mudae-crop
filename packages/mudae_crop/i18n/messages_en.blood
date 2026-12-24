@@ -698,5 +698,14 @@ priv fn en(key: Key) -> str {
         .BoardRedoLabel => "Redo",
         .BoardFitLabel => "Fit all",
         .BoardRemoveLabel => "Remove",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "Apply to all…",
+        .ApplyAllFrame => "Frame",
+        .ApplyAllFill => "Fill",
+        .ApplyAllBorder => "Border",
+        .ApplyAllSharpness => "Sharpness",
+        .ApplyAllSize => "Export size",
+        .ApplyAllConfirm => "Apply",
+        .ApplyAllNote => "Copies from the active tile to the other ready tiles, as one history step (Ctrl+Z undoes all).",
     }
 }

@@ -698,5 +698,14 @@ priv fn ru(key: Key) -> str {
         .BoardRedoLabel => "Повторить",
         .BoardFitLabel => "Вписать всё",
         .BoardRemoveLabel => "Убрать",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "Применить ко всем…",
+        .ApplyAllFrame => "Рамка",
+        .ApplyAllFill => "Заливка",
+        .ApplyAllBorder => "Бордюр",
+        .ApplyAllSharpness => "Резкость",
+        .ApplyAllSize => "Размер экспорта",
+        .ApplyAllConfirm => "Применить",
+        .ApplyAllNote => "Копирует из активного блока в остальные готовые блоки одним шагом истории (Ctrl+Z отменяет всё).",
     }
 }

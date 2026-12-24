@@ -698,5 +698,14 @@ priv fn zh_hans(key: Key) -> str {
         .BoardRedoLabel => "重做",
         .BoardFitLabel => "适配全部",
         .BoardRemoveLabel => "移除",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "应用到全部…",
+        .ApplyAllFrame => "画框",
+        .ApplyAllFill => "填充",
+        .ApplyAllBorder => "边框",
+        .ApplyAllSharpness => "锐度",
+        .ApplyAllSize => "导出尺寸",
+        .ApplyAllConfirm => "应用",
+        .ApplyAllNote => "从活动块复制到其他已就绪块，作为历史记录中的一步（Ctrl+Z 一次撤销）。",
     }
 }

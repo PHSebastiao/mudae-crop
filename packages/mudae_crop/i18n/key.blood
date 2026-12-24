@@ -702,6 +702,15 @@ pub enum Key {
     BoardRedoLabel,
     BoardFitLabel,
     BoardRemoveLabel,
+    // --- aplicar a todos (issue #57) ---
+    ApplyAllTitle,
+    ApplyAllFrame,
+    ApplyAllFill,
+    ApplyAllBorder,
+    ApplyAllSharpness,
+    ApplyAllSize,
+    ApplyAllConfirm,
+    ApplyAllNote,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1403,5 +1412,14 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.BoardRedoLabel)
     keys.push(Key.BoardFitLabel)
     keys.push(Key.BoardRemoveLabel)
+    // --- aplicar a todos (issue #57) ---
+    keys.push(Key.ApplyAllTitle)
+    keys.push(Key.ApplyAllFrame)
+    keys.push(Key.ApplyAllFill)
+    keys.push(Key.ApplyAllBorder)
+    keys.push(Key.ApplyAllSharpness)
+    keys.push(Key.ApplyAllSize)
+    keys.push(Key.ApplyAllConfirm)
+    keys.push(Key.ApplyAllNote)
     keys
 }

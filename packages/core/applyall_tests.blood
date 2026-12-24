@@ -1,0 +1,236 @@
+/// Testes do aplicar a todos (issue #57) sem janela: cada tipo copiado
+/// sozinho e em conjunto, o padrão do diálogo, a preservação de trecho,
+/// velocidade e edições de quadro, e os patches que viram um passo só do
+/// histórico.
+namespace mudae_crop.core.tests
+
+/// Ativo "todo ajustado": cada campo marcado com um valor reconhecível.
+priv fn applyall_active_doc() -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = .Square
+    doc.crop.mode = .Pad
+    doc.crop.quarter_turns = 1u8
+    doc.crop.rect = mudae_crop.core.RectF { x: 10.0, y: 20.0, w: 300.0, h: 300.0 }
+    doc.pad_color = mudae_crop.core.Rgb { r: 12u8, g: 34u8, b: 56u8 }
+    doc.border = mudae_crop.core.Border {
+        color: mudae_crop.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+        width: 7u32
+    }
+    doc.sharpness = 80u8
+    doc.upscale = mudae_crop.core.Upscale { enabled: true, denoise: 3u8, scale: 4u8 }
+    doc.out = .Card { scale: 2u8 }
+    doc.speed = mudae_crop.core.Speed { percent: 200u16 }
+    doc.trim = .Some(mudae_crop.core.Span { start: 2u32, end: 40u32 })
+    doc.frame_edits = [mudae_crop.core.FrameEdit.Remove { index: 3u32 }]
+    doc
+}
+
+/// Alvo "todo diferente", normalizado para a própria origem.
+priv fn applyall_target_doc() -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = .R16x9
+    doc.crop.mode = .Fit
+    doc.crop.quarter_turns = 0u8
+    doc.crop.rect = mudae_crop.core.RectF { x: 0.0, y: 100.0, w: 800.0, h: 450.0 }
+    doc.pad_color = mudae_crop.core.Rgb { r: 1u8, g: 2u8, b: 3u8 }
+    doc.border = mudae_crop.core.Border {
+        color: mudae_crop.core.Rgb { r: 9u8, g: 9u8, b: 9u8 }
+        width: 2u32
+    }
+    doc.sharpness = 10u8
+    doc.out = .Native
+    doc.speed = mudae_crop.core.Speed { percent: 50u16 }
+    doc.trim = .Some(mudae_crop.core.Span { start: 5u32, end: 60u32 })
+    doc.frame_edits = [mudae_crop.core.FrameEdit.Delay { index: 7u32, delay_ms: 120u32 }]
+    doc.normalize(mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 })
+}
+
+test "padrão do diálogo: aparência marcada, tamanho desmarcado" {
+    let choice = mudae_crop.core.ApplyChoice.default()
+    assert choice.frame && choice.fill && choice.border && choice.sharpness
+    assert !choice.size
+    assert choice.any()
+    assert choice.count() == 4u64
+    let none = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: false, sharpness: false, size: false
+    }
+    assert !none.any()
+    assert none.count() == 0u64
+}
+
+test "só moldura: proporção, modo, giro e retângulo vêm do ativo; o resto fica" {
+    let target = applyall_target_doc()
+    let choice = mudae_crop.core.ApplyChoice {
+        frame: true, fill: false, border: false, sharpness: false, size: false
+    }
+    let got = mudae_crop.core.copied_doc(target.clone(), applyall_active_doc(), choice)
+    assert got.ratio == .Square
+    assert got.crop.mode == .Pad
+    assert got.crop.quarter_turns == 1u8
+    assert got.crop.rect.w == 300.0 && got.crop.rect.h == 300.0
+    assert got.pad_color == target.pad_color
+    assert got.border == target.border
+    assert got.sharpness == target.sharpness
+    assert got.out == target.out
+}
+
+test "só preenchimento, só borda, só nitidez e só tamanho copiam o seu campo" {
+    let target = applyall_target_doc()
+    let active = applyall_active_doc()
+    let fill = mudae_crop.core.ApplyChoice {
+        frame: false, fill: true, border: false, sharpness: false, size: false
+    }
+    let got_fill = mudae_crop.core.copied_doc(target.clone(), active.clone(), fill)
+    assert got_fill.pad_color == active.pad_color
+    assert got_fill.ratio == target.ratio
+    assert got_fill.border == target.border
+    assert got_fill.sharpness == target.sharpness
+    assert got_fill.out == target.out
+
+    let border = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: true, sharpness: false, size: false
+    }
+    let got_border = mudae_crop.core.copied_doc(target.clone(), active.clone(), border)
+    assert got_border.border == active.border
+    assert got_border.pad_color == target.pad_color
+    assert got_border.ratio == target.ratio
+    assert got_border.sharpness == target.sharpness
+    assert got_border.out == target.out
+
+    let sharp = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: false, sharpness: true, size: false
+    }
+    let got_sharp = mudae_crop.core.copied_doc(target.clone(), active.clone(), sharp)
+    assert got_sharp.sharpness == 80u8
+    assert got_sharp.ratio == target.ratio
+    assert got_sharp.border == target.border
+    assert got_sharp.out == target.out
+
+    let size = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: false, sharpness: false, size: true
+    }
+    let got_size = mudae_crop.core.copied_doc(target.clone(), active.clone(), size)
+    assert got_size.out == .Card { scale: 2u8 }
+    assert got_size.ratio == target.ratio
+    assert got_size.border == target.border
+    assert got_size.sharpness == target.sharpness
+}
+
+test "com tudo marcado, trecho, velocidade, edições e waifu2x do alvo ficam" {
+    let target = applyall_target_doc()
+    let all = mudae_crop.core.ApplyChoice {
+        frame: true, fill: true, border: true, sharpness: true, size: true
+    }
+    let got = mudae_crop.core.copied_doc(target.clone(), applyall_active_doc(), all)
+    // Os cinco tipos vieram do ativo:
+    assert got.ratio == .Square
+    assert got.border.width == 7u32
+    assert got.sharpness == 80u8
+    assert got.out == .Card { scale: 2u8 }
+    // O resto é do alvo, intacto:
+    assert got.trim == target.trim
+    assert got.speed == target.speed
+    assert got.frame_edits == target.frame_edits
+    assert got.upscale == target.upscale
+    assert !got.upscale.enabled
+}
+
+test "patched_doc normaliza para a origem do alvo e preserva a animação" {
+    let target = applyall_target_doc()
+    let source = mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 }
+    let all = mudae_crop.core.ApplyChoice {
+        frame: true, fill: true, border: true, sharpness: true, size: true
+    }
+    let got = mudae_crop.core.patched_doc(target.clone(), applyall_active_doc(), all, source)
+    // Normalizada: o retângulo herdado cabe na origem do alvo com a proporção nova.
+    assert got.crop.rect.is_valid()
+    assert got.crop.rect.w >= 0.0 && got.crop.rect.h >= 0.0
+    assert got.crop.rect.x >= 0.0 && got.crop.rect.y >= 0.0
+    assert got.crop.rect.x + got.crop.rect.w <= 800.0 + 0.001
+    assert got.crop.rect.y + got.crop.rect.h <= 600.0 + 0.001
+    // Trecho/velocidade/edições do alvo sobrevivem ao normalize com os 90 quadros.
+    assert got.trim == target.trim
+    assert got.speed == target.speed
+    assert got.frame_edits == target.frame_edits
+    // E normalizar de novo não muda nada (ponto fixo).
+    assert got.clone().normalize(source) == got
+}
+
+test "patches: pula o ativo e quem já está igual; divergência de origens zera" {
+    let active = applyall_active_doc().normalize(
+        mudae_crop.core.SourceInfo { width: 450u32, height: 700u32, frames: 1u32 })
+    let target = applyall_target_doc()
+    let board = mudae_crop.core.Board {
+        tiles: [
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(1u64), mudae_crop.core.SourceId.new(11u64), active.clone()),
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(2u64), mudae_crop.core.SourceId.new(22u64), target.clone()),
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(3u64), mudae_crop.core.SourceId.new(33u64), target.clone()),
+        ]
+    }
+    let sources: Vec<mudae_crop.core.SourceInfo> = [
+        mudae_crop.core.SourceInfo { width: 450u32, height: 700u32, frames: 1u32 },
+        mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 },
+        mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 },
+    ]
+    let all = mudae_crop.core.ApplyChoice {
+        frame: true, fill: true, border: true, sharpness: true, size: true
+    }
+    let patches = mudae_crop.core.apply_all_patches(board.clone(), mudae_crop.core.TileId.new(1u64), all, sources.view_of())
+    assert patches.len() == 2u64
+    assert patches[0u64].tile.raw == 2u64
+    assert patches[1u64].tile.raw == 3u64
+    assert patches[0u64].doc.trim == target.trim
+
+    // Nada marcado: nenhum patch.
+    let none = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: false, sharpness: false, size: false
+    }
+    assert mudae_crop.core.apply_all_patches(board.clone(), mudae_crop.core.TileId.new(1u64), none, sources.view_of()).len() == 0u64
+    // Origens fora do paralelo: nenhum patch.
+    let short: Vec<mudae_crop.core.SourceInfo> = [
+        mudae_crop.core.SourceInfo { width: 450u32, height: 700u32, frames: 1u32 },
+    ]
+    assert mudae_crop.core.apply_all_patches(board.clone(), mudae_crop.core.TileId.new(1u64), all, short.view_of()).len() == 0u64
+    // Ativo fora da prancheta: nenhum patch.
+    assert mudae_crop.core.apply_all_patches(board.clone(), mudae_crop.core.TileId.new(99u64), all, sources.view_of()).len() == 0u64
+}
+
+test "um passo só no histórico: aplicar e Ctrl+Z desfaz tudo de uma vez" {
+    let active = applyall_active_doc().normalize(
+        mudae_crop.core.SourceInfo { width: 450u32, height: 700u32, frames: 1u32 })
+    let target = applyall_target_doc()
+    let board = mudae_crop.core.Board {
+        tiles: [
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(1u64), mudae_crop.core.SourceId.new(11u64), active.clone()),
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(2u64), mudae_crop.core.SourceId.new(22u64), target.clone()),
+            mudae_crop.core.Tile.new(mudae_crop.core.TileId.new(3u64), mudae_crop.core.SourceId.new(33u64), target.clone()),
+        ]
+    }
+    let sources: Vec<mudae_crop.core.SourceInfo> = [
+        mudae_crop.core.SourceInfo { width: 450u32, height: 700u32, frames: 1u32 },
+        mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 },
+        mudae_crop.core.SourceInfo { width: 800u32, height: 600u32, frames: 90u32 },
+    ]
+    let patches = mudae_crop.core.apply_all_patches(
+        board.clone(), mudae_crop.core.TileId.new(1u64), mudae_crop.core.ApplyChoice.default(), sources.view_of())
+    let history = mudae_crop.core.History.new()
+    let depot = mudae_crop.core.MemoryDepot.new(1_000_000_000u64)
+    depot.preload(mudae_crop.core.SourceId.new(11u64), 16u64)
+    depot.preload(mudae_crop.core.SourceId.new(22u64), 16u64)
+    depot.preload(mudae_crop.core.SourceId.new(33u64), 16u64)
+    assert history.apply_all(mut board, mut depot, patches, 5u64) == .Changed
+    // Um passo só, para os dois alvos.
+    assert history.undo_len() == 1u64
+    assert board.tiles[1u64].doc.sharpness == 80u8
+    assert board.tiles[2u64].doc.sharpness == 80u8
+    assert board.tiles[1u64].doc.trim == target.trim
+    // Ctrl+Z de uma vez: os dois Docs voltam juntos.
+    assert history.undo(mut board, mut depot) == .Changed
+    assert history.undo_len() == 0u64
+    assert board.tiles[1u64].doc == target
+    assert board.tiles[2u64].doc == target
+    // Refazer reaplica tudo de uma vez.
+    assert history.redo(mut board, mut depot) == .Changed
+    assert board.tiles[1u64].doc.sharpness == 80u8
+    assert board.tiles[2u64].doc.sharpness == 80u8
+}

@@ -1,0 +1,119 @@
+/// Aplicar a todos (spec §3 P9, issue #57): a escolha do que copiar do bloco
+/// ativo para os outros e a cópia seletiva, tudo puro sobre `Doc`.
+///
+/// Os cinco tipos e os campos que cada um copia:
+/// - moldura (`frame`): proporção, modo de escala, voltas de 90° e o
+///   retângulo do recorte;
+/// - preenchimento (`fill`): a cor de preenchimento;
+/// - borda (`border`): cor e largura;
+/// - nitidez (`sharpness`): o valor 0..=100;
+/// - tamanho (`size`): a escolha de saída (`OutSize`).
+///
+/// Ficam de fora de propósito, como na herança P2: waifu2x, trecho,
+/// velocidade e edições de quadro — um bloco animado nunca perde trecho nem
+/// velocidade ao receber a moldura (o `AnimTile` do app nem é tocado aqui;
+/// no `Doc`, `trim`, `speed` e `frame_edits` são sempre os do alvo).
+///
+/// A cópia é literal campo a campo e depois o `Doc.normalize` do alvo — com a
+/// origem real dele (dimensões e contagem de quadros) — repara o que sair da
+/// faixa, virando um retângulo válido para a origem nova.
+namespace mudae_crop.core
+
+/// A marcação do diálogo "Aplicar a todos…": um `bool` por tipo.
+@derive(Copy, Eq, Show)
+pub struct ApplyChoice {
+    pub frame: bool
+    pub fill: bool
+    pub border: bool
+    pub sharpness: bool
+    pub size: bool
+}
+
+/// O padrão sensato do diálogo: a aparência (moldura, preenchimento, borda e
+/// nitidez) vem marcada; o tamanho de exportação fica desmarcado, porque é
+/// decisão da sessão de exportação, não do visual — quem quiser, marca.
+pub fn ApplyChoice.default() -> ApplyChoice {
+    ApplyChoice { frame: true, fill: true, border: true, sharpness: true, size: false }
+}
+
+pub fn ApplyChoice.any(choice: ApplyChoice) -> bool {
+    choice.frame || choice.fill || choice.border || choice.sharpness || choice.size
+}
+
+/// Quantos tipos estão marcados (0..=5).
+pub fn ApplyChoice.count(choice: ApplyChoice) -> u64 {
+    let n: u64 = 0u64
+    if choice.frame { n += 1u64 }
+    if choice.fill { n += 1u64 }
+    if choice.border { n += 1u64 }
+    if choice.sharpness { n += 1u64 }
+    if choice.size { n += 1u64 }
+    n
+}
+
+/// Cópia literal dos campos marcados do `Doc` do ativo sobre o do alvo, sem
+/// normalizar (quem chama normaliza com a origem do alvo em `patched_doc`).
+pub fn copied_doc(target: Doc, active: Doc, choice: ApplyChoice) -> Doc {
+    let doc = target.clone()
+    if choice.frame {
+        doc.ratio = active.ratio
+        doc.crop = active.crop
+    }
+    if choice.fill {
+        doc.pad_color = active.pad_color
+    }
+    if choice.border {
+        doc.border = active.border
+    }
+    if choice.sharpness {
+        doc.sharpness = active.sharpness
+    }
+    if choice.size {
+        doc.out = active.out
+    }
+    doc
+}
+
+/// A cópia seletiva já normalizada para a origem do alvo: o retângulo herdado
+/// é preso às dimensões dele e o tamanho travado segue a proporção final; o
+/// `normalize` com a contagem real de quadros preserva trecho e edições.
+pub fn patched_doc(target: Doc, active: Doc, choice: ApplyChoice, source: SourceInfo) -> Doc {
+    copied_doc(target, active, choice).normalize(source)
+}
+
+/// Os patches de um aplicar a todos sobre a prancheta do core: um por bloco
+/// que muda de fato, sem o ativo (ele é a fonte) e sem quem já está igual.
+/// `sources` é paralela a `board.tiles` (a origem de cada bloco, para o
+/// `normalize`); tamanho divergente não monta patch nenhum. Quem decide
+/// quais blocos podem receber (prontos ou não) é o chamador, que monta a
+/// prancheta e as origens só com eles — aqui a regra é só a cópia.
+pub fn apply_all_patches(
+    board: Board,
+    active: TileId,
+    choice: ApplyChoice,
+    sources: [SourceInfo],
+) -> Vec<DocPatch> {
+    let patches: Vec<DocPatch> = []
+    if !choice.any() || sources.len() != board.tiles.len() {
+        return patches
+    }
+    let active_doc: Option<Doc> = match board.tile_of(active) {
+        .Some(tile) => .Some(tile.doc),
+        .None => .None,
+    }
+    let source_doc = match active_doc {
+        .Some(doc) => doc,
+        .None => return patches,
+    }
+    for i in 0..board.tiles.len() {
+        let tile = board.tiles[i].clone()
+        if tile.id == active {
+            continue
+        }
+        let patched = patched_doc(tile.doc, source_doc, choice, sources[i])
+        if patched != tile.doc {
+            patches.push(DocPatch { tile: tile.id, doc: patched })
+        }
+    }
+    patches
+}

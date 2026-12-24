@@ -72,6 +72,16 @@ pub enum Msg {
     NextTile
     PrevTile
     ToggleLeftPanel
+    /// Aplicar a todos (issue #57): abrir o diálogo, marcar/desmarcar cada
+    /// tipo, confirmar (um passo só no histórico) ou cancelar.
+    OpenApplyAll
+    ApplyAllFrameToggle
+    ApplyAllFillToggle
+    ApplyAllBorderToggle
+    ApplyAllSharpnessToggle
+    ApplyAllSizeToggle
+    ApplyAllConfirm
+    ApplyAllCancel
     /// Tecla de recorte (setas, +/-, R, C, Esc), via `View.on_key` no palco focado.
     CropKey(ui.KeyIn, ui.Mods)
     ToggleAdjust
@@ -460,6 +470,10 @@ pub struct State {
     pub viewport_h: f32
     /// Coluna esquerda aberta como painel quando a janela é estreita.
     pub left_open: bool
+    /// Diálogo "Aplicar a todos…" (issue #57): aberto ou não e a marcação
+    /// corrente dos cinco tipos (o padrão nasce de `ApplyChoice.default`).
+    pub applyall_open: bool
+    pub applyall_choice: mudae_crop.core.ApplyChoice
     /// Histórico do core (issue #40) consumido pela prancheta: a
     /// `core_board` espelha os blocos (id/origem/Doc) e o `depot` conta
     /// os usos das origens; `retired` guarda os blocos removidos com os
@@ -545,6 +559,8 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         viewport_w: WINDOW_W,
         viewport_h: WINDOW_H,
         left_open: false,
+        applyall_open: false,
+        applyall_choice: mudae_crop.core.ApplyChoice.default(),
         history: mudae_crop.core.History.new(),
         core_board: mudae_crop.core.Board.new(),
         depot: mudae_crop.core.MemoryDepot.new(1_000_000_000u64),
@@ -732,6 +748,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             cmds.focus(tile_stage_id(s))
         },
         .ToggleLeftPanel => s.left_open = !s.left_open,
+        .OpenApplyAll => open_applyall_dialog(mut s),
+        .ApplyAllFrameToggle => toggle_apply_kind(mut s, 0u8),
+        .ApplyAllFillToggle => toggle_apply_kind(mut s, 1u8),
+        .ApplyAllBorderToggle => toggle_apply_kind(mut s, 2u8),
+        .ApplyAllSharpnessToggle => toggle_apply_kind(mut s, 3u8),
+        .ApplyAllSizeToggle => toggle_apply_kind(mut s, 4u8),
+        .ApplyAllConfirm => {
+            apply_all_to_others(mut s, s.applyall_choice)
+        },
+        .ApplyAllCancel => s.applyall_open = false,
         .CropKey(key, mods) => {
             // Entrar/sair do Ajustar troca o nó focável do palco: sem isto
             // o foco morre com a imagem e Esc/C seguintes não chegam.
@@ -1250,6 +1276,38 @@ priv fn tile_request_adjust(mut tile: Tile) {
     tile.adj_dirty = true
 }
 
+/// Origem completa do bloco para o `normalize` do aplicar a todos (issue
+/// #57): dimensões e a contagem real de quadros — com `frames = 1` o
+/// `normalize` apagaria trecho e edições de um bloco animado, e ele não pode
+/// perder nenhum dos dois ao receber a moldura.
+priv fn tile_source_full(tile: Tile) -> mudae_crop.core.SourceInfo {
+    let frames: u32 = match tile.anim {
+        .Some(anim) => {
+            let n = anim.merged.len()
+            if n > 0u64 { n.to_u32() } else { 1u32 }
+        },
+        .None => 1u32,
+    }
+    mudae_crop.core.SourceInfo { width: tile.src_w, height: tile.src_h, frames }
+}
+
+/// Quadros já renderizados nasceram com o `Doc` anterior: com a moldura (ou
+/// preenchimento/borda/nitidez) nova, o cache e os pedidos em voo do bloco
+/// animado são descartados e os quadros da janela voltam pela fila com o
+/// `Doc` novo. Trecho, velocidade e lista efetiva não são tocados.
+priv fn invalidate_anim_cache(mut tile: Tile) {
+    let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+    match taken_anim {
+        .Some(anim) => {
+            let anim = anim
+            anim.cache = mudae_crop.anim.FrameCache.default()
+            anim.pending = []
+            tile.anim = .Some(anim)
+        },
+        .None => {}
+    }
+}
+
 priv fn tile_ready(tile: Tile) -> bool {
     match tile.phase {
         .Ready => tile.src_w > 0u32 && tile.src_h > 0u32 && !tile.source_pixels.is_empty(),
@@ -1532,11 +1590,25 @@ priv fn reconcile_after_history(mut s: State) {
     for ct in s.core_board.tiles.view_of() {
         core_ids.push(ct.id.raw)
     }
-    // Docs dos passos de volta aos blocos que ficaram.
+    // Docs dos passos de volta aos blocos que ficaram; quem mudou de `Doc`
+    // pede a prévia de novo pela fila (issue #57: desfazer um aplicar a todos
+    // também redesenha de uma vez, sem esperar o próximo gesto).
     for i in 0..s.tiles.len() {
         for ct in s.core_board.tiles.view_of() {
-            if ct.id.raw == s.tiles[i].id {
-                s.tiles[i].doc = ct.doc.clone()
+            if ct.id.raw == s.tiles[i].id && ct.doc != s.tiles[i].doc {
+                match take_at(mut s, i) {
+                    .Some(tile) => {
+                        let tile = tile
+                        tile.doc = ct.doc.clone()
+                        tile.est_dirty = true
+                        if tile_ready(tile) {
+                            tile_request_crop(mut tile, true)
+                            invalidate_anim_cache(mut tile)
+                        }
+                        put_at(mut s, i, move tile)
+                    },
+                    .None => {}
+                }
             }
         }
     }
@@ -1721,6 +1793,126 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
         s.active = to
     }
     clamp_active(mut s)
+    true
+}
+
+/// Abre o diálogo "Aplicar a todos…" (issue #57): pede pelo menos um outro
+/// bloco e nasce sempre no padrão sensato (`ApplyChoice.default`) — abrir de
+/// novo não lembra a marcação da vez anterior.
+pub fn open_applyall_dialog(mut s: State) {
+    if s.tiles.len() >= 2u64 && !s.applyall_open {
+        s.applyall_choice = mudae_crop.core.ApplyChoice.default()
+        s.applyall_open = true
+    }
+}
+
+/// Marca/desmarca um tipo do diálogo (0 moldura, 1 preenchimento, 2 borda,
+/// 3 nitidez, 4 tamanho); fora do diálogo ou da faixa, nada muda.
+pub fn toggle_apply_kind(mut s: State, kind: u8) {
+    if !s.applyall_open {
+        return
+    }
+    let choice = s.applyall_choice
+    if kind == 0u8 {
+        choice.frame = !choice.frame
+    } else if kind == 1u8 {
+        choice.fill = !choice.fill
+    } else if kind == 2u8 {
+        choice.border = !choice.border
+    } else if kind == 3u8 {
+        choice.sharpness = !choice.sharpness
+    } else if kind == 4u8 {
+        choice.size = !choice.size
+    } else {
+        return
+    }
+    s.applyall_choice = choice
+}
+
+/// Aplicar a todos (P9, issue #57): copia os tipos marcados do `Doc` do bloco
+/// ativo para os outros blocos PRONTOS, como um passo só do histórico
+/// (`History.apply_all` — Ctrl+Z desfaz tudo de uma vez). Blocos importando
+/// ou em erro ficam como estão: o `Doc` deles ainda não foi normalizado
+/// contra a origem real (e um bloco em erro nem origem tem), então receber
+/// a cópia agora só deformaria o retângulo quando carregassem. O ativo é a
+/// fonte e não muda; `trim`/`speed`/`frame_edits` nunca são copiados.
+///
+/// Cada bloco alterado sai com a prévia suja para a fila (o laço despacha o
+/// ativo primeiro e os demais na ordem, com bilhete de prioridade 0 — a
+/// paleta, de prioridade 2, recalcula depois, pelo `sync_panels_with_doc` a
+/// partir do marco invalidado aqui) e a estimativa remarcada. Devolve se
+/// algo mudou de fato.
+pub fn apply_all_to_others(mut s: State, choice: mudae_crop.core.ApplyChoice) -> bool {
+    s.applyall_open = false
+    if s.tiles.len() < 2u64 || !choice.any() {
+        return false
+    }
+    let active_idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    let active_ready: bool = match active_tile(s) {
+        .Some(tile) => tile_ready(tile),
+        .None => false,
+    }
+    if !active_ready {
+        return false
+    }
+    let active_id = s.tiles[active_idx].id
+    sync_core_board(mut s)
+    // A prancheta dos patches: o ativo (a fonte) e só os blocos que podem
+    // receber, com a origem completa de cada um para o `normalize`.
+    let board = mudae_crop.core.Board.new()
+    let sources: Vec<mudae_crop.core.SourceInfo> = []
+    board.tiles.push(s.core_board.tiles[active_idx].clone())
+    sources.push(tile_source_full(s.tiles[active_idx].clone()))
+    for i in 0..s.tiles.len() {
+        if i != active_idx && tile_ready(s.tiles[i].clone()) {
+            board.tiles.push(s.core_board.tiles[i].clone())
+            sources.push(tile_source_full(s.tiles[i].clone()))
+        }
+    }
+    let patches = mudae_crop.core.apply_all_patches(
+        board, mudae_crop.core.TileId.new(active_id), choice, sources.view_of())
+    if patches.is_empty() {
+        return false
+    }
+    let history = s.history
+    let core_board = s.core_board
+    let depot = s.depot
+    let outcome = history.apply_all(mut core_board, mut depot, patches.clone(), 0u64)
+    s.history = history
+    s.core_board = core_board
+    s.depot = depot
+    if outcome != .Changed {
+        return false
+    }
+    // Espelha no bloco do app e redespacha: quem só mudou o tamanho de
+    // exportação não redesenha pixels, só a estimativa; os outros tipos
+    // pedem prévia final (e quadros novos, se animado).
+    let visual = choice.frame || choice.fill || choice.border || choice.sharpness
+    for patch in patches.view_of() {
+        match find_by_id(s, patch.tile.raw) {
+            .Some(idx) => {
+                match take_at(mut s, idx) {
+                    .Some(tile) => {
+                        let tile = tile
+                        tile.doc = patch.doc.clone()
+                        sync_custom_texts(mut tile)
+                        tile.est_dirty = true
+                        if visual {
+                            tile_request_crop(mut tile, true)
+                            if tile.adjust {
+                                tile_request_adjust(mut tile)
+                            }
+                            invalidate_anim_cache(mut tile)
+                        }
+                        put_at(mut s, idx, move tile)
+                    },
+                    .None => {}
+                }
+            },
+            .None => {}
+        }
+    }
+    s.pal_snapshot = .None
     true
 }
 
@@ -4623,6 +4815,72 @@ priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
         v.button_box("left-redo-btn", s.i18n.text(.BoardRedoLabel), .Fill, .Fixed { pt: 28.0 }, btn_style, .RedoBoard)
         let remove_label = s.i18n.text(.BoardRemoveLabel)
         v.button_box("left-remove-btn", remove_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .RemoveActiveTile)
+        // Aplicar a todos (issue #57): o botão abre o diálogo de escolha dos
+        // tipos; com um bloco só, abrir é ignorado no estado.
+        let applyall_label = s.i18n.text(.ApplyAllTitle)
+        v.button_box("left-applyall-btn", applyall_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .OpenApplyAll)
+        if s.applyall_open && s.tiles.len() >= 2u64 {
+            draw_applyall_dialog(s, mut v)
+        }
+    }
+}
+
+/// O diálogo "Aplicar a todos…" (issue #57) na coluna esquerda: os cinco
+/// tipos com marcação múltipla (cada botão alterna o seu, com Ligado/
+/// Desligado no rótulo), a nota do que fica de fora e Aplicar/Cancelar.
+priv fn draw_applyall_dialog(s: State, mut v: ui.View<Msg>) {
+    let section_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_SECTION, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text_faint())
+    })
+    let btn_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let on_word = s.i18n.text(.RailOn)
+    let off_word = s.i18n.text(.RailOff)
+    let choice = s.applyall_choice
+    let frame_word = s.i18n.text(.ApplyAllFrame)
+    let frame_label = if choice.frame { "$frame_word · $on_word" } else { "$frame_word · $off_word" }
+    let fill_word = s.i18n.text(.ApplyAllFill)
+    let fill_label = if choice.fill { "$fill_word · $on_word" } else { "$fill_word · $off_word" }
+    let border_word = s.i18n.text(.ApplyAllBorder)
+    let border_label = if choice.border { "$border_word · $on_word" } else { "$border_word · $off_word" }
+    let sharp_word = s.i18n.text(.ApplyAllSharpness)
+    let sharp_label = if choice.sharpness { "$sharp_word · $on_word" } else { "$sharp_word · $off_word" }
+    let size_word = s.i18n.text(.ApplyAllSize)
+    let size_label = if choice.size { "$size_word · $on_word" } else { "$size_word · $off_word" }
+    v.col("applyall-dialog", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Start
+        gap: 8.0
+        pad: ui.Insets.xy(0.0, 4.0)
+    }) { mut v =>
+        v.text("applyall-title", s.i18n.text(.ApplyAllTitle), section_style)
+        v.button_box("applyall-frame", frame_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllFrameToggle)
+        v.button_box("applyall-fill", fill_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllFillToggle)
+        v.button_box("applyall-border", border_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllBorderToggle)
+        v.button_box("applyall-sharpness", sharp_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllSharpnessToggle)
+        v.button_box("applyall-size", size_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllSizeToggle)
+        v.text_box("applyall-note", s.i18n.text(.ApplyAllNote), .Fill, .Hug, meta_style)
+        v.row("applyall-actions", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.button_box("applyall-cancel", s.i18n.text(.CommonCancel), .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllCancel)
+            v.button_box("applyall-confirm", s.i18n.text(.ApplyAllConfirm), .Fill, .Fixed { pt: 28.0 }, btn_style, .ApplyAllConfirm)
+        }
     }
 }
 

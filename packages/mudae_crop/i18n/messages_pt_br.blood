@@ -698,5 +698,14 @@ priv fn pt_br(key: Key) -> str {
         .BoardRedoLabel => "Refazer",
         .BoardFitLabel => "Enquadrar tudo",
         .BoardRemoveLabel => "Remover",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "Aplicar a todos…",
+        .ApplyAllFrame => "Moldura",
+        .ApplyAllFill => "Preenchimento",
+        .ApplyAllBorder => "Borda",
+        .ApplyAllSharpness => "Nitidez",
+        .ApplyAllSize => "Tamanho de exportação",
+        .ApplyAllConfirm => "Aplicar",
+        .ApplyAllNote => "Copia do bloco ativo para os outros blocos prontos, num passo só do histórico (Ctrl+Z desfaz tudo).",
     }
 }

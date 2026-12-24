@@ -698,5 +698,14 @@ priv fn es(key: Key) -> str {
         .BoardRedoLabel => "Rehacer",
         .BoardFitLabel => "Encuadrar todo",
         .BoardRemoveLabel => "Quitar",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "Aplicar a todos…",
+        .ApplyAllFrame => "Marco",
+        .ApplyAllFill => "Relleno",
+        .ApplyAllBorder => "Borde",
+        .ApplyAllSharpness => "Nitidez",
+        .ApplyAllSize => "Tamaño de exportación",
+        .ApplyAllConfirm => "Aplicar",
+        .ApplyAllNote => "Copia del bloque activo a los demás bloques listos, en un solo paso del historial (Ctrl+Z lo deshace todo).",
     }
 }

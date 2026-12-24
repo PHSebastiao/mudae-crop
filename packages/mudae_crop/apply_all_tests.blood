@@ -1,0 +1,354 @@
+/// Testes do aplicar a todos (issue #57) sem janela: o diálogo (padrão e
+/// marcação), a cópia seletiva por tipo, um passo só no histórico com
+/// Ctrl+Z de uma vez, a preservação de trecho/velocidade do bloco animado,
+/// os blocos não prontos que ficam de fora e o redespacho das prévias.
+namespace mudae_crop.applyall_tests
+
+priv fn done_outcome(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w,
+        src_h,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/bloco-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen, 450u32, 700u32))
+        i += 1u64
+    }
+    s
+}
+
+/// Dá ao bloco `index` um `Doc` reconhecível em tudo que o diálogo copia.
+priv fn customize(mut s: mudae_crop.app.State, index: u64, base: u32) {
+    s.tiles[index].doc.ratio = .Square
+    s.tiles[index].doc.crop.mode = .Pad
+    s.tiles[index].doc.pad_color = mudae_crop.core.Rgb {
+        r: (base % 251u32).to_u8(), g: (base % 241u32).to_u8(), b: (base % 231u32).to_u8()
+    }
+    s.tiles[index].doc.border = mudae_crop.core.Border {
+        color: mudae_crop.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+        width: base
+    }
+    s.tiles[index].doc.sharpness = (base % 101u32).to_u8()
+    s.tiles[index].doc.out = .Card { scale: 2u8 }
+}
+
+priv fn tile_doc(s: mudae_crop.app.State, index: u64) -> mudae_crop.core.Doc {
+    match mudae_crop.app.tile_at(s, index) {
+        .Some(tile) => tile.doc.clone(),
+        .None => mudae_crop.core.Doc.default(),
+    }
+}
+
+test "diálogo: nasce no padrão, alterna cada tipo e exige outro bloco" {
+    let s = ready_state_with(1u64)
+    // Um bloco só: abrir é ignorado.
+    mudae_crop.app.open_applyall_dialog(mut s)
+    assert !s.applyall_open
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/segundo.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen, 450u32, 700u32))
+    mudae_crop.app.open_applyall_dialog(mut s)
+    assert s.applyall_open
+    // Padrão sensato: aparência marcada, tamanho desmarcado.
+    assert s.applyall_choice.frame && s.applyall_choice.fill
+    assert s.applyall_choice.border && s.applyall_choice.sharpness
+    assert !s.applyall_choice.size
+    mudae_crop.app.toggle_apply_kind(mut s, 4u8)
+    assert s.applyall_choice.size
+    mudae_crop.app.toggle_apply_kind(mut s, 0u8)
+    assert !s.applyall_choice.frame
+    // Fora da faixa, nada muda.
+    mudae_crop.app.toggle_apply_kind(mut s, 9u8)
+    assert s.applyall_choice.count() == 4u64
+    // Fechar e reabrir volta ao padrão.
+    s.applyall_open = false
+    mudae_crop.app.open_applyall_dialog(mut s)
+    assert s.applyall_choice.count() == 4u64
+    assert s.applyall_choice.frame && !s.applyall_choice.size
+}
+
+test "o diálogo aparece no painel esquerdo quando aberto e some fechado" {
+    let s = ready_state_with(2u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let dialog = ui.key("root").child("stage").child("left-panel").child("applyall-dialog")
+    assert ui.Scene.rect_of(w, dialog) is .None
+    let button = ui.key("root").child("stage").child("left-panel").child("left-applyall-btn")
+    assert ui.Scene.rect_of(w, button) is .Some(_)
+    mudae_crop.app.open_applyall_dialog(mut s)
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
+    assert ui.Scene.rect_of(w2, dialog) is .Some(_)
+    let frame_btn = ui.key("root").child("stage").child("left-panel").child("applyall-dialog").child("applyall-frame")
+    assert ui.Scene.rect_of(w2, frame_btn) is .Some(_)
+    let confirm = ui.key("root").child("stage").child("left-panel").child("applyall-dialog").child("applyall-actions").child("applyall-confirm")
+    assert ui.Scene.rect_of(w2, confirm) is .Some(_)
+}
+
+test "seletivo: só borda e nitidez copiam; o resto de cada alvo fica" {
+    let s = ready_state_with(3u64)
+    customize(mut s, 0u64, 11u32)
+    customize(mut s, 1u64, 22u32)
+    customize(mut s, 2u64, 33u32)
+    // O alvo 1 tem moldura e saída próprias, diferentes do ativo.
+    s.tiles[1u64].doc.ratio = .R16x9
+    s.tiles[1u64].doc.out = .Native
+    s.tiles[2u64].doc.ratio = .R3x4
+    s.tiles[2u64].doc.out = .Native
+    let active_before = tile_doc(s, 0u64)
+    let undo_before = s.history.undo_len()
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    let choice = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: true, sharpness: true, size: false
+    }
+    assert mudae_crop.app.apply_all_to_others(mut s, choice)
+    // Um passo só no histórico.
+    assert s.history.undo_len() == undo_before + 1u64
+    for index in [1u64, 2u64] {
+        let doc = tile_doc(s, index)
+        // Borda e nitidez vieram do ativo…
+        assert doc.border == active_before.border
+        assert doc.sharpness == active_before.sharpness
+        // …moldura, preenchimento e tamanho ficaram.
+        assert doc.ratio != .Square
+        assert doc.out == .Native
+    }
+    assert tile_doc(s, 1u64).pad_color != active_before.pad_color
+    assert tile_doc(s, 2u64).pad_color != active_before.pad_color
+    // O ativo não mudou.
+    assert tile_doc(s, 0u64) == active_before
+}
+
+test "padrão: aparência copia, tamanho não; Ctrl+Z desfaz tudo de uma vez" {
+    let s = ready_state_with(3u64)
+    customize(mut s, 0u64, 44u32)
+    customize(mut s, 1u64, 55u32)
+    customize(mut s, 2u64, 66u32)
+    s.tiles[1u64].doc.out = .Native
+    s.tiles[2u64].doc.out = .Native
+    let before1 = tile_doc(s, 1u64)
+    let before2 = tile_doc(s, 2u64)
+    let undo_before = s.history.undo_len()
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert mudae_crop.app.apply_all_to_others(mut s, mudae_crop.core.ApplyChoice.default())
+    // Sem o tamanho, os alvos mantêm a própria saída.
+    assert tile_doc(s, 1u64).out == .Native
+    assert tile_doc(s, 1u64).sharpness == 44u8
+    assert tile_doc(s, 2u64).border.width == 44u32
+    // Com tudo marcado, o tamanho também copia.
+    let all = mudae_crop.core.ApplyChoice {
+        frame: true, fill: true, border: true, sharpness: true, size: true
+    }
+    assert mudae_crop.app.apply_all_to_others(mut s, all)
+    assert tile_doc(s, 1u64).out == .Card { scale: 2u8 }
+    // Cada aplicação é um passo: duas aplicações, dois passos — e dois
+    // Ctrl+Z voltam ao começo, os dois alvos juntos a cada vez.
+    assert s.history.undo_len() == undo_before + 2u64
+    assert mudae_crop.app.undo_board(mut s)
+    assert mudae_crop.app.undo_board(mut s)
+    assert tile_doc(s, 1u64) == before1
+    assert tile_doc(s, 2u64) == before2
+    // Refazer reaplica as duas.
+    assert mudae_crop.app.redo_board(mut s)
+    assert mudae_crop.app.redo_board(mut s)
+    assert tile_doc(s, 1u64).out == .Card { scale: 2u8 }
+}
+
+test "sem nada para mudar ou sem alvo pronto, nada entra no histórico" {
+    let s = ready_state_with(2u64)
+    customize(mut s, 0u64, 77u32)
+    customize(mut s, 1u64, 77u32)
+    // Os dois já iguais e normalizados: não há o que mudar.
+    for index in [0u64, 1u64] {
+        let doc = tile_doc(s, index)
+        s.tiles[index].doc = doc.normalize(mudae_crop.core.SourceInfo.still(450u32, 700u32))
+    }
+    let undo_before = s.history.undo_len()
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    // O alvo já está igual ao ativo nos tipos marcados: nenhum passo.
+    let choice = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: true, sharpness: true, size: false
+    }
+    assert !mudae_crop.app.apply_all_to_others(mut s, choice)
+    assert s.history.undo_len() == undo_before
+    // Nada marcado: nenhum passo.
+    let none = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: false, sharpness: false, size: false
+    }
+    customize(mut s, 1u64, 88u32)
+    assert !mudae_crop.app.apply_all_to_others(mut s, none)
+    assert s.history.undo_len() == undo_before
+}
+
+test "bloco importando ou em erro fica como está; o pronto recebe" {
+    let s = ready_state_with(2u64)
+    customize(mut s, 0u64, 99u32)
+    customize(mut s, 1u64, 111u32)
+    // Um terceiro bloco que falha e um quarto que ainda importa.
+    let gen_fail = mudae_crop.app.begin_import_path(mut s, "/fotos/ruim.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, .Failed {
+        generation: gen_fail,
+        error: .Corrupt,
+        detail: "",
+        link_error: .None,
+    })
+    let _gen_slow = mudae_crop.app.begin_import_path(mut s, "/fotos/lento.png")
+    let failed_before = tile_doc(s, 2u64)
+    let slow_before = tile_doc(s, 3u64)
+    let undo_before = s.history.undo_len()
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert mudae_crop.app.apply_all_to_others(mut s, mudae_crop.core.ApplyChoice.default())
+    // Só o bloco pronto recebeu; importando e em erro intactos.
+    assert tile_doc(s, 1u64).border.width == 99u32
+    assert tile_doc(s, 2u64) == failed_before
+    assert tile_doc(s, 3u64) == slow_before
+    assert s.history.undo_len() == undo_before + 1u64
+}
+
+test "redespacho: alvo muda suja prévia e estimativa; o bilhete vence a paleta" {
+    let s = ready_state_with(3u64)
+    customize(mut s, 0u64, 123u32)
+    customize(mut s, 1u64, 124u32)
+    customize(mut s, 2u64, 125u32)
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    let choice = mudae_crop.core.ApplyChoice {
+        frame: false, fill: false, border: true, sharpness: false, size: true
+    }
+    assert mudae_crop.app.apply_all_to_others(mut s, choice)
+    for index in [1u64, 2u64] {
+        match mudae_crop.app.tile_at(s, index) {
+            .Some(tile) => {
+                assert tile.crop_dirty
+                assert tile.crop_final
+                assert tile.est_dirty
+            },
+            .None => assert false,
+        }
+    }
+    // O ativo não redesenha (não mudou): prévia limpa, como estava.
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert !tile.crop_dirty,
+        .None => assert false,
+    }
+    // A fila despacha a prévia (prioridade 0) antes da paleta (2).
+    let active_gen = match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    let preview_ticket = mudae_crop.queue.Ticket { generation: active_gen, priority: 0u32 }
+    let palette_ticket = mudae_crop.queue.Ticket { generation: active_gen, priority: 2u32 }
+    let picked = mudae_crop.queue.next_ticket([palette_ticket, preview_ticket])
+    assert picked == .Some(preview_ticket)
+    // O marco da paleta foi invalidado: o próximo sync remarca o recálculo.
+    assert s.pal_snapshot is .None
+    // Desfazer também redespacha: o alvo volta sujo para redesenhar.
+    for index in [1u64, 2u64] {
+        match mudae_crop.app.tile_at(s, index) {
+            .Some(tile) => {
+                assert tile.crop_dirty
+            },
+            .None => assert false,
+        }
+    }
+    assert mudae_crop.app.undo_board(mut s)
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => assert tile.crop_dirty,
+        .None => assert false,
+    }
+}
+
+test "animado: moldura nova não perde trecho, velocidade nem edições" {
+    let s = ready_state_with(1u64)
+    customize(mut s, 0u64, 140u32)
+    // Segundo bloco: um GIF de três quadros unidos.
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.gif")
+    assert mudae_crop.app.apply_import_outcome(mut s, .Done {
+        generation: gen,
+        kind: .Gif,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 3u8),
+        source_pixels: Vec.filled(64u64, 3u8),
+    })
+    assert mudae_crop.app.apply_import_outcome(mut s, .AnimReady {
+        generation: gen,
+        merged: [
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 0u32, source_count: 1u32 },
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 1u32, source_count: 1u32 },
+            mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: 2u32, source_count: 1u32 },
+        ],
+        loop_count: .Some(0u32),
+    })
+    // O GIF (índice 1) com trecho e velocidade próprios, no Doc e no AnimTile.
+    s.tiles[1u64].doc.speed = mudae_crop.core.Speed { percent: 50u16 }
+    s.tiles[1u64].doc.trim = .Some(mudae_crop.core.Span { start: 1u32, end: 2u32 })
+    s.tiles[1u64].doc.frame_edits = [mudae_crop.core.FrameEdit.Remove { index: 0u32 }]
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => {
+            let taken_anim: Option<mudae_crop.app.AnimTile> = match tile.anim.clone() {
+                .Some(anim) => .Some(anim),
+                .None => .None,
+            }
+            match taken_anim {
+                .Some(anim) => {
+                    let anim = anim
+                    anim.trim_start = 1u32
+                    anim.trim_end = 2u32
+                    let player = anim.player
+                    player.speed_percent = 50u16
+                    anim.player = player
+                    let cache = anim.cache
+                    cache.insert(0u32, Vec.filled(64u64, 9u8))
+                    anim.cache = cache
+                    s.tiles[1u64].anim = .Some(anim)
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert mudae_crop.app.apply_all_to_others(mut s, mudae_crop.core.ApplyChoice.default())
+    let target = tile_doc(s, 1u64)
+    // A moldura do ativo chegou (proporção e modo)…
+    assert target.ratio == .Square
+    assert target.crop.mode == .Pad
+    // …sem tocar em trecho, velocidade e edições do alvo.
+    assert target.trim == .Some(mudae_crop.core.Span { start: 1u32, end: 2u32 })
+    assert target.speed.percent == 50u16
+    assert target.frame_edits == [mudae_crop.core.FrameEdit.Remove { index: 0u32 }]
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => {
+            assert tile.crop_dirty
+            match tile.anim.clone() {
+                .Some(anim) => {
+                    assert anim.trim_start == 1u32
+                    assert anim.trim_end == 2u32
+                    assert anim.player.speed_percent == 50u16
+                    assert anim.timeline.speed_percent == 100u16
+                    assert anim.timeline.first_frame == 0u32
+                    // O cache nasceu com o Doc antigo: foi descartado.
+                    assert !anim.cache.contains(0u32)
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+}

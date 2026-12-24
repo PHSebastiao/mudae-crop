@@ -698,5 +698,14 @@ priv fn ja(key: Key) -> str {
         .BoardRedoLabel => "やり直す",
         .BoardFitLabel => "全体に合わせる",
         .BoardRemoveLabel => "削除",
+        // --- aplicar a todos (issue #57) ---
+        .ApplyAllTitle => "すべてに適用…",
+        .ApplyAllFrame => "枠",
+        .ApplyAllFill => "塗りつぶし",
+        .ApplyAllBorder => "ボーダー",
+        .ApplyAllSharpness => "シャープネス",
+        .ApplyAllSize => "エクスポートサイズ",
+        .ApplyAllConfirm => "適用",
+        .ApplyAllNote => "アクティブなブロックから他の準備済みブロックへ、履歴の1ステップでコピーします（Ctrl+Zで全て戻ります）。",
     }
 }
