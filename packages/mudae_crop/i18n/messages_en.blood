@@ -645,5 +645,10 @@ priv fn en(key: Key) -> str {
         .TimelineSpeedPercent => "{percent} %",
         .TimelineTrimStart => "Start here",
         .TimelineTrimEnd => "End here",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "Eyedropper",
+        .CropEyedropperHint => "Click the image to use its color as the fill.",
+        .CropAdjustHint => "Shift unlocks the ratio · Alt skips snapping · Esc finishes",
+        .CropRotateLabel => "Rotate (R)",
     }
 }

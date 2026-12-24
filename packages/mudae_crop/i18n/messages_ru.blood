@@ -645,5 +645,10 @@ priv fn ru(key: Key) -> str {
         .TimelineSpeedPercent => "{percent} %",
         .TimelineTrimStart => "Начало здесь",
         .TimelineTrimEnd => "Конец здесь",
+        // --- recorte interativo (issue #46) ---
+        .CropEyedropper => "Пипетка",
+        .CropEyedropperHint => "Нажмите на изображение, чтобы взять его цвет как заливку.",
+        .CropAdjustHint => "Shift отпускает пропорцию · Alt без привязок · Esc завершает",
+        .CropRotateLabel => "Повернуть (R)",
     }
 }

@@ -1,0 +1,581 @@
+/// Testes da ligação ponteiro→geometria (issue #46) sem janela: pan,
+/// alças travada/solta, encaixes pelo deslocamento acumulado, zoom, giros
+/// e a lupa do conta-gotas sobre a origem decodificada.
+namespace mudae_crop.crop_tests
+
+priv fn source() -> mudae_crop.core.SourceInfo {
+    mudae_crop.core.SourceInfo { width: 800u32, height: 1000u32, frames: 1u32 }
+}
+
+priv fn doc() -> mudae_crop.core.Doc {
+    mudae_crop.core.Doc.default().normalize(source())
+}
+
+priv fn approx(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.01
+}
+
+test "pan no Ajustar move a janela com o ponteiro; no normal, contra" {
+    // Ajustar: mapa da origem inteira, escala 0.5 pt/px.
+    let bounds = mudae_crop.core.rotated_size(source(), 0u8)
+    let map = mudae_crop.crop.DisplayMap { scale: 0.5, origin_x: 0.0, origin_y: 0.0 }
+    let d = doc()
+    mudae_crop.crop.zoom_centre(mut d, source(), 2.0)
+    let before = d.crop.rect
+    let g = mudae_crop.crop.begin_pan(d, 100.0, 100.0)
+    let g = mudae_crop.crop.gesture_pan_step(mut d, source(), mut g, 140.0, 120.0, map, false, false)
+    let _ = bounds
+    // +40 pt / 0.5 = +80 px de origem na janela.
+    assert approx(d.crop.rect.x, before.x + 80.0)
+    assert approx(d.crop.rect.y, before.y + 40.0)
+    assert approx(d.crop.rect.w, before.w)
+    let _ = g
+
+    // Normal: a imagem segue o ponteiro, a janela anda contra ele.
+    let d2 = doc()
+    mudae_crop.crop.zoom_centre(mut d2, source(), 2.0)
+    let before2 = d2.crop.rect
+    let fmap = mudae_crop.crop.normal_map(before2, 270.0)
+    let g2 = mudae_crop.crop.begin_pan(d2, 135.0, 210.0)
+    let _ = mudae_crop.crop.gesture_pan_step(mut d2, source(), mut g2, 135.0 + before2.w * fmap.scale * 0.1, 210.0, fmap, false, true)
+    assert approx(d2.crop.rect.x, before2.x - before2.w * 0.1)
+}
+
+test "encaixe de centro lê o deslocamento acumulado e solta pela distância" {
+    let map = mudae_crop.crop.DisplayMap { scale: 0.5, origin_x: 0.0, origin_y: 0.0 }
+    let d = doc()
+    mudae_crop.crop.zoom_centre(mut d, source(), 2.0)
+    let centred_x = d.crop.rect.x
+    // O retângulo ajustado já nasce centrado; sai 4 pt (8 px) e volta:
+    // dentro do limiar de 10 pt (20 px), o centro segura.
+    let g = mudae_crop.crop.begin_pan(d, 0.0, 0.0)
+    let g = mudae_crop.crop.gesture_pan_step(mut d, source(), mut g, 4.0, 0.0, map, true, false)
+    assert approx(d.crop.rect.x, centred_x)
+    // Um passo rápido de 40 pt (80 px) não fica preso: o acumulado passa
+    // do limiar e a janela anda o resto.
+    let _ = mudae_crop.crop.gesture_pan_step(mut d, source(), mut g, 44.0, 0.0, map, true, false)
+    assert d.crop.rect.x > centred_x + 0.01
+
+    // Alt desliga o encaixe: o mesmo passo pequeno anda livre.
+    let d2 = doc()
+    mudae_crop.crop.zoom_centre(mut d2, source(), 2.0)
+    let g2 = mudae_crop.crop.begin_pan(d2, 0.0, 0.0)
+    let _ = mudae_crop.crop.gesture_pan_step(mut d2, source(), mut g2, 4.0, 0.0, map, false, false)
+    assert approx(d2.crop.rect.x, centred_x + 8.0)
+}
+
+test "alça travada ancora o lado oposto; Shift solta a proporção" {
+    let map = mudae_crop.crop.DisplayMap { scale: 0.5, origin_x: 0.0, origin_y: 0.0 }
+    let d = doc()
+    let rect0 = d.crop.rect
+    let ratio0 = d.ratio.value()
+    // Leste travado: só a largura muda; a altura segue a proporção e o
+    // lado oeste (oposto) não sai do lugar.
+    let g = mudae_crop.crop.begin_resize(d, .E, 0.0, 0.0)
+    let _ = mudae_crop.crop.gesture_resize_step(mut d, source(), mut g, -50.0, 0.0, map, true, true)
+    assert approx(d.crop.rect.x, rect0.x)
+    assert d.crop.rect.w < rect0.w
+    assert approx(d.crop.rect.w / d.crop.rect.h, ratio0)
+    assert d.ratio == mudae_crop.core.Ratio.Mudae
+
+    // Canto SE solto (Shift): cada eixo anda livre, o canto NW ancora e a
+    // proporção nova vai para o Doc. Com zoom 2× o retângulo cabe nos
+    // limites das duas proporções, sem o clamp entrar no caminho.
+    let d2 = doc()
+    mudae_crop.crop.zoom_centre(mut d2, source(), 2.0)
+    let rect0 = d2.crop.rect
+    let g2 = mudae_crop.crop.begin_resize(d2, .Se, 0.0, 0.0)
+    let _ = mudae_crop.crop.gesture_resize_step(mut d2, source(), mut g2, -50.0, 30.0, map, false, false)
+    assert approx(d2.crop.rect.x, rect0.x)
+    assert approx(d2.crop.rect.y, rect0.y)
+    assert approx(d2.crop.rect.w, rect0.w - 100.0)
+    assert approx(d2.crop.rect.h, rect0.h + 60.0)
+    assert !approx(d2.crop.rect.w / d2.crop.rect.h, ratio0)
+}
+
+test "teclado move em pixels da origem e o zoom fixa o ponto sob o ponteiro" {
+    let d = doc()
+    mudae_crop.crop.zoom_centre(mut d, source(), 2.0)
+    let before = d.crop.rect
+    mudae_crop.crop.pan_keys(mut d, source(), -1.0, 0.0)
+    assert approx(d.crop.rect.x, before.x - 1.0)
+    mudae_crop.crop.pan_keys(mut d, source(), 10.0, 0.0)
+    assert approx(d.crop.rect.x, before.x + 9.0)
+
+    // Zoom pela roda no centro da tela: o centro da origem sob o ponteiro
+    // fica o mesmo depois do zoom.
+    let map = mudae_crop.crop.normal_map(d.crop.rect, 270.0)
+    let cx = map.pt_to_src_x(135.0)
+    let cy = map.pt_to_src_y(210.0)
+    mudae_crop.crop.zoom_at_pointer(mut d, source(), map, 135.0, 210.0, 1.5)
+    let map2 = mudae_crop.crop.normal_map(d.crop.rect, 270.0)
+    assert approx(map2.pt_to_src_x(135.0), cx)
+    assert approx(map2.pt_to_src_y(210.0), cy)
+    assert d.crop.rect.w < before.w
+}
+
+test "quatro giros voltam ao mesmo estado e a lupa lê a origem girada certa" {
+    let d = doc()
+    // Zoom 2×: o retângulo cabe nas duas orientações (a condição do
+    // invariante do rotate90 no núcleo).
+    mudae_crop.crop.zoom_centre(mut d, source(), 2.0)
+    let rect0 = d.crop.rect
+    for _i in 0..4u64 {
+        mudae_crop.crop.rotate_crop(mut d, source())
+    }
+    assert d.crop.quarter_turns == 0u8
+    assert approx(d.crop.rect.x, rect0.x)
+    assert approx(d.crop.rect.y, rect0.y)
+    assert approx(d.crop.rect.w, rect0.w)
+    assert approx(d.crop.rect.h, rect0.h)
+
+    // Origem 2×2 com uma cor por pixel; girada 1× (90° CW), o pixel que
+    // estava embaixo à esquerda vai para cima à esquerda.
+    let px: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 255u8,
+    ]
+    let top_left = mudae_crop.crop.sample_rotated(px.view_of(), 2u32, 2u32, 1u8, 0.0, 0.0)
+    match top_left {
+        .Some(color) => assert color.b == 255u8 && color.r == 0u8,
+        .None => assert false,
+    }
+    let center = mudae_crop.crop.sample_rotated(px.view_of(), 2u32, 2u32, 0u8, 1.0, 1.0)
+    match center {
+        .Some(color) => assert color.r == 255u8 && color.g == 255u8 && color.b == 255u8,
+        .None => assert false,
+    }
+}
+
+test "lupa 9x9: centro é a cor do clique e o hex sai formatado" {
+    // 9×9 de origem: cada pixel é uma cor distinta codificada no vermelho.
+    let px: Vec<u8> = []
+    let grid: Vec<u8> = []
+    for i in 0..81u64 {
+        let _ = grid
+        px.push(i.to_u8())
+        px.push(0u8)
+        px.push(0u8)
+        px.push(255u8)
+    }
+    let src = mudae_crop.core.SourceInfo { width: 9u32, height: 9u32, frames: 1u32 }
+    let d = mudae_crop.core.Doc.default().normalize(src)
+    // Mapa 1 pt/px sobre a origem inteira girada (sem giros): o centro da
+    // tela é o pixel central (40).
+    let map = mudae_crop.crop.DisplayMap { scale: 1.0, origin_x: 0.0, origin_y: 0.0 }
+    let cells = mudae_crop.crop.loupe(d, src, px.view_of(), map, 4.0, 4.0)
+    assert cells.len() == 81u64
+    assert cells[40].r == 40u8
+    assert cells[0].r == 0u8
+    assert cells[80].r == 80u8
+    let picked = mudae_crop.crop.sample_at_pointer(d, src, px.view_of(), map, 4.0, 4.0)
+    match picked {
+        .Some(color) => {
+            assert color.r == 40u8
+            assert mudae_crop.crop.hex_of(color) == "#280000"
+        },
+        .None => assert false,
+    }
+    assert mudae_crop.crop.hex_of(mudae_crop.core.Rgb { r: 255u8, g: 16u8, b: 171u8 }) == "#FF10AB"
+}
+
+test "alça sob o ponteiro e ponto dentro do recorte" {
+    let map = mudae_crop.crop.DisplayMap { scale: 1.0, origin_x: 0.0, origin_y: 0.0 }
+    let rect = mudae_crop.core.RectF { x: 100.0, y: 50.0, w: 200.0, h: 100.0 }
+    match mudae_crop.crop.handle_at(map, rect, 300.0, 150.0, 14.0) {
+        .Some(handle) => assert handle is .Se,
+        .None => assert false,
+    }
+    match mudae_crop.crop.handle_at(map, rect, 200.0, 50.0, 14.0) {
+        .Some(handle) => assert handle is .N,
+        .None => assert false,
+    }
+    assert mudae_crop.crop.handle_at(map, rect, 200.0, 100.0, 14.0) is .None
+    assert mudae_crop.crop.inside_crop(map, rect, 200.0, 100.0)
+    assert !mudae_crop.crop.inside_crop(map, rect, 30.0, 30.0)
+    let (hx, hy) = mudae_crop.crop.handle_point(map, rect, .Nw)
+    assert approx(hx, 100.0) && approx(hy, 50.0)
+}
+
+// --- fluxos de tela (ui.Scene + FakeShell): gesto, teclado, lupa ---
+
+priv fn pattern_pixels() -> Vec<u8> {
+    // 90×140 onde cada pixel codifica a própria coordenada:
+    // r = 2x, g = y, b = 128. O centro vira (90, 70, 128) no clique.
+    let px: Vec<u8> = []
+    let y: u64 = 0u64
+    while y < 140u64 {
+        let x: u64 = 0u64
+        while x < 90u64 {
+            px.push((x * 2u64).to_u8())
+            px.push(y.to_u8())
+            px.push(128u8)
+            px.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    px
+}
+
+priv fn ready_state() -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/padrao.png")
+    let outcome = mudae_crop.app.ImportOutcome.Done {
+        generation: gen,
+        kind: .Png,
+        src_w: 90u32,
+        src_h: 140u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: pattern_pixels(),
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, move outcome)
+    s
+}
+
+priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let copy = tile.clone()
+            s.tile = .Some(tile)
+            copy
+        },
+        .None => {
+            assert false
+            mudae_crop.app.Tile {
+                name: "",
+                phase: .Failed,
+                generation: 0u64,
+                kind: .None,
+                src_w: 0u32,
+                src_h: 0u32,
+                error: .None,
+                error_detail: "",
+                stage: 0u8,
+                progress: 0u64,
+                dispatched: false,
+                source_path: "",
+                source_bytes: [],
+                has_bytes: false,
+                preview_pixels: [],
+                preview_w: 0u32,
+                preview_h: 0u32,
+                tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                tex_active: 0u64,
+                tex_next: 0u64,
+                has_texture: false,
+                tex_generation: 0u64,
+                net_error: .None,
+                source_url: "",
+                preview_frame: 0u32,
+                tex_frame: 4294967295u32,
+                anim: .None,
+                doc: mudae_crop.core.Doc.default(),
+                source_pixels: [],
+                adjust: false,
+                eyedropper: false,
+                gesture: .None,
+                pointer_x: 0.0,
+                pointer_y: 0.0,
+                has_pointer: false,
+                crop_req_seq: 0u64,
+                crop_applied_seq: 0u64,
+                crop_dirty: false,
+                crop_final: true,
+                tex_seq: 0u64,
+                adj_pixels: [],
+                adj_w: 0u32,
+                adj_h: 0u32,
+                adj_req_seq: 0u64,
+                adj_applied_seq: 0u64,
+                adj_dirty: false,
+                adj_tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                adj_tex_active: 0u64,
+                adj_tex_next: 0u64,
+                adj_has_texture: false,
+                adj_tex_seq: 0u64,
+            }
+        },
+    }
+}
+
+priv fn stage_rect(w: ui.Scene<mudae_crop.app.Msg>, name: str) -> ui.Rect {
+    let id = ui.key("root").child("stage").child("tile").child(name)
+    match ui.Scene.rect_of(w, id) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+test "arrastar o bloco move o recorte: Preview durante, Final ao soltar, bilhete velho descartado" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    {
+        let frame0 = stage_rect(w, "tile-stage")
+        let fx = frame0.x + frame0.w * 0.5
+        let fy = frame0.y + frame0.h * 0.5
+        w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Up { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    }
+    // Zoom pelo teclado para o pan ter para onde andar.
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let tile = tile_clone(mut s)
+    assert tile.crop_dirty
+    assert tile.doc.crop.rect.w < 90.0
+
+    let frame = stage_rect(w, "tile-stage")
+    let cx = frame.x + frame.w * 0.5
+    let cy = frame.y + frame.h * 0.5
+    let before = tile_clone(mut s).doc.crop.rect
+    w.input_with(mut s, .Down { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: cx + 27.0, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    let mid = tile_clone(mut s)
+    assert mid.gesture is .Some(_)
+    assert mid.crop_dirty
+    assert !mid.crop_final
+    // A imagem segue o ponteiro: a janela anda contra (+27 pt na tela).
+    assert mid.doc.crop.rect.x < before.x
+    let seq_mid = mid.crop_req_seq
+
+    w.input_with(mut s, .Up { x: cx + 27.0, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    let done_tile = tile_clone(mut s)
+    assert done_tile.gesture is .None
+    assert done_tile.crop_dirty
+    assert done_tile.crop_final
+
+    // O resultado da seq do meio do gesto aplica; o de uma seq anterior à
+    // aplicada é descartado sem tocar na textura.
+    let applied = mudae_crop.app.apply_render_outcome(mut s, mudae_crop.app.RenderOutcome {
+        generation: done_tile.generation,
+        seq: done_tile.crop_req_seq,
+        full: false,
+        w: 270u32,
+        h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 99u8),
+    })
+    assert applied
+    assert tile_clone(mut s).preview_pixels[0u64] == 99u8
+    let stale = mudae_crop.app.apply_render_outcome(mut s, mudae_crop.app.RenderOutcome {
+        generation: done_tile.generation,
+        seq: seq_mid,
+        full: false,
+        w: 270u32,
+        h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 7u8),
+    })
+    assert !stale
+    assert tile_clone(mut s).preview_pixels[0u64] == 99u8
+}
+
+test "teclado: seta 1px, Shift 10px, R gira, C ajusta, Esc conclui" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    {
+        let frame0 = stage_rect(w, "tile-stage")
+        let fx = frame0.x + frame0.w * 0.5
+        let fy = frame0.y + frame0.h * 0.5
+        w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Up { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    }
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let zoomed = tile_clone(mut s).doc.crop.rect
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert approx(tile_clone(mut s).doc.crop.rect.x, zoomed.x - 1.0)
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert approx(tile_clone(mut s).doc.crop.rect.x, zoomed.x - 11.0)
+
+    w.input_with(mut s, .Key { key: .Char { ch: 114u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert tile_clone(mut s).doc.crop.quarter_turns == 1u8
+    w.input_with(mut s, .Key { key: .Char { ch: 99u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let adjusting = tile_clone(mut s)
+    assert adjusting.adjust
+    assert adjusting.adj_dirty
+    // Um quadro para o foco programático assentar no palco do Ajustar.
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let out = tile_clone(mut s)
+    assert !out.adjust
+    assert out.crop_dirty
+    assert out.crop_final
+}
+
+test "roda sobre a imagem amplia o recorte em torno do ponteiro" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let frame = stage_rect(w, "tile-stage")
+    let cx = frame.x + frame.w * 0.5
+    let cy = frame.y + frame.h * 0.5
+    let before = tile_clone(mut s).doc.crop.rect
+    w.input_with(mut s, .Wheel { x: cx, y: cy, dy: -100.0, dx: 0.0, phase: .None, momentum_phase: .None, precise: false }, mudae_crop.app.draw, mudae_crop.app.on)
+    let after = tile_clone(mut s)
+    assert after.doc.crop.rect.w < before.w
+    assert after.crop_dirty
+    assert after.crop_final
+}
+
+test "Ajustar: alça do canto muda o tamanho travado ancorando o oposto" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    {
+        let frame0 = stage_rect(w, "tile-stage")
+        let fx = frame0.x + frame0.w * 0.5
+        let fy = frame0.y + frame0.h * 0.5
+        w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Up { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    }
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 99u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    let tiles = tile_clone(mut s)
+    assert tiles.adjust
+    // O desenho do Ajustar existe (palco da origem inteira).
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let stage = stage_rect(w, "tile-adjust-stage")
+    assert stage.w > 0.0 && stage.h > 0.0
+    let before = tile_clone(mut s).doc.crop.rect
+    let map = mudae_crop.crop.adjust_map(mudae_crop.crop.bounds_of(
+        tile_clone(mut s).doc,
+        mudae_crop.core.SourceInfo.still(90u32, 140u32),
+    ))
+    let (hx, hy) = mudae_crop.crop.handle_point(map, before, .Se)
+    let down_x = stage.x + hx.to_f32()
+    let down_y = stage.y + hy.to_f32()
+    w.input_with(mut s, .Down { x: down_x, y: down_y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: down_x - 30.0, y: down_y }, mudae_crop.app.draw, mudae_crop.app.on)
+    let dragged = tile_clone(mut s)
+    assert dragged.gesture is .Some(_)
+    // Travada: a proporção continua a do Mudae e o canto NW não saiu.
+    assert dragged.doc.ratio == mudae_crop.core.Ratio.Mudae
+    assert approx(dragged.doc.crop.rect.x, before.x)
+    assert approx(dragged.doc.crop.rect.y, before.y)
+    assert dragged.doc.crop.rect.w < before.w
+    assert approx(dragged.doc.crop.rect.w / dragged.doc.crop.rect.h, 9.0 / 14.0)
+    w.input_with(mut s, .Up { x: down_x - 30.0, y: down_y }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert tile_clone(mut s).gesture is .None
+}
+
+test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let btn = stage_rect(w, "tile-actions")
+    let _ = btn
+    let drop_id = ui.key("root").child("stage").child("tile").child("tile-actions").child("tile-eyedropper-btn")
+    match ui.Scene.rect_of(w, drop_id) {
+        .Some(_) => {},
+        .None => assert false,
+    }
+    {
+        let frame0 = stage_rect(w, "tile-stage")
+        let fx = frame0.x + frame0.w * 0.5
+        let fy = frame0.y + frame0.h * 0.5
+        w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Up { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    }
+    w.input_with(mut s, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    // Sem zoom o recorte enche o bloco 9:14 exato (90×140): o centro é o
+    // pixel (45, 70) da origem. Desfaz o zoom com quatro giros? Não: o
+    // zoom de teclado acima reduz; então pega o mapa vivo para prever.
+    let tile = tile_clone(mut s)
+    let map = mudae_crop.crop.normal_map(tile.doc.crop.rect, 270.0)
+    let frame = stage_rect(w, "tile-stage")
+    // Liga o conta-gotas pelo botão.
+    match ui.Scene.rect_of(w, drop_id) {
+        .Some(rect) => {
+            let bx = rect.x + rect.w * 0.5
+            let by = rect.y + rect.h * 0.5
+            w.input_with(mut s, .Move { x: bx, y: by }, mudae_crop.app.draw, mudae_crop.app.on)
+            w.input_with(mut s, .Down { x: bx, y: by }, mudae_crop.app.draw, mudae_crop.app.on)
+            w.input_with(mut s, .Up { x: bx, y: by }, mudae_crop.app.draw, mudae_crop.app.on)
+        },
+        .None => assert false,
+    }
+    assert tile_clone(mut s).eyedropper
+    // Move sobre a imagem (lupa acompanha) e clica no centro do bloco.
+    let cx = frame.x + frame.w * 0.5
+    let cy = frame.y + frame.h * 0.5
+    w.input_with(mut s, .Move { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: cx, y: cy }, mudae_crop.app.draw, mudae_crop.app.on)
+    let after = tile_clone(mut s)
+    assert !after.eyedropper
+    let expect = mudae_crop.crop.sample_at_pointer(after.doc, mudae_crop.core.SourceInfo.still(90u32, 140u32), after.source_pixels.view_of(), map, 135.0, 210.0)
+    match expect {
+        .Some(color) => {
+            assert after.doc.pad_color.r == color.r
+            assert after.doc.pad_color.g == color.g
+            assert after.doc.pad_color.b == color.b
+        },
+        .None => assert false,
+    }
+    assert after.crop_dirty
+    assert after.crop_final
+}
+
+test "digitar no campo de caminho não dispara as teclas do recorte" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let field_id = ui.key("root").child("topbar").child("path")
+    match ui.Scene.rect_of(w, field_id) {
+        .Some(rect) => {
+            let x = rect.x + 20.0
+            let y = rect.y + rect.h * 0.5
+            w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+            w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+        },
+        .None => assert false,
+    }
+    let turns_before = tile_clone(mut s).doc.crop.quarter_turns
+    // O host entrega o texto do campo como Commit; a tecla crua vem antes
+    // na fila de roteamento — é ela que não pode vazar para o recorte.
+    w.input_with(mut s, .Commit { text: "c", composed: false }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 99u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 114u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.path_text.contains("c")
+    let tile = tile_clone(mut s)
+    assert !tile.adjust
+    assert tile.doc.crop.quarter_turns == turns_before
+}

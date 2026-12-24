@@ -649,6 +649,11 @@ pub enum Key {
     TimelineSpeedPercent,
     TimelineTrimStart,
     TimelineTrimEnd,
+    // --- recorte interativo (issue #46) ---
+    CropEyedropper,
+    CropEyedropperHint,
+    CropAdjustHint,
+    CropRotateLabel,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1297,5 +1302,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TimelineSpeedPercent)
     keys.push(Key.TimelineTrimStart)
     keys.push(Key.TimelineTrimEnd)
+    // --- recorte interativo (issue #46) ---
+    keys.push(Key.CropEyedropper)
+    keys.push(Key.CropEyedropperHint)
+    keys.push(Key.CropAdjustHint)
+    keys.push(Key.CropRotateLabel)
     keys
 }

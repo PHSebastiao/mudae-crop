@@ -17,6 +17,7 @@ priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
         preview_w: 270u32,
         preview_h: 420u32,
         pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(800u64 * 1000u64 * 4u64, 200u8),
     }
 }
 
@@ -59,6 +60,29 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 preview_frame: 0u32,
                 tex_frame: 4294967295u32,
                 anim: .None,
+                source_pixels: [],
+                adjust: false,
+                eyedropper: false,
+                gesture: .None,
+                pointer_x: 0.0,
+                pointer_y: 0.0,
+                has_pointer: false,
+                crop_req_seq: 0u64,
+                crop_applied_seq: 0u64,
+                crop_dirty: false,
+                crop_final: true,
+                tex_seq: 0u64,
+                adj_pixels: [],
+                adj_w: 0u32,
+                adj_h: 0u32,
+                adj_req_seq: 0u64,
+                adj_applied_seq: 0u64,
+                adj_dirty: false,
+                adj_tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+                adj_tex_active: 0u64,
+                adj_tex_next: 0u64,
+                adj_has_texture: false,
+                adj_tex_seq: 0u64,
             }
         },
     }
@@ -225,7 +249,7 @@ test "bloco pronto desenha a imagem e o nome do arquivo embaixo" {
     assert text.contains("PNG")
     assert text.contains("800×1000")
     let stage = ui.key("root").child("stage").child("tile")
-    let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-preview")) else { assert false; return }
+    let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-stage").child("tile-preview")) else { assert false; return }
     assert (preview.w - mudae_crop.app.FRAME_W).abs() < 0.01
     assert (preview.h - mudae_crop.app.FRAME_H).abs() < 0.01
     assert ui.Scene.rect_of(w, stage.child("tile-name-row").child("tile-name")) is .Some(_)

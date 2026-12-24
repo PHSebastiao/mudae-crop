@@ -17,6 +17,7 @@ priv fn gif_done(generation: u64) -> mudae_crop.app.ImportOutcome {
         preview_w: 4u32,
         preview_h: 4u32,
         pixels: Vec.filled(64u64, 3u8),
+        source_pixels: Vec.filled(64u64, 3u8),
     }
 }
 

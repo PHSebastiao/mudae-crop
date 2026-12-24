@@ -45,6 +45,15 @@ pub enum Msg {
     SpeedUp
     /// O botão Quadros: gancho do painel de quadros do ticket #50.
     ToggleFramesGrid
+    /// Entrada crua do palco do bloco (ponteiro, roda), via `View.on_input`.
+    TileInput(ui.InputEvent)
+    /// Tecla de recorte (setas, +/-, R, C, Esc), via `View.on_key` no palco focado.
+    CropKey(ui.KeyIn, ui.Mods)
+    ToggleAdjust
+    RotateCrop
+    ZoomIn
+    ZoomOut
+    EyedropperToggle
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -108,8 +117,37 @@ pub struct Tile {
     pub tex_next: u64
     pub has_texture: bool
     pub tex_generation: u64
-    /// Documento do bloco (padrão nesta etapa; geometria chega depois).
+    /// Documento do recorte (issue #46): nasce normalizado da origem no
+    /// `Done` da importação e é o que os gestos movem.
     pub doc: mudae_crop.core.Doc
+    /// Primeiro quadro decodificado, na orientação original: fonte do
+    /// conta-gotas (nunca a prévia) e dos re-renders do gesto.
+    pub source_pixels: Vec<u8>
+    pub adjust: bool
+    pub eyedropper: bool
+    pub gesture: Option<mudae_crop.crop.Gesture>
+    /// Último ponto sobre o palco, em pontos relativos ao nó do bloco.
+    pub pointer_x: f64
+    pub pointer_y: f64
+    pub has_pointer: bool
+    /// Fila da prévia do recorte: pedido (seq/qualidade) → tarefa → textura.
+    pub crop_req_seq: u64
+    pub crop_applied_seq: u64
+    pub crop_dirty: bool
+    pub crop_final: bool
+    pub tex_seq: u64
+    /// Textura da origem inteira do modo Ajustar (sem borda).
+    pub adj_pixels: Vec<u8>
+    pub adj_w: u32
+    pub adj_h: u32
+    pub adj_req_seq: u64
+    pub adj_applied_seq: u64
+    pub adj_dirty: bool
+    pub adj_tex_ids: [ui.ImageId; 3]
+    pub adj_tex_active: u64
+    pub adj_tex_next: u64
+    pub adj_has_texture: bool
+    pub adj_tex_seq: u64
     /// Quadro unido que `preview_pixels` carrega; `u32::MAX` é parada.
     pub preview_frame: u32
     /// Quadro unido já enviado à textura ativa.
@@ -148,6 +186,29 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         preview_frame: 0u32,
         tex_frame: 4294967295u32,
         anim: .None,
+        source_pixels: [],
+        adjust: false,
+        eyedropper: false,
+        gesture: .None,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        has_pointer: false,
+        crop_req_seq: 0u64,
+        crop_applied_seq: 0u64,
+        crop_dirty: false,
+        crop_final: true,
+        tex_seq: 0u64,
+        adj_pixels: [],
+        adj_w: 0u32,
+        adj_h: 0u32,
+        adj_req_seq: 0u64,
+        adj_applied_seq: 0u64,
+        adj_dirty: false,
+        adj_tex_ids: [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+        adj_tex_active: 0u64,
+        adj_tex_next: 0u64,
+        adj_has_texture: false,
+        adj_tex_seq: 0u64,
     }
 }
 
@@ -163,6 +224,9 @@ pub enum ImportOutcome {
         preview_w: u32
         preview_h: u32
         pixels: Vec<u8>
+        /// Primeiro quadro decodificado na orientação original (conta-gotas
+        /// e re-renders do gesto leem daqui, nunca da prévia).
+        source_pixels: Vec<u8>
     }
     Failed {
         generation: u64
@@ -277,8 +341,487 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ToggleFramesGrid => s.frames_grid_requested = true,
         .SubmitPath => s.path_submit_requested = true,
         .PathChanged(text) => s.path_text = text,
+        .TileInput(ev) => handle_tile_input(mut s, ev),
+        .CropKey(key, mods) => {
+            // Entrar/sair do Ajustar troca o nó focável do palco: sem isto
+            // o foco morre com a imagem e Esc/C seguintes não chegam.
+            let was_adjust = match s.tile {
+                .Some(tile) => tile.adjust,
+                .None => false,
+            }
+            handle_crop_key(mut s, key, mods)
+            let now_adjust = match s.tile {
+                .Some(tile) => tile.adjust,
+                .None => was_adjust,
+            }
+            if now_adjust != was_adjust {
+                cmds.focus(tile_stage_id(s))
+            }
+        },
+        .ToggleAdjust => {
+            toggle_adjust(mut s)
+            cmds.focus(tile_stage_id(s))
+        },
+        .RotateCrop => rotate_tile(mut s),
+        .ZoomIn => zoom_tile(mut s, mudae_crop.crop.ZOOM_STEP),
+        .ZoomOut => zoom_tile(mut s, 1.0 / mudae_crop.crop.ZOOM_STEP),
+        .EyedropperToggle => toggle_eyedropper(mut s),
     }
     cmds
+}
+
+/// O nó focável do palco: imagem (ou quadro) no modo normal, sobreposição
+/// no Ajustar. Entrar/sair do Ajustar pelo botão devolve o foco a ele para
+/// as setas seguirem vivas sem outro clique.
+pub fn tile_stage_id(s: State) -> ui.Id {
+    let root = ui.key("root").child("stage").child("tile")
+    match s.tile {
+        .Some(tile) => {
+            if tile.adjust {
+                root.child("tile-adjust-stage").child("tile-adjust-overlay")
+            } else if tile.has_texture {
+                root.child("tile-stage").child("tile-preview")
+            } else {
+                root.child("tile-stage").child("tile-frame")
+            }
+        },
+        .None => ui.Id.none(),
+    }
+}
+
+/// Ponteiro + teclas do palco, ligados ao nó recém-declarado. As teclas são
+/// `on_key` (do palco focado), nunca `key` global: com o campo de caminho
+/// focado, `c`/`r`/setas editam texto em vez de mexer no recorte.
+priv fn attach_tile_input(mut v: ui.View<Msg>) {
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let live = ev.kind is ui.InputKind.Down { .. }
+            || ev.kind is ui.InputKind.Move
+            || ev.kind is ui.InputKind.Up { .. }
+            || ev.kind is ui.InputKind.Wheel { .. }
+        if live { .Send(.TileInput(ev)) } else { .Pass }
+    })
+    let plain = ui.Mods {}
+    let shifted = ui.Mods { shift: true }
+    v.on_key(ui.KeyIn.Left, plain, .CropKey(ui.KeyIn.Left, plain))
+    v.on_key(ui.KeyIn.Left, shifted, .CropKey(ui.KeyIn.Left, shifted))
+    v.on_key(ui.KeyIn.Right, plain, .CropKey(ui.KeyIn.Right, plain))
+    v.on_key(ui.KeyIn.Right, shifted, .CropKey(ui.KeyIn.Right, shifted))
+    v.on_key(ui.KeyIn.Up, plain, .CropKey(ui.KeyIn.Up, plain))
+    v.on_key(ui.KeyIn.Up, shifted, .CropKey(ui.KeyIn.Up, shifted))
+    v.on_key(ui.KeyIn.Down, plain, .CropKey(ui.KeyIn.Down, plain))
+    v.on_key(ui.KeyIn.Down, shifted, .CropKey(ui.KeyIn.Down, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 43u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 43u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 61u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 61u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 61u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 61u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 43u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 43u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 45u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 45u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 114u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 114u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 82u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 82u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 114u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 114u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 99u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 99u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 67u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 67u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 99u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 99u32 }, shifted))
+    v.on_key(ui.KeyIn.Escape, plain, .CropKey(ui.KeyIn.Escape, plain))
+}
+
+priv fn tile_source(tile: Tile) -> mudae_crop.core.SourceInfo {
+    mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h)
+}
+
+/// O mapa tela↔origem do modo corrente do bloco.
+pub fn tile_display_map(tile: Tile) -> mudae_crop.crop.DisplayMap {
+    let source = tile_source(tile)
+    if tile.adjust {
+        mudae_crop.crop.adjust_map(mudae_crop.crop.bounds_of(tile.doc, source))
+    } else {
+        mudae_crop.crop.normal_map(tile.doc.crop.rect, FRAME_W.to_f64())
+    }
+}
+
+/// Pede um re-render da prévia do recorte pela fila. `final_` é a
+/// qualidade do pedido: Preview durante o gesto, Final ao concluir.
+priv fn tile_request_crop(mut tile: Tile, final_: bool) {
+    tile.crop_req_seq += 1u64
+    tile.crop_dirty = true
+    tile.crop_final = final_
+}
+
+/// Pede um re-render da origem inteira do modo Ajustar pela fila.
+priv fn tile_request_adjust(mut tile: Tile) {
+    tile.adj_req_seq += 1u64
+    tile.adj_dirty = true
+}
+
+priv fn tile_ready(tile: Tile) -> bool {
+    match tile.phase {
+        .Ready => tile.src_w > 0u32 && tile.src_h > 0u32 && !tile.source_pixels.is_empty(),
+        _ => false,
+    }
+}
+
+/// Aplica o consumo do gesto ao estado: no modo normal toda mudança pede
+/// prévia (Preview durante, Final ao concluir pelo chamador); no Ajustar a
+/// textura é a origem inteira e quem redesenha é a sobreposição da UI.
+priv fn tile_after_gesture(mut tile: Tile, final_: bool) {
+    if !tile.adjust {
+        tile_request_crop(mut tile, final_)
+    }
+}
+
+priv fn handle_tile_input(mut s: State, ev: ui.InputEvent) {
+    let x = ev.x.to_f64()
+    let y = ev.y.to_f64()
+    let mods = ev.mods
+    match ev.kind {
+        ui.InputKind.Down { button, .. } => {
+            if button is .Left {
+                pointer_down(mut s, x, y)
+            }
+        },
+        ui.InputKind.Move => pointer_move(mut s, x, y, mods),
+        ui.InputKind.Up { button } => {
+            if button is .Left {
+                pointer_up(mut s)
+            }
+        },
+        ui.InputKind.Wheel { dy, .. } => pointer_wheel(mut s, x, y, dy),
+        _ => {}
+    }
+}
+
+priv fn pointer_down(mut s: State, x: f64, y: f64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                tile.pointer_x = x
+                tile.pointer_y = y
+                tile.has_pointer = true
+                if tile.eyedropper {
+                    // Conta-gotas: lê a origem decodificada, aplica como
+                    // preenchimento e sai do modo.
+                    let source = tile_source(tile)
+                    let map = tile_display_map(tile)
+                    let sampled = mudae_crop.crop.sample_at_pointer(
+                        tile.doc,
+                        source,
+                        tile.source_pixels.view_of(),
+                        map,
+                        x,
+                        y,
+                    )
+                    match sampled {
+                        .Some(color) => {
+                            tile.doc.pad_color = color
+                            tile.eyedropper = false
+                            tile_after_gesture(mut tile, true)
+                        },
+                        .None => {}
+                    }
+                } else if tile.adjust {
+                    let source = tile_source(tile)
+                    let map = tile_display_map(tile)
+                    match mudae_crop.crop.handle_at(map, tile.doc.crop.rect, x, y, mudae_crop.crop.HANDLE_HIT_PT) {
+                        .Some(handle) => {
+                            tile.gesture = .Some(mudae_crop.crop.begin_resize(tile.doc, handle, x, y))
+                        },
+                        .None => {
+                            if mudae_crop.crop.inside_crop(map, tile.doc.crop.rect, x, y) {
+                                tile.gesture = .Some(mudae_crop.crop.begin_pan(tile.doc, x, y))
+                            }
+                        },
+                    }
+                    let _ = source
+                } else {
+                    tile.gesture = .Some(mudae_crop.crop.begin_pan(tile.doc, x, y))
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn pointer_move(mut s: State, x: f64, y: f64, mods: ui.Mods) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                tile.pointer_x = x
+                tile.pointer_y = y
+                tile.has_pointer = true
+                let gesture: Option<mudae_crop.crop.Gesture> = std.mem.replace(mut tile.gesture, .None)
+                match gesture {
+                    .Some(g) => {
+                        let source = tile_source(tile)
+                        let map = tile_display_map(tile)
+                        match g.handle {
+                            .Some(_) => {
+                                let next = mudae_crop.crop.gesture_resize_step(
+                                    mut tile.doc,
+                                    source,
+                                    mut g,
+                                    x,
+                                    y,
+                                    map,
+                                    !mods.shift,
+                                    !mods.opt,
+                                )
+                                tile.gesture = .Some(next)
+                            },
+                            .None => {
+                                let next = mudae_crop.crop.gesture_pan_step(
+                                    mut tile.doc,
+                                    source,
+                                    mut g,
+                                    x,
+                                    y,
+                                    map,
+                                    !mods.opt,
+                                    !tile.adjust,
+                                )
+                                tile.gesture = .Some(next)
+                                tile_after_gesture(mut tile, false)
+                            },
+                        }
+                    },
+                    .None => {}
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn pointer_up(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile.gesture is .Some(_) {
+                tile.gesture = .None
+                // Soltar conclui o gesto: a prévia sai da qualidade de
+                // gesto para a final (na fila, com bilhete novo).
+                tile_after_gesture(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn pointer_wheel(mut s: State, x: f64, y: f64, dy: f32) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                let map = tile_display_map(tile)
+                mudae_crop.crop.zoom_at_pointer(
+                    mut tile.doc,
+                    source,
+                    map,
+                    x,
+                    y,
+                    mudae_crop.crop.zoom_factor_wheel(dy),
+                )
+                tile.pointer_x = x
+                tile.pointer_y = y
+                tile.has_pointer = true
+                // No Ajustar a sobreposição redesenha sozinha; fora dele a
+                // roda é um gesto discreto e sai em qualidade final.
+                tile_after_gesture(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Teclas do recorte (setas com Shift ×10, `+`/`-`, R gira, C Ajustar,
+/// Esc sai do modo atual). A roda e o arrastar chamam os mesmos helpers.
+priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let step: f64 = if mods.shift { 10.0 } else { 1.0 }
+    match key {
+        .Left => nudge_tile(mut s, -step, 0.0),
+        .Right => nudge_tile(mut s, step, 0.0),
+        .Up => nudge_tile(mut s, 0.0, -step),
+        .Down => nudge_tile(mut s, 0.0, step),
+        .Char { ch: 43u32 } | .Char { ch: 61u32 } => zoom_tile(mut s, mudae_crop.crop.ZOOM_STEP),
+        .Char { ch: 45u32 } => zoom_tile(mut s, 1.0 / mudae_crop.crop.ZOOM_STEP),
+        .Char { ch: 114u32 } | .Char { ch: 82u32 } => rotate_tile(mut s),
+        .Char { ch: 99u32 } | .Char { ch: 67u32 } => toggle_adjust(mut s),
+        .Escape => escape_tile(mut s),
+        _ => {}
+    }
+}
+
+priv fn nudge_tile(mut s: State, dx_px: f64, dy_px: f64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                mudae_crop.crop.pan_keys(mut tile.doc, source, dx_px, dy_px)
+                tile_after_gesture(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn zoom_tile(mut s: State, factor: f64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                mudae_crop.crop.zoom_centre(mut tile.doc, source, factor)
+                tile_after_gesture(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn rotate_tile(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                mudae_crop.crop.rotate_crop(mut tile.doc, source)
+                if tile.adjust {
+                    // A origem inteira girou junto: nova textura do palco.
+                    tile_request_adjust(mut tile)
+                } else {
+                    tile_after_gesture(mut tile, true)
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Entra/sai do modo Ajustar (C). Entrar pede a origem inteira sem borda;
+/// sair pede a prévia final do recorte concluído.
+pub fn toggle_adjust(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                tile.adjust = !tile.adjust
+                tile.gesture = .None
+                if tile.adjust {
+                    tile_request_adjust(mut tile)
+                } else {
+                    tile_request_crop(mut tile, true)
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn escape_tile(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile.eyedropper {
+                tile.eyedropper = false
+            } else if tile.adjust {
+                tile.adjust = false
+                tile.gesture = .None
+                tile_request_crop(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn toggle_eyedropper(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                tile.eyedropper = !tile.eyedropper
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Resultado de uma tarefa de render da fila (prévia do recorte ou origem
+/// inteira do Ajustar). `generation` é o bilhete do bloco e `seq`, o da
+/// prévia: vencido qualquer um dos dois, o resultado é descartado.
+pub struct RenderOutcome {
+    pub generation: u64
+    pub seq: u64
+    pub full: bool
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+/// Aplica um render ao estado. Bilhete vencido — geração antiga ou seq
+/// anterior à já aplicada — é descartado e devolve `false`; o chamador
+/// libera a vaga da fila nos dois casos.
+pub fn apply_render_outcome(mut s: State, move outcome: RenderOutcome) -> bool {
+    if !s.queue.is_current(outcome.generation) {
+        s.queue.finish(outcome.generation)
+        return false
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let same = tile.generation == outcome.generation
+            let stale = if outcome.full {
+                outcome.seq < tile.adj_applied_seq
+            } else {
+                outcome.seq < tile.crop_applied_seq
+            }
+            if same && !stale {
+                if outcome.full {
+                    tile.adj_pixels = outcome.pixels
+                    tile.adj_w = outcome.w
+                    tile.adj_h = outcome.h
+                    tile.adj_applied_seq = outcome.seq
+                } else {
+                    tile.preview_pixels = outcome.pixels
+                    tile.preview_w = outcome.w
+                    tile.preview_h = outcome.h
+                    tile.crop_applied_seq = outcome.seq
+                }
+                s.tile = .Some(tile)
+                s.queue.finish(outcome.generation)
+                return true
+            }
+            s.tile = .Some(tile)
+            s.queue.finish(outcome.generation)
+            false
+        },
+        .None => {
+            s.queue.finish(outcome.generation)
+            false
+        },
+    }
 }
 
 /// Começa a importação de um caminho local: bloco novo em `Importing`, com
@@ -428,7 +971,7 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     if percent > tile.progress { tile.progress = percent }
                     tile.stage = stage
                 },
-                .Done { kind, src_w, src_h, preview_w, preview_h, pixels, .. } => {
+                .Done { kind, src_w, src_h, preview_w, preview_h, pixels, source_pixels, .. } => {
                     tile.phase = .Ready
                     tile.kind = .Some(kind)
                     tile.src_w = src_w
@@ -436,6 +979,12 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.preview_w = preview_w
                     tile.preview_h = preview_h
                     tile.preview_pixels = pixels
+                    tile.source_pixels = source_pixels
+                    // O recorte nasce normalizado da origem, como no render.
+                    tile.doc = mudae_crop.core.Doc.default()
+                        .normalize(mudae_crop.core.SourceInfo.still(src_w, src_h))
+                    // A prévia da importação é a primeira a subir: seq 1.
+                    tile.crop_applied_seq += 1u64
                     // GIF animado: os bytes ficam para decodificar os
                     // próximos quadros (issue #49); parada é liberada.
                     if !(kind is .Gif) {
@@ -787,6 +1336,32 @@ pub fn mark_texture_uploaded(mut s: State, slot: u64, img: ui.ImageId) -> bool {
             tile.has_texture = true
             tile.tex_generation = tile.generation
             tile.tex_frame = tile.preview_frame
+            tile.tex_seq = tile.crop_applied_seq
+            s.tile = .Some(tile)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Próximo slot da textura do modo Ajustar (mesma rotação de três).
+pub fn next_adj_tex_slot(tile: Tile) -> u64 {
+    tile.adj_tex_next % 3u64
+}
+
+/// Registra a textura da origem inteira recém-enviada no slot `slot`.
+pub fn mark_adjust_uploaded(mut s: State, slot: u64, img: ui.ImageId) -> bool {
+    if img.is_none() { return false }
+    let slot = slot % 3u64
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.adj_tex_ids[slot] = img
+            tile.adj_tex_active = slot
+            tile.adj_tex_next = slot + 1u64
+            tile.adj_has_texture = true
+            tile.adj_tex_seq = tile.adj_applied_seq
             s.tile = .Some(tile)
             true
         },
@@ -980,6 +1555,169 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if !(w > 0.0) || !(h > 0.0) { return }
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x, y + h)
+    let e = ui.canvas.Pt.new(x + w, y + h)
+    ui.canvas.Ctx.tri_solid(mut c, a, b, d, ink, 0u32)
+    ui.canvas.Ctx.tri_solid(mut c, b, e, d, ink, 0u32)
+}
+
+priv fn stroke_line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width, ink }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+}
+
+/// Sobreposição do modo Ajustar (spec §12): o resto em 20%, a borda em
+/// foco, os terços e as oito alças, desenhados por cima da origem inteira
+/// — nunca sobre a textura.
+priv fn paint_adjust_overlay(mut c: ui.canvas.Ctx, w: f32, h: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let dark = ui.Color.from_rgb(0x000000u32, 0.8)
+    fill_rect(mut c, 0.0, 0.0, w, y0, dark)
+    fill_rect(mut c, 0.0, y1, w, h - y1, dark)
+    fill_rect(mut c, 0.0, y0, x0, y1 - y0, dark)
+    fill_rect(mut c, x1, y0, w - x1, y1 - y0, dark)
+    let guide = ui.Color.from_rgb(0xffffffu32, 0.45)
+    for i in 1..3u64 {
+        let fx = i.to_f32() / 3.0
+        let gx = x0 + (x1 - x0) * fx
+        let gy = y0 + (y1 - y0) * fx
+        stroke_line(mut c, gx, y0, gx, y1, 1.0, guide)
+        stroke_line(mut c, x0, gy, x1, gy, 1.0, guide)
+    }
+    let focus = mudae_crop.theme.focus()
+    stroke_line(mut c, x0, y0, x1, y0, 2.0, focus)
+    stroke_line(mut c, x1, y0, x1, y1, 2.0, focus)
+    stroke_line(mut c, x1, y1, x0, y1, 2.0, focus)
+    stroke_line(mut c, x0, y1, x0, y0, 2.0, focus)
+    let mx = (x0 + x1) * 0.5
+    let my = (y0 + y1) * 0.5
+    let pts: [ui.canvas.Pt; 8] = [
+        ui.canvas.Pt.new(x0, y0),
+        ui.canvas.Pt.new(mx, y0),
+        ui.canvas.Pt.new(x1, y0),
+        ui.canvas.Pt.new(x1, my),
+        ui.canvas.Pt.new(x1, y1),
+        ui.canvas.Pt.new(mx, y1),
+        ui.canvas.Pt.new(x0, y1),
+        ui.canvas.Pt.new(x0, my),
+    ]
+    let raised = mudae_crop.theme.raised()
+    for pt in pts {
+        fill_rect(mut c, pt.x - 5.0, pt.y - 5.0, 10.0, 10.0, raised)
+        stroke_line(mut c, pt.x - 5.0, pt.y - 5.0, pt.x + 5.0, pt.y - 5.0, 1.5, focus)
+        stroke_line(mut c, pt.x + 5.0, pt.y - 5.0, pt.x + 5.0, pt.y + 5.0, 1.5, focus)
+        stroke_line(mut c, pt.x + 5.0, pt.y + 5.0, pt.x - 5.0, pt.y + 5.0, 1.5, focus)
+        stroke_line(mut c, pt.x - 5.0, pt.y + 5.0, pt.x - 5.0, pt.y - 5.0, 1.5, focus)
+    }
+}
+
+/// A lupa 9×9 do conta-gotas: cada célula é um pixel da origem
+/// decodificada, com a célula central contornada.
+priv fn paint_loupe(mut c: ui.canvas.Ctx, cells: [mudae_crop.core.Rgb], ox: f32, oy: f32) {
+    let cell: f32 = 11.0
+    let side = cell * 9.0
+    for i in 0..cells.len() {
+        let col = (i % 9u64).to_f32()
+        let row = (i / 9u64).to_f32()
+        let color = cells[i]
+        let ink = ui.Color.from_rgb(((color.r.to_u32() << 16u32) | (color.g.to_u32() << 8u32) | color.b.to_u32()), 1.0)
+        let cy = oy + row * cell + cell * 0.5
+        stroke_line(mut c, ox + col * cell + 0.5, cy, ox + (col + 1.0) * cell - 0.5, cy, cell - 1.5, ink)
+    }
+    let focus = mudae_crop.theme.focus()
+    let cx = ox + 4.0 * cell
+    let cy = oy + 4.0 * cell
+    stroke_line(mut c, cx, cy, cx + cell, cy, 2.0, focus)
+    stroke_line(mut c, cx + cell, cy, cx + cell, cy + cell, 2.0, focus)
+    stroke_line(mut c, cx + cell, cy + cell, cx, cy + cell, 2.0, focus)
+    stroke_line(mut c, cx, cy + cell, cx, cy, 2.0, focus)
+    stroke_line(mut c, ox, oy, ox + side, oy, 2.0, focus)
+    stroke_line(mut c, ox + side, oy, ox + side, oy + side, 2.0, focus)
+    stroke_line(mut c, ox + side, oy + side, ox, oy + side, 2.0, focus)
+    stroke_line(mut c, ox, oy + side, ox, oy, 2.0, focus)
+}
+
+priv fn draw_normal_stage(s: State, tile: Tile, mut v: ui.View<Msg>) {
+    let loupes: Vec<mudae_crop.core.Rgb> = []
+    let loupe_x: f32 = 0.0
+    let loupe_y: f32 = 0.0
+    if tile.eyedropper && tile.has_pointer {
+        let source = tile_source(tile)
+        let map = tile_display_map(tile)
+        loupes = mudae_crop.crop.loupe(tile.doc, source, tile.source_pixels.view_of(), map, tile.pointer_x, tile.pointer_y)
+        let side: f64 = 99.0
+        loupe_x = std.num.clamp<f64>(tile.pointer_x - side * 0.5, 0.0, FRAME_W.to_f64() - side).to_f32()
+        loupe_y = std.num.clamp<f64>(tile.pointer_y - side * 0.5, 0.0, FRAME_H.to_f64() - side).to_f32()
+    }
+    v.stack("tile-stage", ui.Box {
+        w: .Fixed { pt: FRAME_W }
+        h: .Fixed { pt: FRAME_H }
+    }) { mut v =>
+        if tile.has_texture {
+            let tex = tile.tex_ids[tile.tex_active]
+            v.image("tile-preview", ui.Size { w: FRAME_W, h: FRAME_H }, tex)
+        } else {
+            v.canvas_static("tile-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
+                paint_empty_frame(mut c, FRAME_W, FRAME_H)
+            })
+        }
+        attach_tile_input(mut v)
+        if !loupes.is_empty() {
+            v.canvas("tile-loupe", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c, _t| {
+                paint_loupe(mut c, loupes.view_of(), loupe_x, loupe_y)
+            })
+        }
+    }
+    let _ = s
+}
+
+priv fn draw_adjust_stage(s: State, tile: Tile, mut v: ui.View<Msg>) {
+    let label_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Left)
+        bg: .Some(mudae_crop.theme.panel())
+        color: .Some(mudae_crop.theme.text())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let source = tile_source(tile)
+    let bounds = mudae_crop.crop.bounds_of(tile.doc, source)
+    let (dw, dh) = mudae_crop.crop.adjust_size_pt(bounds)
+    let dw32 = dw.to_f32()
+    let dh32 = dh.to_f32()
+    let map = mudae_crop.crop.adjust_map(bounds)
+    let (x0, y0) = mudae_crop.crop.handle_point(map, tile.doc.crop.rect, .Nw)
+    let (x1, y1) = mudae_crop.crop.handle_point(map, tile.doc.crop.rect, .Se)
+    let cx0 = x0.to_f32()
+    let cy0 = y0.to_f32()
+    let cx1 = x1.to_f32()
+    let cy1 = y1.to_f32()
+    let (native_w, native_h) = mudae_crop.core.native_size(tile.doc.crop.rect)
+    let ratio_label = tile.doc.ratio.label()
+    let label = "$ratio_label · ${native_w}×${native_h}"
+    v.stack("tile-adjust-stage", ui.Box {
+        w: .Fixed { pt: dw32 }
+        h: .Fixed { pt: dh32 }
+    }) { mut v =>
+        if tile.adj_has_texture {
+            let tex = tile.adj_tex_ids[tile.adj_tex_active]
+            v.image("tile-adjust-preview", ui.Size { w: dw32, h: dh32 }, tex)
+        } else {
+            v.canvas_static("tile-adjust-frame", ui.Size { w: dw32, h: dh32 }, |mut c| {
+                paint_empty_frame(mut c, dw32, dh32)
+            })
+        }
+        v.canvas("tile-adjust-overlay", ui.Size { w: dw32, h: dh32 }, |mut c, _t| {
+            paint_adjust_overlay(mut c, dw32, dh32, cx0, cy0, cx1, cy1)
+        })
+        attach_tile_input(mut v)
+        v.text("tile-adjust-label", label.clone(), label_style)
+    }
+    let _ = s
+}
+
 priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
     let name_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
@@ -993,8 +1731,6 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
         font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
         color: .Some(mudae_crop.theme.danger())
     })
-    let accent = mudae_crop.theme.accent()
-    let accent_ink = mudae_crop.theme.accent_ink()
     let cancel_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
         bg: .Some(mudae_crop.theme.raised())
@@ -1003,8 +1739,14 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(16.0, 8.0)
         transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
     })
-    let _ = accent
-    let _ = accent_ink
+    let action_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
     v.col("tile", ui.Box {
         w: .Hug
         h: .Hug
@@ -1013,13 +1755,10 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
     }) { mut v =>
         match tile.phase {
             .Ready => {
-                if tile.has_texture {
-                    let tex = tile.tex_ids[tile.tex_active]
-                    v.image("tile-preview", ui.Size { w: FRAME_W, h: FRAME_H }, tex)
+                if tile.adjust {
+                    draw_adjust_stage(s, tile, mut v)
                 } else {
-                    v.canvas_static("tile-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
-                        paint_empty_frame(mut c, FRAME_W, FRAME_H)
-                    })
+                    draw_normal_stage(s, tile, mut v)
                 }
             },
             .Failed => {
@@ -1052,6 +1791,34 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
                     "${tile.src_w}×${tile.src_h}"
                 }
                 v.text("tile-meta", meta, meta_style)
+                let adjust_label = if tile.adjust {
+                    s.i18n.text(.RailFinishAdjust)
+                } else {
+                    s.i18n.text(.RailAdjustFrame)
+                }
+                v.row("tile-actions", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.button_box("tile-adjust-btn", adjust_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleAdjust)
+                    v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
+                    v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .EyedropperToggle)
+                    v.button_box("tile-zoom-out", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
+                    v.button_box("tile-zoom-in", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomIn)
+                }
+                let pad_hex = mudae_crop.crop.hex_of(tile.doc.pad_color)
+                let pad_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.AppPadColor).text("hex", pad_hex),
+                )
+                v.text("tile-pad-color", pad_text, meta_style)
+                if tile.adjust {
+                    v.text("tile-adjust-hint", s.i18n.text(.CropAdjustHint), meta_style)
+                }
+                if tile.eyedropper {
+                    v.text("tile-eyedropper-hint", s.i18n.text(.CropEyedropperHint), meta_style)
+                }
             },
             .Importing => {
                 let stage_text = s.i18n.text(mudae_crop.i18n.import_stage_key(tile.stage))
@@ -1367,21 +2134,25 @@ priv fn anim_worker(
     move sink: std.sync.Sink<ImportOutcome>,
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
 ) needs { std.sys.Fs, HostPostSys } {
+    // Worker permanente (issue #49, molde da integração #46): laço com
+    // recv_timeout + flag de parada, um fork só por sessão.
     let producer: Option<mudae_crop.anim.GifProducer> = .None
     let cur_gen: u64 = 0u64
-    let running = true
-    while running {
-        let job_opt: Option<AnimJob> = try {
-            .Some(std.sync.Channel.recv(jobs)?)
-        } catch {
-            std.sync.ChannelClosed => .None
-        }
-        match job_opt {
-            .None => {
-                running = false
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        match got_job {
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move live_gen)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
             },
-            .Some(job) => {
+            .Ok(job) => {
                 let generation = job.generation
                 let frame = job.frame
                 if gen_is_current(live_gen, generation) {
@@ -1456,26 +2227,44 @@ priv fn anim_worker(
             },
         }
     }
-    std.sync.Sink.release(move sink)
-    std.sync.Shared.release_atomic<u64>(move live_gen)
 }
 
 /// Tarefa pesada da importação: lê (se for caminho), identifica pelo
 /// conteúdo, confere tetos, decodifica o primeiro quadro e renderiza a
 /// prévia no tamanho pedido. Cada estágio confere o bilhete no átomo
 /// compartilhado antes de continuar — cancelou, o resto nem roda.
+priv fn worker_stopped(stop: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
+    // view: quem chama guarda a própria referência; esta só lê.
+    let v = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(stop, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
+    v == 1u64
+}
+
 priv fn import_worker(
     jobs: std.sync.Channel<ImportJob>,
     move sink: std.sync.Sink<ImportOutcome>,
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
 ) needs { std.sys.Fs, HostPostSys, mudae_crop.net.Http, std.tasks.Tasks } {
-    let job: ImportJob = match std.sync.Channel.try_recv(jobs) {
+    // Worker permanente: um fork só por sessão. O molde de um disparo por
+    // fork derrubava o receptor do canal ao voltar, e os envios seguintes
+    // falhavam em silêncio (a fila nunca liberava a vaga). O caminho de
+    // download (issue #60) roda dentro do laço, com o repórter em fork
+    // próprio juntado antes do próximo trabalho.
+    loop {
+    let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+    let job: ImportJob = match got_job {
         .Ok(value) => value,
         .Err(_) => {
-            std.sync.Sink.release(move sink)
-            std.sync.Shared.release_atomic<u64>(move live_gen)
-            return
+            if worker_stopped(stop) {
+                std.sync.Sink.release(move sink)
+                std.sync.Shared.release_atomic<u64>(move live_gen)
+                std.sync.Shared.release_atomic<u64>(move stop)
+                return
+            }
+            continue
         },
     }
     let generation = job.generation
@@ -1489,9 +2278,7 @@ priv fn import_worker(
     let tex_w = job.tex_w
     let tex_h = job.tex_h
     if !gen_is_current(live_gen, generation) {
-        std.sync.Sink.release(move sink)
-        std.sync.Shared.release_atomic<u64>(move live_gen)
-        return
+        continue
     }
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 0u8, percent: 0u64 })
     wake_window(host)
@@ -1537,9 +2324,7 @@ priv fn import_worker(
                     },
                     host,
                 )
-                std.sync.Sink.release(move sink)
-                std.sync.Shared.release_atomic<u64>(move live_gen)
-                return
+                continue
             },
         }
     } else if has_bytes {
@@ -1555,18 +2340,14 @@ priv fn import_worker(
                 match mudae_crop.core.check_source_bytes(len) {
                     .Some(_) => {
                         send_outcome(sink, .Failed { generation, error: .SourceTooLarge, detail: "", link_error: .None }, host)
-                        std.sync.Sink.release(move sink)
-                        std.sync.Shared.release_atomic<u64>(move live_gen)
-                        return
+                        continue
                     },
                     .None => {}
                 }
             },
             .None => {
                 send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone(), link_error: .None }, host)
-                std.sync.Sink.release(move sink)
-                std.sync.Shared.release_atomic<u64>(move live_gen)
-                return
+                continue
             },
         }
         let read: Option<Vec<u8>> = try {
@@ -1578,16 +2359,12 @@ priv fn import_worker(
             .Some(value) => value,
             .None => {
                 send_outcome(sink, .Failed { generation, error: .ReadFailed, detail: path.clone(), link_error: .None }, host)
-                std.sync.Sink.release(move sink)
-                std.sync.Shared.release_atomic<u64>(move live_gen)
-                return
+                continue
             },
         }
     }
     if !gen_is_current(live_gen, generation) {
-        std.sync.Sink.release(move sink)
-        std.sync.Shared.release_atomic<u64>(move live_gen)
-        return
+        continue
     }
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 1u8, percent: 33u64 })
     wake_window(host)
@@ -1597,26 +2374,22 @@ priv fn import_worker(
         .Err(error) => {
             let detail = if error is .ReadFailed { path.clone() } else { "" }
             send_outcome(sink, .Failed { generation, error, detail, link_error: .None }, host)
-            std.sync.Sink.release(move sink)
-            std.sync.Shared.release_atomic<u64>(move live_gen)
-            return
+            continue
         },
     }
     if !gen_is_current(live_gen, generation) {
-        std.sync.Sink.release(move sink)
-        std.sync.Shared.release_atomic<u64>(move live_gen)
-        return
+        continue
     }
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 2u8, percent: 66u64 })
     wake_window(host)
     let kind = first.kind
     let src_w = first.width
     let src_h = first.height
+    // A origem decodificada fica guardada no bloco (conta-gotas e gestos).
+    let source_pixels = first.pixels.clone()
     let preview = mudae_crop.import.render_first_preview(first, doc, tex_w, tex_h)
     if !gen_is_current(live_gen, generation) {
-        std.sync.Sink.release(move sink)
-        std.sync.Shared.release_atomic<u64>(move live_gen)
-        return
+        continue
     }
     send_outcome(
         sink,
@@ -1628,6 +2401,7 @@ priv fn import_worker(
             preview_w: preview.width,
             preview_h: preview.height,
             pixels: preview.pixels,
+            source_pixels,
         },
         host,
     )
@@ -1652,8 +2426,7 @@ priv fn import_worker(
             .None => {}
         }
     }
-    std.sync.Sink.release(move sink)
-    std.sync.Shared.release_atomic<u64>(move live_gen)
+    }
 }
 
 /// Tamanho em pixels da textura da prévia: o retângulo do bloco (pt)
@@ -1661,7 +2434,7 @@ priv fn import_worker(
 /// reamostraria a textura ao desenhar, e a spec cobra alinhamento ao pixel.
 /// Janela redimensionada depois do upload é retrabalhada na próxima
 /// importação — o redesenho contínuo ao resize é da prancheta (#46+).
-priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } {
+priv fn window_pixel_scale(sh: ui.Window) -> (f64, f64) needs { ui.WindowHost } {
     let px = sh.pixel_size()
     let scale_x: f64 = if px.w > 0u32 && WINDOW_W > 0.0 {
         px.w.to_f64() / WINDOW_W.to_f64()
@@ -1673,11 +2446,89 @@ priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } 
     } else {
         1.0
     }
-    let raw_w = std.f64.round(FRAME_W.to_f64() * scale_x)
-    let raw_h = std.f64.round(FRAME_H.to_f64() * scale_y)
-    let w: u32 = if raw_w < 1.0 { 1u32 } else if raw_w > 4096.0 { 4096u32 } else { raw_w.to_u32() }
-    let h: u32 = if raw_h < 1.0 { 1u32 } else if raw_h > 4096.0 { 4096u32 } else { raw_h.to_u32() }
-    (w, h)
+    (scale_x, scale_y)
+}
+
+priv fn clamp_px(v: f64) -> u32 {
+    let raw = std.f64.round(v)
+    if raw < 1.0 { 1u32 } else if raw > 4096.0 { 4096u32 } else { raw.to_u32() }
+}
+
+priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } {
+    let (scale_x, scale_y) = window_pixel_scale(sh)
+    (clamp_px(FRAME_W.to_f64() * scale_x), clamp_px(FRAME_H.to_f64() * scale_y))
+}
+
+/// Pacote de um re-render do gesto, transferido à tarefa como o do import.
+pub struct RenderJob {
+    pub generation: u64
+    pub seq: u64
+    pub full: bool
+    pub doc: mudae_crop.core.Doc
+    pub pixels: Vec<u8>
+    pub src_w: u32
+    pub src_h: u32
+    pub out_w: u32
+    pub out_h: u32
+    pub quality: mudae_crop.pixels.RenderQuality
+}
+
+/// Tarefa pesada do re-render: renderiza o `Doc` do pedido (Preview
+/// durante o gesto, Final ao soltar) a partir da origem decodificada.
+/// Bilhete vencido antes ou depois aborta sem entregar.
+priv fn render_worker(
+    jobs: std.sync.Channel<RenderJob>,
+    move sink: std.sync.Sink<RenderOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys } {
+    // Worker permanente (um fork só, como o da importação): cada pedido
+    // chega pelo canal e sai pelo canal de resultados com o acorde.
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        let job: RenderJob = match got_job {
+            .Ok(value) => value,
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move live_gen)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+        }
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let preview = mudae_crop.import.render_pixels_preview_bordered(
+            job.pixels,
+            job.src_w,
+            job.src_h,
+            job.doc,
+            job.out_w,
+            job.out_h,
+            job.quality,
+            !job.full,
+        )
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let outcome = RenderOutcome {
+            generation: job.generation,
+            seq: job.seq,
+            full: job.full,
+            w: preview.width,
+            h: preview.height,
+            pixels: preview.pixels,
+        }
+        let sent = std.sync.Sink.send(sink, move outcome)
+        match sent {
+            .Ok(()) => wake_window(host),
+            .Err(_) => {}
+        }
+    }
 }
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
@@ -1717,7 +2568,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
     let jobs = std.sync.Channel.unbounded<ImportJob>()
     let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
+    let render_outcomes = std.sync.Channel.unbounded<RenderOutcome>()
+    let render_jobs = std.sync.Channel.unbounded<RenderJob>()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
+    let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)
     let curl_program: str = match mudae_crop.os.resolve_curl_program() {
         .Some(found) => found,
         .None => "",
@@ -1735,8 +2589,19 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
 
     let scoped_result = scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        // Três trabalhadores permanentes, um fork cada (integração #46):
+        // importação (com o download da #60 dentro do laço), renders do
+        // gesto e quadros da animação; a parada é pela flag worker_stop.
+        let import_task = fork {
+            import_worker(jobs, outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+        }
+        tasks.push(import_task)
+        let render_task = fork {
+            render_worker(render_jobs, render_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+        }
+        tasks.push(render_task)
         let anim_task = fork {
-            anim_worker(anim_jobs, outcomes.sink(), host_handle, live_gen.share())
+            anim_worker(anim_jobs, outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
         tasks.push(anim_task)
         let running = true
@@ -1876,6 +2741,31 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 ui.Scene.invalidate(mut w)
             }
 
+            // Drena os re-renders do gesto (bilhete vencido é descartado
+            // na aplicação, sem escrever a prévia mais nova por cima).
+            let drained_r: Vec<RenderOutcome> = []
+            let got_r = std.sync.Channel.drain(render_outcomes, mut drained_r)
+            let drain_r_i: u64 = 0u64
+            while drain_r_i < drained_r.len() {
+                let outcome_r: RenderOutcome = std.mem.replace(
+                    mut drained_r[drain_r_i],
+                    RenderOutcome { generation: 0u64, seq: 0u64, full: false, w: 0u32, h: 0u32, pixels: [] },
+                )
+                drain_r_i += 1u64
+                let gen_r = outcome_r.generation
+                let seq_r = outcome_r.seq
+                let full_r = outcome_r.full
+                if apply_render_outcome(mut state, move outcome_r) {
+                    diag_log(diag, "render applied gen=$gen_r seq=$seq_r full=$full_r")
+                } else {
+                    diag_log(diag, "render discarded stale gen=$gen_r seq=$seq_r full=$full_r")
+                }
+            }
+            if got_r > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+
+
             // Reprodução pelo relógio (issue #49): resolve o quadro dono do
             // instante, aponta a prévia para ele se estiver no cache e pede
             // os quadros da janela que ainda faltam, do mais perto ao longe.
@@ -1957,7 +2847,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
 
             // Sobe a prévia pronta para uma textura nova, no próximo slot.
             let needs_upload = match state.tile {
-                .Some(tile) => tile.phase is .Ready && tile.preview_w > 0u32 && (!tile.has_texture || tile.preview_frame != tile.tex_frame),
+                .Some(tile) => tile.phase is .Ready && tile.preview_w > 0u32 && (!tile.has_texture || tile.preview_frame != tile.tex_frame || tile.tex_seq != tile.crop_applied_seq),
                 .None => false,
             }
             if needs_upload {
@@ -1988,6 +2878,40 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 let done_ms = elapsed_ms(dispatch_ns, ui.WindowHost.now_ns())
                 diag_log(diag, "import preview uploaded slot=$slot ${preview_w}x${preview_h} upload_ms=$up_ms since_dispatch_ms=$done_ms")
                 if mark_texture_uploaded(mut state, slot, img) {
+                    ui.Scene.invalidate(mut w)
+                }
+            }
+
+            // Sobe a origem inteira do modo Ajustar, no slot dela.
+            let needs_adj_upload = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.adj_tex_seq != tile.adj_applied_seq && tile.adj_w > 0u32,
+                .None => false,
+            }
+            if needs_adj_upload {
+                let slot_a: u64 = match state.tile {
+                    .Some(tile) => next_adj_tex_slot(tile),
+                    .None => 0u64,
+                }
+                let prev_id_a: ui.ImageId = match state.tile {
+                    .Some(tile) => tile.adj_tex_ids[slot_a],
+                    .None => ui.ImageId.none(),
+                }
+                let adj_w: u32 = match state.tile {
+                    .Some(tile) => tile.adj_w,
+                    .None => 0u32,
+                }
+                let adj_h: u32 = match state.tile {
+                    .Some(tile) => tile.adj_h,
+                    .None => 0u32,
+                }
+                let pixels_a: Vec<u8> = match state.tile {
+                    .Some(tile) => tile.adj_pixels.clone(),
+                    .None => [],
+                }
+                let view_a: [u8] = pixels_a.view_of()
+                let img_a = sh.replace_image(prev_id_a, view_a, adj_w.to_u64(), adj_h.to_u64())
+                diag_log(diag, "adjust texture uploaded slot=$slot_a ${adj_w}x${adj_h}")
+                if mark_adjust_uploaded(mut state, slot_a, img_a) {
                     ui.Scene.invalidate(mut w)
                 }
             }
@@ -2058,10 +2982,109 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                         .Ok(()) => {}
                         .Err(_) => {}
                     }
-                    let task = fork {
-                        import_worker(jobs, outcomes.sink(), host_handle, live_gen.share())
+                    ui.Scene.invalidate(mut w)
+                }
+            }
+
+            // Despacha o re-render pendente do gesto — prévia do recorte
+            // (Preview durante, Final ao soltar) ou origem inteira do
+            // Ajustar — um por vez, sempre com o Doc mais novo. Pedidos
+            // feitos durante o voo ficam sujos no estado e coalescem:
+            // o próximo despacho lê o Doc corrente, nunca um intermediário.
+            let render_full = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.adj_dirty,
+                .None => false,
+            }
+            let render_crop = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.crop_dirty,
+                .None => false,
+            }
+            if (render_full || render_crop) && state.queue.can_dispatch() {
+                let r_gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let ticket_r = mudae_crop.queue.Ticket { generation: r_gen, priority: 0u32 }
+                if state.queue.mark_started(ticket_r) {
+                    let r_seq: u64 = match state.tile {
+                        .Some(tile) => if render_full { tile.adj_req_seq } else { tile.crop_req_seq },
+                        .None => 0u64,
                     }
-                    tasks.push(task)
+                    let r_sw: u32 = match state.tile {
+                        .Some(tile) => tile.src_w,
+                        .None => 0u32,
+                    }
+                    let r_sh: u32 = match state.tile {
+                        .Some(tile) => tile.src_h,
+                        .None => 0u32,
+                    }
+                    let r_final: bool = match state.tile {
+                        .Some(tile) => tile.crop_final,
+                        .None => true,
+                    }
+                    let r_doc: mudae_crop.core.Doc = match state.tile {
+                        .Some(tile) => {
+                            if render_full {
+                                mudae_crop.crop.full_source_doc(
+                                    tile.doc.clone(),
+                                    mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h),
+                                )
+                            } else {
+                                tile.doc.clone()
+                            }
+                        },
+                        .None => mudae_crop.core.Doc.default(),
+                    }
+                    let r_pixels: Vec<u8> = match state.tile {
+                        .Some(tile) => tile.source_pixels.clone(),
+                        .None => [],
+                    }
+                    let (r_out_w, r_out_h): (u32, u32) = if render_full {
+                        let bounds_r = match state.tile {
+                            .Some(tile) => mudae_crop.crop.bounds_of(
+                                tile.doc.clone(),
+                                mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h),
+                            ),
+                            .None => mudae_crop.core.SizeF { w: 0.0, h: 0.0 },
+                        }
+                        let (adw, adh) = mudae_crop.crop.adjust_size_pt(bounds_r)
+                        let (psx, psy) = window_pixel_scale(sh)
+                        (clamp_px(adw * psx), clamp_px(adh * psy))
+                    } else {
+                        preview_pixel_size(sh)
+                    }
+                    let taken_r: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                    match taken_r {
+                        .Some(tile) => {
+                            let tile = tile
+                            if render_full { tile.adj_dirty = false } else { tile.crop_dirty = false }
+                            state.tile = .Some(tile)
+                        },
+                        .None => {}
+                    }
+                    let quality_r: mudae_crop.pixels.RenderQuality = if render_full || r_final {
+                        .Final
+                    } else {
+                        .Preview
+                    }
+                    diag_log(diag, "render dispatched gen=$r_gen seq=$r_seq full=$render_full final=$r_final out=${r_out_w}x${r_out_h}")
+                    let job_r = RenderJob {
+                        generation: r_gen,
+                        seq: r_seq,
+                        full: render_full,
+                        doc: r_doc,
+                        pixels: r_pixels,
+                        src_w: r_sw,
+                        src_h: r_sh,
+                        out_w: r_out_w,
+                        out_h: r_out_h,
+                        quality: quality_r,
+                    }
+                    let queued_r = std.sync.Channel.send(render_jobs, move job_r)
+                    match queued_r {
+                        .Ok(()) => {}
+                        .Err(_) => {}
+                    }
                     ui.Scene.invalidate(mut w)
                 }
             }
@@ -2076,6 +3099,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             }
             let _ = first_kind
         }
+        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(worker_stop, |a: std.sync.Atomic<u64>| -> () {
+            a.store(1u64, std.sync.Ordering.Release)
+        })
         std.sync.Channel.close(anim_jobs)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
@@ -2086,7 +3112,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(anim_jobs)
     std.sync.Channel.release(jobs)
     std.sync.Channel.release(outcomes)
+    std.sync.Channel.release(render_jobs)
+    std.sync.Channel.release(render_outcomes)
     std.sync.Shared.release_atomic<u64>(move live_gen)
+    std.sync.Shared.release_atomic<u64>(move worker_stop)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
     diag_log(diag, "exit frames=$frames elapsed_ms=$total_ms")
     scoped_result
