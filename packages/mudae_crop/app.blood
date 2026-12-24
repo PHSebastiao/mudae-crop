@@ -4878,7 +4878,7 @@ priv fn paint_frame_styled(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color, 
 
 priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
     let invite_style = v.style(ui.Style {
-        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Center)
         color: .Some(mudae_crop.theme.text())
     })
     let accent = mudae_crop.theme.accent()
@@ -4901,18 +4901,28 @@ priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
         align: .Center
         gap: 16.0
     }) { mut v =>
-        v.canvas_static("empty-frame", ui.Size { w: FRAME_W, h: FRAME_H }, |mut c| {
-            paint_empty_frame(mut c, FRAME_W, FRAME_H)
+        // A moldura encolhe em janela baixa (rodada 2, ajuste): sem isto
+        // convite+botão estouravam a altura mínima e o Abrir saía da tela.
+        let win_h: f32 = v.height()
+        let empty_scale: f64 = if win_h > 0.0 {
+            std.num.clamp<f64>((win_h.to_f64() - 320.0) / FRAME_H.to_f64(), 0.5, 1.0)
+        } else {
+            1.0
+        }
+        let ew: f32 = (FRAME_W.to_f64() * empty_scale).to_f32()
+        let eh: f32 = (FRAME_H.to_f64() * empty_scale).to_f32()
+        v.canvas_static("empty-frame", ui.Size { w: ew, h: eh }, |mut c| {
+            paint_empty_frame(mut c, ew, eh)
         })
         let invite_key = if s.drop_supported { mudae_crop.i18n.Key.EmptyInvite } else { mudae_crop.i18n.Key.EmptyInviteNoDrop }
         let title_style = v.style(ui.Style {
-            font: ui.Font.sized(22.0, ui.FACE_MEDIUM)
+            font: ui.Font.aligned(22.0, ui.FACE_MEDIUM, .Center)
             color: .Some(mudae_crop.theme.text())
         })
         v.text("empty-title", s.i18n.text(.UxEmptyTitle), title_style)
-        v.text("invite", s.i18n.text(invite_key), invite_style)
+        v.text_box("invite", s.i18n.text(invite_key), .Fixed { pt: EMPTY_COPY_W }, .Hug, invite_style)
         if !s.tour_open {
-            v.text("empty-subtitle", s.i18n.text(.UxEmptySubtitle), invite_style)
+            v.text_box("empty-subtitle", s.i18n.text(.UxEmptySubtitle), .Fixed { pt: EMPTY_COPY_W }, .Hug, invite_style)
         v.row("empty-chips", ui.Box {
             w: .Hug
             h: .Hug
@@ -5382,7 +5392,7 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         w: .Fixed { pt: meta_w }
         h: .Hug
         align: .Center
-        gap: 6.0
+        gap: 4.0
     }) { mut v =>
         v.text("tile-export-heading", "$size_text · ${out_w}×${out_h}", meta_style)
         let out_now = tile.doc.out
@@ -5394,16 +5404,16 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
-            gap: 6.0
+            gap: 4.0
         }) { mut v =>
             let native_sel: bool = out_now is .Native
             let card1_sel: bool = match out_now { .Card { scale: 1u8 } => true, _ => false }
             let card2_sel: bool = match out_now { .Card { scale: 2u8 } => true, _ => false }
             let custom_sel: bool = match out_now { .Custom { .. } => true, _ => false }
-            v.button_box("tile-export-native", "${s.i18n.text(.ExportNative)} · ${nat_w}×${nat_h}", .Fill, .Fixed { pt: OPEN_BUTTON_H }, if native_sel { sel_style } else { small_style }, .SetOutNative)
-            v.button_box("tile-export-carta1", "${s.i18n.text(.ExportCarta1)} · ${c1_w}×${c1_h}", .Fill, .Fixed { pt: OPEN_BUTTON_H }, if card1_sel { sel_style } else { small_style }, .SetOutCard1)
-            v.button_box("tile-export-carta2", "${s.i18n.text(.ExportCarta2)} · ${c2_w}×${c2_h}", .Fill, .Fixed { pt: OPEN_BUTTON_H }, if card2_sel { sel_style } else { small_style }, .SetOutCard2)
-            v.button_box("tile-export-custom", "${s.i18n.text(.ExportCustom)} · ${cu_w}×${cu_h}", .Fill, .Fixed { pt: OPEN_BUTTON_H }, if custom_sel { sel_style } else { small_style }, .SetOutCustom)
+            v.button_box("tile-export-native", "${s.i18n.text(.ExportNative)} · ${nat_w}×${nat_h}", .Fill, .Fixed { pt: 30.0 }, if native_sel { sel_style } else { small_style }, .SetOutNative)
+            v.button_box("tile-export-carta1", "${s.i18n.text(.ExportCarta1)} · ${c1_w}×${c1_h}", .Fill, .Fixed { pt: 30.0 }, if card1_sel { sel_style } else { small_style }, .SetOutCard1)
+            v.button_box("tile-export-carta2", "${s.i18n.text(.ExportCarta2)} · ${c2_w}×${c2_h}", .Fill, .Fixed { pt: 30.0 }, if card2_sel { sel_style } else { small_style }, .SetOutCard2)
+            v.button_box("tile-export-custom", "${s.i18n.text(.ExportCustom)} · ${cu_w}×${cu_h}", .Fill, .Fixed { pt: 30.0 }, if custom_sel { sel_style } else { small_style }, .SetOutCustom)
         }
         let locked = match tile.doc.out {
             .Custom { locked, .. } => locked,
@@ -5454,25 +5464,31 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             align: .Center
             gap: 6.0
         }) { mut v =>
-            v.button_box("tile-export-waifu-toggle", toggle_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuToggle)
+            v.button_box("tile-export-waifu-toggle", toggle_label.clone(), .Hug, .Fixed { pt: 32.0 }, small_style, .WaifuToggle)
             let waifu_scale_now = tile.doc.upscale.scale
-            v.button_box("tile-export-waifu-scale1", "1x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, if waifu_scale_now == 1u8 { sel_style } else { small_style }, .WaifuScale1)
-            v.button_box("tile-export-waifu-scale2", "2x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, if waifu_scale_now == 2u8 { sel_style } else { small_style }, .WaifuScale2)
-            v.button_box("tile-export-waifu-scale4", "4x", .Hug, .Fixed { pt: OPEN_BUTTON_H }, if waifu_scale_now == 4u8 { sel_style } else { small_style }, .WaifuScale4)
+            v.button_box("tile-export-waifu-scale1", "1x", .Hug, .Fixed { pt: 32.0 }, if waifu_scale_now == 1u8 { sel_style } else { small_style }, .WaifuScale1)
+            v.button_box("tile-export-waifu-scale2", "2x", .Hug, .Fixed { pt: 32.0 }, if waifu_scale_now == 2u8 { sel_style } else { small_style }, .WaifuScale2)
+            v.button_box("tile-export-waifu-scale4", "4x", .Hug, .Fixed { pt: 32.0 }, if waifu_scale_now == 4u8 { sel_style } else { small_style }, .WaifuScale4)
         }
         if waifu_on {
             let denoise_now = tile.doc.upscale.denoise
             let denoise_label: str = "${denoise_now}"
-            v.col("tile-export-waifu-denoise-row", ui.Box {
+            v.row("tile-export-waifu-denoise-row", ui.Box {
                 w: .Hug
-                h: .Hug
+                h: .Fixed { pt: 32.0 }
                 align: .Center
-                gap: 6.0
+                gap: 4.0
             }) { mut v =>
                 v.text("tile-export-waifu-denoise-label", s.i18n.text(.RailDenoiseLabel), meta_style)
-                v.button_box("tile-export-waifu-denoise-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseDown)
+                v.button_box("tile-export-waifu-denoise-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: 32.0 }, small_style, .WaifuDenoiseDown)
                 v.text("tile-export-waifu-denoise-value", denoise_label.clone(), meta_style)
-                v.button_box("tile-export-waifu-denoise-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseUp)
+                v.button_box("tile-export-waifu-denoise-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: 32.0 }, small_style, .WaifuDenoiseUp)
+                if tile.waifu_prev_status == 1u8 {
+                    v.text("tile-export-waifu-preview-running", s.i18n.text(.WaifuPreviewRunning), meta_style)
+                    v.button_box("tile-export-waifu-preview-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 32.0 }, small_style, .WaifuPreviewCancel)
+                } else {
+                    v.button_box("tile-export-waifu-preview-btn", s.i18n.text(.WaifuPreviewButton), .Hug, .Fixed { pt: 32.0 }, small_style, .WaifuPreview)
+                }
             }
             if waifu_locked {
                 let (base_w, base_h, _, _) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
@@ -5493,41 +5509,26 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 },
                 .Some(.Available) | .None => {}
             }
-            // Ver o resultado: gera o quadro com waifu2x no trabalhador e
-            // mostra no palco; cancelar devolve o estado anterior.
-            if tile.waifu_prev_status == 1u8 {
-                v.col("tile-export-waifu-preview-row", ui.Box {
-                    w: .Hug
-                    h: .Hug
-                    align: .Center
-                    gap: 6.0
-                }) { mut v =>
-                    v.text("tile-export-waifu-preview-running", s.i18n.text(.WaifuPreviewRunning), meta_style)
-                    v.button_box("tile-export-waifu-preview-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuPreviewCancel)
-                }
-            } else {
-                v.button_box("tile-export-waifu-preview-btn", s.i18n.text(.WaifuPreviewButton), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuPreview)
-                if tile.waifu_prev_status == 2u8 {
-                    let done_text = s.i18n.render(
-                        mudae_crop.i18n.TextRef.new(.WaifuPreviewDone)
-                            .uint("width", tile.waifu_prev_w.to_u64())
-                            .uint("height", tile.waifu_prev_h.to_u64()),
-                    )
-                    v.text("tile-export-waifu-preview-done", done_text, ok_style)
-                }
-                if tile.waifu_prev_status == 3u8 {
-                    match tile.waifu_prev_error {
-                        .Some(error) => {
-                            let reason = s.i18n.render(
-                                mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
-                                    .text("detail", "waifu2x")
-                                    .text("name", tile.name.clone())
-                                    .text("reason", tile.name.clone()),
-                            )
-                            v.text("tile-export-waifu-preview-error", reason, error_style)
-                        },
-                        .None => {}
-                    }
+            if tile.waifu_prev_status == 2u8 {
+                let done_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.WaifuPreviewDone)
+                        .uint("width", tile.waifu_prev_w.to_u64())
+                        .uint("height", tile.waifu_prev_h.to_u64()),
+                )
+                v.text("tile-export-waifu-preview-done", done_text, ok_style)
+            }
+            if tile.waifu_prev_status == 3u8 {
+                match tile.waifu_prev_error {
+                    .Some(error) => {
+                        let reason = s.i18n.render(
+                            mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
+                                .text("detail", "waifu2x")
+                                .text("name", tile.name.clone())
+                                .text("reason", tile.name.clone()),
+                        )
+                        v.text("tile-export-waifu-preview-error", reason, error_style)
+                    },
+                    .None => {}
                 }
             }
         }
@@ -5575,23 +5576,23 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         }) { mut v =>
             v.row("tile-upload-options-1", ui.Box {
                 w: .Fixed { pt: meta_w }
-                h: .Fixed { pt: OPEN_BUTTON_H }
+                h: .Fixed { pt: 28.0 }
                 align: .Center
                 justify: .Center
                 gap: 4.0
             }) { mut v =>
-                v.button_box("tile-upload-privacy", privacy_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadPrivacyCycle)
-                v.button_box("tile-upload-sensitive", sensitive_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, if s.upload_sensitive { sel_style } else { small_style }, .UploadSensitiveToggle)
+                v.button_box("tile-upload-privacy", privacy_label.clone(), .Hug, .Fixed { pt: 28.0 }, small_style, .UploadPrivacyCycle)
+                v.button_box("tile-upload-sensitive", sensitive_label.clone(), .Hug, .Fixed { pt: 28.0 }, if s.upload_sensitive { sel_style } else { small_style }, .UploadSensitiveToggle)
             }
             v.row("tile-upload-options-2", ui.Box {
                 w: .Fixed { pt: meta_w }
-                h: .Fixed { pt: OPEN_BUTTON_H }
+                h: .Fixed { pt: 28.0 }
                 align: .Center
                 justify: .Center
                 gap: 4.0
             }) { mut v =>
-                v.button_box("tile-upload-credit", credit_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, if s.upload_credit { sel_style } else { small_style }, .UploadCreditToggle)
-                v.button_box("tile-upload-samepost", same_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, if s.upload_same_post { sel_style } else { small_style }, .UploadSamePostToggle)
+                v.button_box("tile-upload-credit", credit_label.clone(), .Hug, .Fixed { pt: 28.0 }, if s.upload_credit { sel_style } else { small_style }, .UploadCreditToggle)
+                v.button_box("tile-upload-samepost", same_label.clone(), .Hug, .Fixed { pt: 28.0 }, if s.upload_same_post { sel_style } else { small_style }, .UploadSamePostToggle)
             }
         }
     }
@@ -5644,7 +5645,7 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         w: .Fixed { pt: meta_w }
         h: .Hug
         align: .Center
-        gap: 6.0
+        gap: 4.0
     }) { mut v =>
         let eff_gif: bool = s.export_format is .Gif && gif_export_ok(tile)
         let estimate_text = if eff_gif && tile.est_kind == 1u8 {
@@ -5669,10 +5670,11 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 mudae_crop.i18n.TextRef.new(.ExportExport).text("format", if eff_gif { "GIF" } else { "PNG" }),
             )
         }
-        v.col("tile-export-row", ui.Box {
+        v.row("tile-export-row", ui.Box {
             w: .Fixed { pt: meta_w }
-            h: .Hug
+            h: .Fixed { pt: OPEN_BUTTON_H }
             align: .Center
+            justify: .Center
             gap: 8.0
         }) { mut v =>
             v.text("tile-export-estimate", estimate_text, meta_style)
@@ -5689,7 +5691,7 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             let all_label = s.i18n.render(
                 mudae_crop.i18n.TextRef.new(.ExportExportAll).uint("count", s.tiles.len()),
             )
-            v.button_box("tile-export-all-btn", all_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ExportAll)
+            v.button_box("tile-export-all-btn", all_label, .Hug, .Fixed { pt: 32.0 }, small_style, .ExportAll)
             if mudae_crop.export_all.is_active(s.expall) {
                 let prog = mudae_crop.export_all.progress(s.expall)
                 let prog_text = s.i18n.render(
@@ -5768,13 +5770,13 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             let all_label = s.i18n.render(
                 mudae_crop.i18n.TextRef.new(.ExportUploadAll).uint("count", s.tiles.len()),
             )
-            v.button_box("tile-upload-all-btn", all_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadAll)
+            v.button_box("tile-upload-all-btn", all_label, .Hug, .Fixed { pt: 32.0 }, small_style, .UploadAll)
             let mode_label = if s.sendall_one_post {
                 s.i18n.text(.SendAllOnePost)
             } else {
                 s.i18n.text(.SendAllPerBlock)
             }
-            v.button_box("tile-upload-all-mode", mode_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadAllModeToggle)
+            v.button_box("tile-upload-all-mode", mode_label.clone(), .Hug, .Fixed { pt: 32.0 }, small_style, .UploadAllModeToggle)
             if mudae_crop.chest.SendAllBatch.is_active(s.sendall.clone()) {
                 let prog = mudae_crop.chest.sendall_progress(s.sendall.clone())
                 let prog_text = s.i18n.render(
@@ -5928,6 +5930,17 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
         radius: 8.0
         pad: ui.Insets.xy(10.0, 6.0)
         transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let pressed_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.accent())
+        hover_bg: .Some(mudae_crop.theme.accent())
+        pressed_bg: .Some(mudae_crop.theme.accent())
+        color: .Some(mudae_crop.theme.accent_ink())
+        hover_color: .Some(mudae_crop.theme.accent_ink())
+        pressed_color: .Some(mudae_crop.theme.accent_ink())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
     })
     let zw: f32 = (FRAME_W.to_f64() * zoom).to_f32()
     let zh: f32 = (FRAME_H.to_f64() * zoom).to_f32()
@@ -6088,6 +6101,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     // botões de rótulo longo (girar/eyedropper) mantêm o texto
                     // e os demais usam glifo curto, cabendo nos 420 pt do
                     // bloco ativo sem truncar em prancheta de 3+ blocos.
+                    // Duas fileiras rotuladas (rodada 2, ajuste): numa só
+                    // os rótulos estouravam os 420 pt e truncavam
+                    // ("Ajust… − − Dest…"), com dois "−" ambíguos.
                     v.row("tile-actions", ui.Box {
                         w: .Fixed { pt: meta_w }
                         h: .Hug
@@ -6095,26 +6111,23 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                         justify: .Center
                         gap: 4.0
                     }) { mut v =>
-                        let pressed_style = v.style(ui.Style {
-                            font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
-                            bg: .Some(mudae_crop.theme.accent())
-                            hover_bg: .Some(mudae_crop.theme.accent())
-                            pressed_bg: .Some(mudae_crop.theme.accent())
-                            color: .Some(mudae_crop.theme.accent_ink())
-                            hover_color: .Some(mudae_crop.theme.accent_ink())
-                            pressed_color: .Some(mudae_crop.theme.accent_ink())
-                            radius: 8.0
-                            pad: ui.Insets.xy(10.0, 6.0)
-                        })
                         v.button_box("tile-adjust-btn", s.i18n.text(.RailAdjustFrame), .Hug, .Fixed { pt: OPEN_BUTTON_H }, if tile.adjust { pressed_style } else { action_style }, .ToggleAdjust)
                         v.button_box("tile-move-left-btn", "←", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileLeft)
                         v.button_box("tile-move-right-btn", "→", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileRight)
                         v.button_box("tile-spotlight-btn", s.i18n.text(.UxSpotlightBtn), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
+                        v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
+                    }
+                    v.row("tile-actions-2", ui.Box {
+                        w: .Fixed { pt: meta_w }
+                        h: .Hug
+                        align: .Center
+                        justify: .Center
+                        gap: 4.0
+                    }) { mut v =>
                         v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
                         v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, if tile.eyedropper { pressed_style } else { action_style }, .EyedropperToggle)
                         v.button_box("tile-zoom-out", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
                         v.button_box("tile-zoom-in", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomIn)
-                        v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
                     }
                 }
                 if is_active {
@@ -6314,6 +6327,36 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
                     v.text("palette-label", s.i18n.text(.BorderPalette), label_style)
                     if s.pal.colors.is_empty() {
                         v.text("palette-empty", s.i18n.text(.BorderEmpty), meta_style)
+                    } else if s.viewport_w < 1120.0 && s.pal.colors.len() > 5u64 {
+                        // Estreito (rodada 2, ajuste): a fileira de cores
+                        // quebra em duas para caber sem cortar à direita.
+                        v.col("palette-swatches", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Start
+                            gap: 4.0
+                        }) { mut v =>
+                            v.row("palette-swatches-1", ui.Box {
+                                w: .Hug
+                                h: .Fixed { pt: 22.0 }
+                                align: .Center
+                                gap: 6.0
+                            }) { mut v =>
+                                for i in 0..5u64 {
+                                    draw_palette_entry(s, s.pal.colors[i], i, false, mut v)
+                                }
+                            }
+                            v.row("palette-swatches-2", ui.Box {
+                                w: .Hug
+                                h: .Fixed { pt: 22.0 }
+                                align: .Center
+                                gap: 6.0
+                            }) { mut v =>
+                                for i in 5..s.pal.colors.len() {
+                                    draw_palette_entry(s, s.pal.colors[i], i, false, mut v)
+                                }
+                            }
+                        }
                     } else {
                         v.row("palette-swatches", ui.Box {
                             w: .Hug
@@ -6332,15 +6375,47 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
             // Detalhe da paleta (rodada 2 da #84): a participação volta
             // legível em linha compacta, sem estourar a altura da barra.
             if !s.pal.colors.is_empty() {
-                v.row("palette-detail-row", ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    align: .Center
-                    justify: .Center
-                    gap: 12.0
-                }) { mut v =>
-                    for i in 0..s.pal.colors.len() {
-                        draw_palette_entry(s, s.pal.colors[i], i, true, mut v)
+                if s.viewport_w < 1120.0 && s.pal.colors.len() > 5u64 {
+                    v.col("palette-detail-row", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        align: .Center
+                        gap: 2.0
+                    }) { mut v =>
+                        v.row("palette-detail-1", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            justify: .Center
+                            gap: 12.0
+                        }) { mut v =>
+                            for i in 0..5u64 {
+                                draw_palette_entry(s, s.pal.colors[i], i, true, mut v)
+                            }
+                        }
+                        v.row("palette-detail-2", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            justify: .Center
+                            gap: 12.0
+                        }) { mut v =>
+                            for i in 5..s.pal.colors.len() {
+                                draw_palette_entry(s, s.pal.colors[i], i, true, mut v)
+                            }
+                        }
+                    }
+                } else {
+                    v.row("palette-detail-row", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        align: .Center
+                        justify: .Center
+                        gap: 12.0
+                    }) { mut v =>
+                        for i in 0..s.pal.colors.len() {
+                            draw_palette_entry(s, s.pal.colors[i], i, true, mut v)
+                        }
                     }
                 }
             }
@@ -6638,13 +6713,51 @@ priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
                         let gif_frames_text = s.i18n.render(
                             mudae_crop.i18n.TextRef.new(.RailFramesOf).uint("trimmed", trimmed_now).uint("total", anim.merged.len()),
                         )
-                        v.text("left-gif-frames", gif_frames_text, meta_style)
-                        v.text("left-gif-duration", format_duration_ms(s, anim.timeline.total_ms), meta_style)
-                        v.text("left-gif-trim", "${anim.trim_start + 1u32}–${anim.trim_end + 1u32}", meta_style)
+                        // Rótulo à esquerda, valor à direita (rodada 2 da
+                        // #84): sem nome as linhas não se distinguiam.
+                        v.row("left-gif-frames-row", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            justify: .SpaceBetween
+                            gap: 6.0
+                        }) { mut v =>
+                            v.text("left-gif-frames-label", s.i18n.text(.FramesTitle), meta_style)
+                            v.text("left-gif-frames", gif_frames_text, meta_style)
+                        }
+                        v.row("left-gif-duration-row", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            justify: .SpaceBetween
+                            gap: 6.0
+                        }) { mut v =>
+                            v.text("left-gif-duration-label", s.i18n.text(.FramesGridDuration), meta_style)
+                            v.text("left-gif-duration", format_duration_ms(s, anim.timeline.total_ms), meta_style)
+                        }
+                        v.row("left-gif-trim-row", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            justify: .SpaceBetween
+                            gap: 6.0
+                        }) { mut v =>
+                            v.text("left-gif-trim-label", s.i18n.text(.UxGifTrimLabel), meta_style)
+                            v.text("left-gif-trim", "${anim.trim_start + 1u32}–${anim.trim_end + 1u32}", meta_style)
+                        }
                         let gif_speed_text = s.i18n.render(
                             mudae_crop.i18n.TextRef.new(.TimelineSpeedPercent).uint("percent", anim.player.speed_percent.to_u64()),
                         )
-                        v.text("left-gif-speed", gif_speed_text, meta_style)
+                        v.row("left-gif-speed-row", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            justify: .SpaceBetween
+                            gap: 6.0
+                        }) { mut v =>
+                            v.text("left-gif-speed-label", s.i18n.text(.UxGifSpeedLabel), meta_style)
+                            v.text("left-gif-speed", gif_speed_text, meta_style)
+                        }
                     },
                     .None => {}
                 }
@@ -6833,7 +6946,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
             w: .Fill
             h: .Fill
             align: .Start
-            gap: 6.0
+            gap: 4.0
             pad: ui.Insets.xy(12.0, 8.0)
         }) { mut v =>
             v.text("output-title", s.i18n.text(.UxOutputTitle), section_style)
@@ -6852,7 +6965,6 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
                             pad: ui.Insets.xy(10.0, 6.0)
                             style: btn_style
                         }) { mut v =>
-                            v.text("output-summary-format", "$fmt_word · ${sum_w}×${sum_h}", body_style)
                             let est_now = if tile.est_kind == 1u8 {
                                 mudae_crop.export_png.format_byte_size(tile.est_bytes)
                             } else if tile.est_kind == 2u8 || eff_gif {
@@ -6860,7 +6972,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
                             } else {
                                 s.i18n.text(.ExportNoDimensions)
                             }
-                            v.text("output-summary-estimate", est_now, meta_style)
+                            v.text("output-summary-format", "$fmt_word · ${sum_w}×${sum_h} · $est_now", body_style)
                         }
                         let gif_ok = gif_export_ok(tile)
                         v.row("output-format-row", ui.Box {
@@ -6869,8 +6981,8 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
                             align: .Center
                             gap: 6.0
                         }) { mut v =>
-                            v.button_box("output-format-png", s.i18n.text(.ExportFormatPng), .Fixed { pt: 92.0 }, .Fixed { pt: OPEN_BUTTON_H }, if s.export_format is .Png { sel_style } else { btn_style }, .SetFormatPng)
-                            v.button_box("output-format-gif", s.i18n.text(.ExportFormatGif), .Fixed { pt: 92.0 }, .Fixed { pt: OPEN_BUTTON_H }, if !gif_ok { faint_style } else if eff_gif { sel_style } else { btn_style }, .SetFormatGif)
+                            v.button_box("output-format-png", s.i18n.text(.ExportFormatPng), .Fixed { pt: 92.0 }, .Fixed { pt: 32.0 }, if s.export_format is .Png { sel_style } else { btn_style }, .SetFormatPng)
+                            v.button_box("output-format-gif", s.i18n.text(.ExportFormatGif), .Fixed { pt: 92.0 }, .Fixed { pt: 32.0 }, if !gif_ok { faint_style } else if eff_gif { sel_style } else { btn_style }, .SetFormatGif)
                         }
                         if !gif_ok {
                             v.text_box("output-gif-note", s.i18n.text(.UxGifAnimatedOnly), .Fill, .Hug, meta_style)
@@ -7268,7 +7380,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                             w: .Fill
                             h: .Fill
                             align: .Center
-                            justify: .Center
+                            justify: if s.tour_open { .Start } else { .Center }
+                            pad: ui.Insets.xy(0.0, if s.tour_open { 8.0 } else { 0.0 })
                         }) { mut v =>
                             draw_empty(s, mut v)
                         }

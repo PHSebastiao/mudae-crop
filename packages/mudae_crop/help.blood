@@ -252,7 +252,11 @@ pub fn open_shortcuts(mut s: State) {
 /// Reordenar, do conta-gotas, do Ajustar ou fecha a grade (issue #81: um
 /// único handler de Esc para a tela inteira, independente do foco de mouse).
 pub fn close_top_overlay(mut s: State) {
-    if s.settings_open {
+    // Aplicar a todos é modal como os painéis: Esc fecha ele primeiro,
+    // sem tocar no que estiver aberto atrás (rodada 2 da #84).
+    if s.applyall_open {
+        s.applyall_open = false
+    } else if s.settings_open {
         s.settings_open = false
     } else if s.shortcuts_open {
         s.shortcuts_open = false
