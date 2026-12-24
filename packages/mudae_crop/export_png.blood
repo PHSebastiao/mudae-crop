@@ -550,6 +550,111 @@ pub fn save_export_bytes_fs(
     target
 }
 
+priv fn join_export_folder(folder: str, name: str) -> str {
+    if folder.len() == 0u64 { return name.clone() }
+    let last: u8 = folder.byte(folder.len() - 1u64)
+    if last == '/' || last == '\\' {
+        let out: str = folder.clone()
+        out.push(name)
+        return out
+    }
+    let sep: str = "/"
+    for i in 0..folder.len() {
+        let b: u8 = folder.byte(i)
+        if b == '/' { sep = "/" } else if b == '\\' { sep = "\\" }
+    }
+    let out: str = folder.clone()
+    out.push(sep)
+    out.push(name)
+    out
+}
+
+priv fn name_is_plain_file(name: str) -> bool {
+    if name.len() == 0u64 { return false }
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        if b == '/' || b == '\\' { return false }
+    }
+    true
+}
+
+/// Grava bytes PNG num nome EXATO já reservado pelo planejamento do lote
+/// (issue #58, `mudae_crop.export_all`): o chamador conferiu a colisão contra
+/// a listagem da pasta mais os nomes dos irmãos do lote; aqui a garantia é a
+/// mesma do caminho comum — temporário irmão, conferência de existência antes
+/// do renomeio, nunca sobrescreve e o temporário sai em qualquer falha.
+pub fn save_export_bytes_fs_named(
+    folder: str,
+    name: str,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> mudae_crop.core.ExportTarget needs { std.sys.Fs } fails { ExportError } {
+    if !name_is_plain_file(name) {
+        fail .NoFreeName
+    }
+    let target = mudae_crop.core.ExportTarget { name: name.clone(), path: join_export_folder(folder, name) }
+    if target.path == source_path {
+        fail .AlreadyExists
+    }
+    let temp: str = export_temp_path(target.path.clone())
+    let wrote: bool = try {
+        std.sys.Fs.write(temp.clone(), bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !wrote {
+        fs_remove_quiet(temp)
+        fail .WriteFailed
+    }
+    if fs_exists(target.path.clone()) {
+        fs_remove_quiet(temp)
+        fail .AlreadyExists
+    }
+    let renamed: bool = try {
+        std.sys.Fs.rename(temp.clone(), target.path.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !renamed {
+        fs_remove_quiet(temp)
+        fail .RenameFailed
+    }
+    target
+}
+
+/// Igual a `save_export_bytes_fs_named` sobre a costura `ExportIo` (testes).
+pub fn save_export_bytes_named<D: ExportIo>(
+    mut io: D,
+    folder: str,
+    name: str,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> mudae_crop.core.ExportTarget fails { ExportError } {
+    if !name_is_plain_file(name) {
+        fail .NoFreeName
+    }
+    let target = mudae_crop.core.ExportTarget { name: name.clone(), path: join_export_folder(folder, name) }
+    if target.path == source_path {
+        fail .AlreadyExists
+    }
+    let temp: str = export_temp_path(target.path.clone())
+    if !io.exp_write_bytes(temp.clone(), bytes) {
+        let _ = io.exp_remove_path(temp)
+        fail .WriteFailed
+    }
+    if io.exp_exists(target.path.clone()) {
+        let _ = io.exp_remove_path(temp)
+        fail .AlreadyExists
+    }
+    if !io.exp_rename_path(temp.clone(), target.path.clone()) {
+        let _ = io.exp_remove_path(temp)
+        fail .RenameFailed
+    }
+    target
+}
+
 /// Grava bytes PNG por temporário irmão + renomeio, escolhendo o nome pelo
 /// naming do núcleo sobre a lista de existentes da pasta. Nunca sobrescreve:
 /// o destino é conferido antes do renomeio e o temporário é removido em

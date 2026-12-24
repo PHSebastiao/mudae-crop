@@ -698,5 +698,9 @@ priv fn zh_hans(key: Key) -> str {
         .BoardRedoLabel => "重做",
         .BoardFitLabel => "适配全部",
         .BoardRemoveLabel => "移除",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "已导出 {done}/{total}（{percent}%）",
+        .ExportAllCancel => "取消导出",
+        .ExportAllMissing => "未导出：{names}",
     }
 }

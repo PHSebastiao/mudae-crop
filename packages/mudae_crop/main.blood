@@ -2,7 +2,7 @@ namespace mudae_crop
 
 pub const VERSION: str = "0.1.0"
 
-priv const USAGE_TEXT: str = "mudae_crop — Mudae card editor\n\nusage:\n  mudae_crop                                  open the app window\n  mudae_crop render <input> <output> [options]\n  mudae_crop export-corpus <dir> <out-dir>   export every corpus image (issue #48)\n  mudae_crop --help\n  mudae_crop --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
+priv const USAGE_TEXT: str = "mudae_crop — Mudae card editor\n\nusage:\n  mudae_crop                                  open the app window\n  mudae_crop render <input> <output> [options]\n  mudae_crop export-corpus <dir> <out-dir>   export every corpus image (issue #48)\n  mudae_crop export-all-corpus <dir> <out>   export a whole folder as one batch (#58)\n  mudae_crop --help\n  mudae_crop --version\n\noptions:\n  --ratio <W:H|mudae|mudae-landscape|square>  frame proportion (default 9:14)\n  --invert                                    turn the frame ratio on its side\n  --mode <mode>                               fit|pad|full-width|full-height (default fit)\n                                              aliases: cover, contain, width, height\n  --out <size>                                native|card1|card2|<W>x<H> (default native)\n  --pad <RRGGBB>                              pad colour for non-fit modes (default FFFFFF)\n  -h, --help                                  show this help\n\nnotes:\n  Input is decoded with the Blood image package (PNG, JPEG, GIF first frame,\n  WebP, BMP, QOI, PPM). Output is always a PNG.\n  This first CLI uses the simplified still renderer of issue #35: bilinear\n  resampling by the image package, no sharpness/border/waifu2x yet.\n"
 
 pub struct CardResult {
     pub bytes: Vec<u8>
@@ -21,6 +21,7 @@ pub enum CliAction {
     Version
     Render { request: RenderRequest }
     ExportCorpus { dir: str, out_dir: str }
+    ExportAllCorpus { dir: str, out_dir: str }
 }
 
 pub struct CliError {
@@ -83,6 +84,12 @@ pub fn parse_args(args: [str]) -> CliAction fails { CliError } {
             fail CliError { message: "usage: mudae_crop export-corpus <dir> <out-dir>" }
         }
         return .ExportCorpus { dir: args[1].clone(), out_dir: args[2].clone() }
+    }
+    if args[0] == "export-all-corpus" {
+        if args.len() != 3u64 {
+            fail CliError { message: "usage: mudae_crop export-all-corpus <dir> <out-dir>" }
+        }
+        return .ExportAllCorpus { dir: args[1].clone(), out_dir: args[2].clone() }
     }
     if args[0] != "render" {
         fail CliError { message: "unknown command '${args[0]}'; try `mudae_crop --help`" }
@@ -217,6 +224,150 @@ priv fn corpus_existing_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
 
 priv fn is_corpus_image(name: str) -> bool {
     name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".gif")
+}
+
+priv fn is_batch_image(name: str) -> bool {
+    is_corpus_image(name) || name.ends_with(".mp4") || name.ends_with(".mov") || name.ends_with(".webm")
+}
+
+/// Exporta um diretório inteiro como UM lote Exportar todos (issue #58):
+/// planeja os nomes de uma vez (listagem da saída + irmãos reservados),
+/// despacha pela máquina do lote (ordem, teto de 2) e grava cada PNG no nome
+/// reservado, relendo para conferir que decodifica nas dimensões esperadas.
+/// Um item que falha não derruba os demais; sai 1 se qualquer um falhou.
+/// Vídeo não decodifica aqui (sem VideoTool no CLI): o roteiro
+/// `tools/export-all-corpus.sh` extrai o primeiro quadro antes.
+pub fn export_all_corpus(dir: str, out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let made: bool = try {
+        std.sys.Fs.make_dir_all(out_dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made {
+        std.sys.Stdio.eprintln("mudae_crop: could not create output dir '$out_dir'")
+        return 1u8
+    }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("mudae_crop: could not list corpus dir '$dir': $e")
+            return 1u8
+        },
+    }
+    std.sys.Stdio.eprintln("export-all-corpus (${dir} -> ${out_dir})")
+    let decode_failures: u64 = 0u64
+    let plan_entries: Vec<mudae_crop.export_all.PlanEntry> = []
+    let planned: Vec<mudae_crop.export_all.PlannedPixels> = []
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let name: str = entries[i].name.clone()
+        i += 1u64
+        if !is_batch_image(name) { continue }
+        let path: str = corpus_join(dir, name.clone())
+        let bytes: Vec<u8> = try {
+            std.sys.Fs.read(path.clone())?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("export-all-corpus $name: could not read: $e")
+                decode_failures += 1u64
+                continue
+            },
+        }
+        let first = mudae_crop.import.prepare_first_frame(bytes)
+        let decoded = match first {
+            .Ok(value) => value,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("export-all-corpus $name: skipped ($e)")
+                decode_failures += 1u64
+                continue
+            },
+        }
+        let info = mudae_crop.core.SourceInfo.still(decoded.width, decoded.height)
+        let doc = mudae_crop.core.Doc.default().normalize(info)
+        let generation: u64 = plan_entries.len() + 1u64
+        plan_entries.push(mudae_crop.export_all.PlanEntry {
+            generation,
+            source_name: name.clone(),
+            source_path: path.clone(),
+            card: mudae_crop.core.ExportCard {
+                source_name: name.clone(),
+                ratio: doc.ratio.normalized(),
+                stamp: corpus_stamp(),
+                format: .Png,
+            },
+        })
+        planned.push(mudae_crop.export_all.PlannedPixels {
+            pixels: decoded.pixels.clone(),
+            width: decoded.width,
+            height: decoded.height,
+            doc,
+        })
+    }
+    let batch = mudae_crop.export_all.plan_batch(out_dir, corpus_existing_names(out_dir), plan_entries)
+    // Despacho sequencial pela mesma máquina do app: um item por vez aqui
+    // (o teto de 2 vale no app, com dois trabalhadores); erro de um item
+    // fica no item, e cada PNG gravado é relido e decodificado.
+    loop {
+        let next: Option<u64> = mudae_crop.export_all.next_to_dispatch(batch)
+        match next {
+            .None => break,
+            .Some(index) => {
+                if index >= planned.len() { break }
+                if !mudae_crop.export_all.mark_running(mut batch, index) { break }
+                let item = batch.items[index].clone()
+                let data = planned[index].clone()
+                let rendered: Option<mudae_crop.export_png.EncodedPng> = try {
+                    .Some(mudae_crop.export_png.render_export_png(data.pixels.clone(), data.width, data.height, data.doc.clone())?)
+                } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("export-all-corpus ${item.source_name}: render failed ($e)")
+                        mudae_crop.export_all.record_outcome(mut batch, index, false, .Some(e), 0u32, 0u32)
+                        .None
+                    },
+                }
+                match rendered {
+                    .Some(encoded) => {
+                        let saved: Option<mudae_crop.core.ExportTarget> = try {
+                            .Some(mudae_crop.export_png.save_export_bytes_fs_named(
+                                out_dir, item.target_name.clone(), item.source_path.clone(), encoded.bytes.clone(),
+                            )?)
+                        } catch {
+                            e => {
+                                std.sys.Stdio.eprintln("export-all-corpus ${item.source_name}: save failed ($e)")
+                                mudae_crop.export_all.record_outcome(mut batch, index, false, .Some(e), 0u32, 0u32)
+                                .None
+                            },
+                        }
+                        match saved {
+                            .Some(target) => {
+                                let verified: bool = try {
+                                    let written: Vec<u8> = std.sys.Fs.read(target.path.clone())?
+                                    let img = image.decode(written.view_of(), image.Caps { max_pixels: mudae_crop.core.MAX_SOURCE_PIXELS })?
+                                    img.w == encoded.width && img.h == encoded.height
+                                } catch {
+                                    std.sys.IoError { .. } => false,
+                                    image.Error.Unsupported | image.Error.Malformed | image.Error.PixelLimit { .. } => false,
+                                }
+                                if verified {
+                                    mudae_crop.export_all.record_outcome(mut batch, index, true, .None, encoded.width, encoded.height)
+                                    std.sys.Stdio.eprintln("export-all-corpus ${item.source_name} -> ${target.path}")
+                                } else {
+                                    mudae_crop.export_all.record_outcome(mut batch, index, false, .Some(.Encode), 0u32, 0u32)
+                                }
+                            },
+                            .None => {}
+                        }
+                    },
+                    .None => {}
+                }
+            },
+        }
+    }
+    let prog = mudae_crop.export_all.progress(batch)
+    std.sys.Stdio.eprintln("mudae_crop: export-all-corpus exported=${prog.done} failures=${prog.failed + decode_failures} skipped=${prog.skipped}")
+    if prog.failed > 0u64 || decode_failures > 0u64 { 1u8 } else { 0u8 }
 }
 
 /// Exporta cada imagem do diretório (PNG/JPG/GIF do corpus) nos tamanhos
@@ -370,6 +521,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         .Help => print_stdout(USAGE_TEXT),
         .Version => print_stdout("mudae_crop $VERSION\n"),
         .ExportCorpus { dir, out_dir } => export_corpus(dir, out_dir),
+        .ExportAllCorpus { dir, out_dir } => export_all_corpus(dir, out_dir),
         .Render { request } => {
             let input_bytes: Vec<u8> = try {
                 std.sys.Fs.read(request.input)?

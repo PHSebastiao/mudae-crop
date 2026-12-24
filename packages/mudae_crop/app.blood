@@ -91,6 +91,9 @@ pub enum Msg {
     PaletteRecalc
     /// Exportar PNG do bloco ativo (issue #48): botão Exportar e Ctrl+S.
     ExportPng
+    /// Exportar todos (issue #58): botão e Ctrl+Shift+S; e o cancelar do lote.
+    ExportAll
+    ExportAllCancel
     /// Escolhas de tamanho de saída (E2): nativo, Carta 1×/2×, personalizado.
     SetOutNative
     SetOutCard1
@@ -428,6 +431,16 @@ pub struct State {
     pub export_requested: bool
     pub export_folder: str
     pub has_export_folder: bool
+    /// Lote Exportar todos (issue #58): pedidos, pasta escolhida, listagem
+    /// inicial para a colisão, o lote planejado e o canal do próximo
+    /// despacho (alterna os dois trabalhadores de exportação).
+    pub export_all_requested: bool
+    pub export_all_cancel_requested: bool
+    pub expall_folder: str
+    pub expall_has_folder: bool
+    pub expall_existing: Vec<str>
+    pub expall: mudae_crop.export_all.Batch
+    pub expall_next_worker: u8
     /// Pedidos da linha do tempo (issue #49), executados no laço com o
     /// relógio da janela, como os demais pedidos de efeito colateral.
     pub toggle_play_requested: bool
@@ -527,6 +540,13 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         export_requested: false,
         export_folder: "",
         has_export_folder: false,
+        export_all_requested: false,
+        export_all_cancel_requested: false,
+        expall_folder: "",
+        expall_has_folder: false,
+        expall_existing: [],
+        expall: mudae_crop.export_all.Batch.empty(),
+        expall_next_worker: 0u8,
         toggle_play_requested: false,
         trim_start_requested: false,
         trim_end_requested: false,
@@ -787,6 +807,39 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 },
                 .None => {}
             }
+        },
+        .ExportAll => {
+            // Um lote por vez: com um em andamento o pedido é ignorado (o
+            // cancelar dele é o ExportAllCancel). Marca os blocos prontos
+            // como exportando; o laço escolhe a pasta e planeja os nomes.
+            if !mudae_crop.export_all.is_active(s.expall) {
+                let any_ready = false
+                for tile in s.tiles.view_of() {
+                    if tile_ready(tile) { any_ready = true }
+                }
+                if any_ready {
+                    s.export_all_requested = true
+                    let i: u64 = 0u64
+                    while i < s.tiles.len() {
+                        let taken_all: Option<Tile> = take_at(mut s, i)
+                        match taken_all {
+                            .Some(tile) => {
+                                let tile = tile
+                                if tile_ready(tile) && tile.exp_status != 1u8 {
+                                    tile.exp_status = 1u8
+                                    tile.exp_error = .None
+                                }
+                                put_at(mut s, i, move tile)
+                            },
+                            .None => {}
+                        }
+                        i += 1u64
+                    }
+                }
+            }
+        },
+        .ExportAllCancel => {
+            s.export_all_cancel_requested = true
         },
         .SetOutNative => set_tile_out(mut s, mudae_crop.core.OutSize.Native),
         .SetOutCard1 => set_tile_out(mut s, mudae_crop.core.OutSize.Card { scale: 1u8 }),
@@ -3944,6 +3997,44 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
             v.text("tile-export-estimate", estimate_text, meta_style)
             v.button_box("tile-export-btn", export_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .ExportPng)
         }
+        // Exportar todos (#58): botão do lote, progresso total com
+        // cancelar, e o registro dos que faltaram após um cancelamento.
+        v.row("tile-export-all-row", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            let all_label = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportExportAll).uint("count", s.tiles.len()),
+            )
+            v.button_box("tile-export-all-btn", all_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ExportAll)
+            if mudae_crop.export_all.is_active(s.expall) {
+                let prog = mudae_crop.export_all.progress(s.expall)
+                let prog_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportAllProgress)
+                        .uint("done", prog.done + prog.failed)
+                        .uint("total", prog.total)
+                        .uint("percent", prog.percent),
+                )
+                v.text("tile-export-all-progress", prog_text, meta_style)
+                v.button_box("tile-export-all-cancel", s.i18n.text(.ExportAllCancel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ExportAllCancel)
+            }
+            if s.expall.cancelled && mudae_crop.export_all.is_finished(s.expall) {
+                let missing = mudae_crop.export_all.missing_names(s.expall)
+                if missing.len() > 0u64 {
+                    let names: str = ""
+                    for name in missing.view_of() {
+                        if names.len() > 0u64 { names.push(", ") }
+                        names.push(name)
+                    }
+                    let missing_text = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportAllMissing).text("names", names),
+                    )
+                    v.text("tile-export-all-missing", missing_text, warn_style)
+                }
+            }
+        }
         if tile.exp_status == 2u8 {
             let saved = s.i18n.render(
                 mudae_crop.i18n.TextRef.new(.AppExported)
@@ -4704,6 +4795,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
         v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
         v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .ExportAll)
         v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
         v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .UndoBoard)
@@ -5770,6 +5862,9 @@ pub struct ExportJob {
     /// Pedido de "ver o resultado" waifu2x (issue #64): o trabalhador devolve
     /// os pixels do quadro processado em vez de gravar arquivo.
     pub is_preview: bool
+    /// Nome reservado do lote Exportar todos (issue #58); vazio nos demais
+    /// pedidos, que escolhem o nome na gravação como sempre.
+    pub reserved_name: str
     /// Candidatas ao auxiliar e pasta temporária, resolvidas no laço (o
     /// trabalhador não lê ambiente).
     pub waifu_programs: Vec<str>
@@ -5790,6 +5885,9 @@ pub struct ExportOutcome {
     pub error: Option<mudae_crop.export_png.ExportError>
     pub is_preview: bool
     pub preview_pixels: Vec<u8>
+    /// Pedido do lote Exportar todos (issue #58): o resultado também
+    /// alimenta a máquina pura do lote.
+    pub is_batch: bool
 }
 
 /// Instante local para o nome do arquivo, via relógio do sistema; a zona
@@ -5846,8 +5944,10 @@ priv fn export_worker(
             error: .None,
             is_preview: false,
             preview_pixels: [],
+            is_batch: false,
         }
         outcome.is_preview = job.is_preview
+        outcome.is_batch = job.reserved_name.len() > 0u64
         if job.is_preview {
             let preview: Option<mudae_crop.os.UpscaledFrame> = try {
                 .Some(mudae_crop.export_waifu.render_waifu_preview_live(
@@ -5880,11 +5980,22 @@ priv fn export_worker(
             }
             let stamp = local_export_stamp()
             let saved: Option<mudae_crop.core.ExportTarget> = try {
-                .Some(mudae_crop.export_waifu.export_png_to_folder_waifu_live(
-                    job.folder.clone(), existing, job.source_path.clone(), job.source_name.clone(),
-                    stamp, job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
-                    job.waifu_programs.clone(), job.waifu_work_dir.clone(),
-                )?)
+                if job.reserved_name.len() > 0u64 {
+                    // Lote (#58): grava no nome reservado no planejamento.
+                    let encoded = mudae_crop.export_waifu.render_export_png_waifu_live(
+                        job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
+                        job.waifu_programs.clone(), job.waifu_work_dir.clone(),
+                    )?
+                    .Some(mudae_crop.export_png.save_export_bytes_fs_named(
+                        job.folder.clone(), job.reserved_name.clone(), job.source_path.clone(), encoded.bytes.clone(),
+                    )?)
+                } else {
+                    .Some(mudae_crop.export_waifu.export_png_to_folder_waifu_live(
+                        job.folder.clone(), existing, job.source_path.clone(), job.source_name.clone(),
+                        stamp, job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
+                        job.waifu_programs.clone(), job.waifu_work_dir.clone(),
+                    )?)
+                }
             } catch {
                 e => {
                     outcome.error = .Some(e)
@@ -5943,6 +6054,18 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
     if !s.queue.is_current(outcome.generation) {
         s.queue.finish(outcome.generation)
         return false
+    }
+    // Lote (#58): o desfecho alimenta a máquina do lote mesmo se o bloco
+    // não estiver mais na prancheta — o arquivo está (ou não está) no disco.
+    if outcome.is_batch {
+        match mudae_crop.export_all.index_of_generation(s.expall, outcome.generation) {
+            .Some(item_index) => {
+                mudae_crop.export_all.record_outcome(
+                    mut s.expall, item_index, outcome.ok, outcome.error, outcome.width, outcome.height,
+                )
+            },
+            .None => {}
+        }
     }
     // Prancheta multi-bloco (#54 x #48/#64): o resultado volta para o bloco dono da geração, ativo ou não.
     let idx: u64 = match find_generation(s, outcome.generation) {
@@ -6355,6 +6478,117 @@ pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs 
     }
 }
 
+priv fn reset_expall_tiles(mut s: State) {
+    let i: u64 = 0u64
+    while i < s.tiles.len() {
+        let taken_r: Option<Tile> = take_at(mut s, i)
+        match taken_r {
+            .Some(tile) => {
+                let tile = tile
+                if tile.exp_status == 1u8 && !mudae_crop.export_all.is_active(s.expall) {
+                    tile.exp_status = 0u8
+                }
+                put_at(mut s, i, move tile)
+            },
+            .None => {}
+        }
+        i += 1u64
+    }
+}
+
+/// Escolhe a pasta do lote Exportar todos (issue #58) pelo mesmo diálogo do
+/// Exportar único. Cancelar ou falhar desfaz a marca de exportando dos
+/// blocos e não planeja nada.
+pub fn choose_export_all_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs } {
+    let title = s.i18n.text(.DialogExportFolder)
+    let failed = false
+    let picked: Option<str> = try {
+        mudae_crop.os.Dialogs.choose_folder(title)?
+    } catch {
+        e => {
+            failed = true
+            s.error_reason = "$e"
+            .None
+        }
+    }
+    if failed {
+        reset_expall_tiles(mut s)
+        return false
+    }
+    match picked {
+        .Some(folder) => {
+            s.expall_folder = folder
+            s.expall_has_folder = true
+            true
+        },
+        .None => {
+            reset_expall_tiles(mut s)
+            false
+        },
+    }
+}
+
+/// Planeja o lote (#58) sobre a listagem `existing` da pasta escolhida: um
+/// item por bloco pronto, na ordem da prancheta, com o carimbo único do
+/// lote. Item que nasce falho (sem nome livre) marca o bloco na hora; o
+/// resto despacha pelo laço.
+pub fn plan_export_all(mut s: State, existing: Vec<str>) -> bool needs { std.sys.Clock } {
+    let stamp = local_export_stamp()
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = []
+    for i in 0..s.tiles.len() {
+        let tile = s.tiles[i].clone()
+        if tile_ready(tile) {
+            let info = mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h)
+            let clean = tile.doc.clone().normalize(info)
+            entries.push(mudae_crop.export_all.PlanEntry {
+                generation: tile.generation,
+                source_name: tile.name.clone(),
+                source_path: tile.source_path.clone(),
+                card: mudae_crop.core.ExportCard {
+                    source_name: tile.name.clone(),
+                    ratio: clean.ratio.normalized(),
+                    stamp,
+                    format: .Png,
+                },
+            })
+        }
+    }
+    if entries.is_empty() {
+        reset_expall_tiles(mut s)
+        return false
+    }
+    s.expall_existing = existing.clone()
+    s.expall = mudae_crop.export_all.plan_batch(s.expall_folder.clone(), existing, entries)
+    s.expall_has_folder = false
+    // Itens que nasceram falhos no planejamento marcam o bloco agora.
+    let failed_gens: Vec<u64> = []
+    let failed_errs: Vec<Option<mudae_crop.export_png.ExportError>> = []
+    for item in s.expall.items.view_of() {
+        if item.status == .Failed {
+            failed_gens.push(item.generation)
+            failed_errs.push(item.error)
+        }
+    }
+    for k in 0..failed_gens.len() {
+        match find_generation(s, failed_gens[k]) {
+            .Some(idx) => {
+                let taken_f: Option<Tile> = take_at(mut s, idx)
+                match taken_f {
+                    .Some(tile) => {
+                        let tile = tile
+                        tile.exp_status = 3u8
+                        tile.exp_error = failed_errs[k]
+                        put_at(mut s, idx, move tile)
+                    },
+                    .None => {}
+                }
+            },
+            .None => {}
+        }
+    }
+    true
+}
+
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
 pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
@@ -6398,6 +6632,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let palette_jobs = std.sync.Channel.unbounded<mudae_crop.panels.PaletteJob>()
     let export_outcomes = std.sync.Channel.unbounded<ExportOutcome>()
     let export_jobs = std.sync.Channel.unbounded<ExportJob>()
+    // Segundo canal do trabalhador de exportação (#58): o lote despacha
+    // até dois blocos ao mesmo tempo, um em cada trabalhador permanente.
+    let export_jobs2 = std.sync.Channel.unbounded<ExportJob>()
     let upload_outcomes = std.sync.Channel.unbounded<UploadOutcome>()
     let upload_jobs = std.sync.Channel.unbounded<UploadJob>()
     let token_path: str = match std.sys.Env.var("HOME") {
@@ -6453,6 +6690,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             export_worker(export_jobs, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
         tasks.push(export_task)
+        let export_task2 = fork {
+            export_worker(export_jobs2, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+        }
+        tasks.push(export_task2)
         let upload_task = fork {
             upload_worker(upload_jobs, upload_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), std.sync.Shared.share(upload_cancel_flag))
         }
@@ -6551,6 +6792,36 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
                 if export_ready_now {
                     let _ = choose_export_folder(mut state)
+                }
+                changed = true
+            }
+            if state.export_all_requested {
+                state.export_all_requested = false
+                if choose_export_all_folder(mut state) {
+                    // A listagem da pasta entra pelo Shelf, como no
+                    // Exportar único; sem ela o lote nem começa.
+                    let listed_all: Option<Vec<str>> = try {
+                        .Some(mudae_crop.os.Shelf.list_names(state.expall_folder.clone())?)
+                    } catch {
+                        mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => .None,
+                    }
+                    match listed_all {
+                        .Some(names) => {
+                            let _ = plan_export_all(mut state, names)
+                        },
+                        .None => {
+                            reset_expall_tiles(mut state)
+                        },
+                    }
+                }
+                changed = true
+            }
+            if state.export_all_cancel_requested {
+                state.export_all_cancel_requested = false
+                // Cancela o lote: pendentes faltam, prontos ficam, em voo
+                // são registrados quando o resultado chega (#58).
+                if mudae_crop.export_all.is_active(state.expall) {
+                    mudae_crop.export_all.cancel(mut state.expall)
                 }
                 changed = true
             }
@@ -6729,7 +7000,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             while drain_e_i < drained_e.len() {
                 let outcome_e: ExportOutcome = std.mem.replace(
                     mut drained_e[drain_e_i],
-                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None, is_preview: false, preview_pixels: [] },
+                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None, is_preview: false, preview_pixels: [] , is_batch: false },
                 )
                 drain_e_i += 1u64
                 let gen_e = outcome_e.generation
@@ -7306,6 +7577,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                                 src_w: tile.src_w,
                                 src_h: tile.src_h,
                                 is_preview: false,
+                                reserved_name: "",
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                             }
@@ -7353,6 +7625,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                                 src_w: tile.src_w,
                                 src_h: tile.src_h,
                                 is_preview: true,
+                                reserved_name: "",
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                             }
@@ -7422,6 +7695,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                                 src_w: tile.src_w,
                                 src_h: tile.src_h,
                                 is_preview: false,
+                                reserved_name: "",
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                             }
@@ -7438,6 +7712,86 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                         .None => {}
                     }
                 }
+                }
+            }
+
+            // Lote Exportar todos (#58): despacha até MAX_CONCURRENT (2)
+            // itens, na ordem da prancheta, alternando os dois canais do
+            // trabalhador. A vaga é a da fila única global (can_dispatch:
+            // núcleos−1 no total) e o bilhete é o da exportação comum
+            // (prioridade 3) — prévias e estimativas seguem na frente e o
+            // lote nunca fura a fila; ele só mantém 2 bilhetes dela em voo.
+            let batch_loops: u64 = 0u64
+            while batch_loops < mudae_crop.export_all.MAX_CONCURRENT {
+                batch_loops += 1u64
+                let next_item: Option<u64> = mudae_crop.export_all.next_to_dispatch(state.expall)
+                match next_item {
+                    .None => break,
+                    .Some(item_index) => {
+                        if !state.queue.can_dispatch() { break }
+                        let item_gen: u64 = state.expall.items[item_index].generation
+                        let item_name: str = state.expall.items[item_index].target_name.clone()
+                        let ticket_b = mudae_crop.queue.Ticket { generation: item_gen, priority: mudae_crop.export_all.PRIORITY }
+                        if !state.queue.mark_started(ticket_b) { break }
+                        if !mudae_crop.export_all.mark_running(mut state.expall, item_index) {
+                            state.queue.finish(item_gen)
+                            break
+                        }
+                        match find_generation(state, item_gen) {
+                            .Some(tile_index) => {
+                                let taken_b: Option<Tile> = take_at(mut state, tile_index)
+                                match taken_b {
+                                    .Some(tile) => {
+                                        let tile = tile
+                                        tile.exp_seq += 1u64
+                                        let b_job = ExportJob {
+                                            generation: item_gen,
+                                            seq: tile.exp_seq,
+                                            is_file: true,
+                                            folder: state.expall_folder.clone(),
+                                            existing: mudae_crop.export_all.reserved_existing(state.expall, state.expall_existing.clone()),
+                                            source_name: tile.name.clone(),
+                                            source_path: tile.source_path.clone(),
+                                            doc: tile.doc.clone(),
+                                            pixels: tile.source_pixels.clone(),
+                                            src_w: tile.src_w,
+                                            src_h: tile.src_h,
+                                            is_preview: false,
+                                            reserved_name: item_name.clone(),
+                                            waifu_programs: state.waifu_programs.clone(),
+                                            waifu_work_dir: state.waifu_work_dir.clone(),
+                                        }
+                                        put_at(mut state, tile_index, move tile)
+                                        diag_log(diag, "export-all dispatched gen=$item_gen name=$item_name")
+                                        if state.expall_next_worker == 0u8 {
+                                            state.expall_next_worker = 1u8
+                                            let queued_b0 = std.sync.Channel.send(export_jobs, move b_job)
+                                            match queued_b0 {
+                                                .Ok(()) => {}
+                                                .Err(_) => {}
+                                            }
+                                        } else {
+                                            state.expall_next_worker = 0u8
+                                            let queued_b1 = std.sync.Channel.send(export_jobs2, move b_job)
+                                            match queued_b1 {
+                                                .Ok(()) => {}
+                                                .Err(_) => {}
+                                            }
+                                        }
+                                        ui.Scene.invalidate(mut w)
+                                    },
+                                    .None => {
+                                        mudae_crop.export_all.record_outcome(mut state.expall, item_index, false, .Some(.Encode), 0u32, 0u32)
+                                        state.queue.finish(item_gen)
+                                    },
+                                }
+                            },
+                            .None => {
+                                mudae_crop.export_all.record_outcome(mut state.expall, item_index, false, .Some(.Encode), 0u32, 0u32)
+                                state.queue.finish(item_gen)
+                            },
+                        }
+                    },
                 }
             }
 
@@ -7578,6 +7932,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(palette_jobs)
     std.sync.Channel.release(palette_outcomes)
     std.sync.Channel.release(export_jobs)
+    std.sync.Channel.release(export_jobs2)
     std.sync.Channel.release(export_outcomes)
     std.sync.Channel.release(upload_jobs)
     std.sync.Channel.release(upload_outcomes)

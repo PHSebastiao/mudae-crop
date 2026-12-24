@@ -698,5 +698,9 @@ priv fn ja(key: Key) -> str {
         .BoardRedoLabel => "やり直す",
         .BoardFitLabel => "全体に合わせる",
         .BoardRemoveLabel => "削除",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "{total} 中 {done} 件を書き出し済み（{percent}%）",
+        .ExportAllCancel => "書き出しを中止",
+        .ExportAllMissing => "未書き出し: {names}",
     }
 }

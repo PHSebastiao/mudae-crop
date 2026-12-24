@@ -1,0 +1,224 @@
+/// Testes do lote Exportar todos (issue #58) sem janela: planejamento de
+/// nomes sem colisão (pasta + irmãos), ordem e teto de 2 no despacho,
+/// cancelamento no meio mantendo os prontos, erro que não mata o lote e
+/// progresso por bloco/total. A escrita viva é a do `export-all-corpus`.
+namespace mudae_crop.export_all_tests
+
+priv fn stamp() -> mudae_crop.core.DateParts {
+    mudae_crop.core.DateParts { year: 2026u32, month: 12u8, day: 24u8, hour: 10u8, minute: 30u8, second: 0u8 }
+}
+
+priv fn card(source_name: str) -> mudae_crop.core.ExportCard {
+    mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: mudae_crop.core.Ratio.Mudae,
+        stamp: stamp(),
+        format: .Png,
+    }
+}
+
+priv fn entry(generation: u64, source_name: str) -> mudae_crop.export_all.PlanEntry {
+    mudae_crop.export_all.PlanEntry {
+        generation,
+        source_name: source_name.clone(),
+        source_path: "/origem/$source_name",
+        card: card(source_name),
+    }
+}
+
+priv fn gradient_pixels(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let r: u8 = if w > 1u32 { ((x * 255u32) / (w - 1u32)).to_u8() } else { 0u8 }
+            let g: u8 = if h > 1u32 { ((y * 255u32) / (h - 1u32)).to_u8() } else { 0u8 }
+            pixels.push(r)
+            pixels.push(g)
+            pixels.push(128u8)
+            pixels.push(255u8)
+        }
+    }
+    pixels
+}
+
+priv fn planned_item(w: u32, h: u32, pixels: Vec<u8>) -> mudae_crop.export_all.PlannedPixels {
+    let doc = mudae_crop.core.Doc.default().normalize(mudae_crop.core.SourceInfo.still(w, h))
+    mudae_crop.export_all.PlannedPixels { pixels: pixels.clone(), width: w, height: h, doc }
+}
+
+test "planejamento: nomes únicos contra a pasta e contra os irmãos do lote" {
+    // A pasta já tem o nome base: o lote começa no -2 e os irmãos de mesmo
+    // nome de origem ganham -3, -4 — nunca sobrescreve.
+    let existing: Vec<str> = ["foto-mudae-20261224-103000.png", "outra.txt"]
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(11u64, "foto.png"),
+        entry(12u64, "foto.png"),
+        entry(13u64, "retrato.jpg"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", existing, entries)
+    assert batch.items.len() == 3u64
+    assert batch.items[0].target_name == "foto-mudae-20261224-103000-2.png"
+    assert batch.items[1].target_name == "foto-mudae-20261224-103000-3.png"
+    assert batch.items[2].target_name == "retrato-mudae-20261224-103000.png"
+    assert batch.items[0].target_path == "/exp/foto-mudae-20261224-103000-2.png"
+    for item in batch.items.view_of() {
+        assert item.status == .Pending
+        assert item.target_path != item.source_path
+    }
+    // O conjunto de colisão carrega a listagem e todos os reservados.
+    let reserved = mudae_crop.export_all.reserved_existing(batch, ["foto-mudae-20261224-103000.png"])
+    assert reserved.len() == 4u64
+    assert reserved.contains("foto-mudae-20261224-103000-3.png")
+}
+
+test "planejamento: sem nome livre o item nasce falho e o lote segue" {
+    let existing: Vec<str> = []
+    let prefix = mudae_crop.core.export_name_prefix(card("foto.png"))
+    existing.push("foto-mudae-20261224-103000.png")
+    for n in 2..100u64 {
+        existing.push("$prefix-$n.png")
+    }
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(21u64, "foto.png"),
+        entry(22u64, "livre.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", existing, entries)
+    assert batch.items[0].status == .Failed
+    assert batch.items[0].error == .Some(.NoFreeName)
+    assert batch.items[1].status == .Pending
+    assert mudae_crop.export_all.failed_names(batch) == ["foto.png"]
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .Some(1u64)
+}
+
+test "despacho: ordem da prancheta, teto de 2 em voo e progresso total" {
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(31u64, "a.png"),
+        entry(32u64, "b.png"),
+        entry(33u64, "c.png"),
+        entry(34u64, "d.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", [], entries)
+    assert mudae_crop.export_all.MAX_CONCURRENT == 2u64
+    assert mudae_crop.export_all.PRIORITY == 3u32
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .Some(0u64)
+    assert mudae_crop.export_all.mark_running(mut batch, 0u64)
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .Some(1u64)
+    assert mudae_crop.export_all.mark_running(mut batch, 1u64)
+    // Dois em voo: o terceiro espera a vaga.
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .None
+    assert !mudae_crop.export_all.mark_running(mut batch, 2u64)
+    let mid = mudae_crop.export_all.progress(batch)
+    assert mid.total == 4u64 && mid.running == 2u64 && mid.pending == 2u64 && mid.percent == 0u64
+
+    mudae_crop.export_all.record_outcome(mut batch, 0u64, true, .None, 225u32, 350u32)
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .Some(2u64)
+    assert mudae_crop.export_all.mark_running(mut batch, 2u64)
+    mudae_crop.export_all.record_outcome(mut batch, 1u64, true, .None, 225u32, 350u32)
+    mudae_crop.export_all.record_outcome(mut batch, 2u64, false, .Some(.WriteFailed), 0u32, 0u32)
+    let p = mudae_crop.export_all.progress(batch)
+    assert p.done == 2u64 && p.failed == 1u64 && p.pending == 1u64 && p.percent == 75u64
+    assert batch.items[2].error == .Some(.WriteFailed)
+    assert !mudae_crop.export_all.is_finished(batch)
+    // A falha do item 2 não derrubou o lote: o 3 ainda despacha.
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .Some(3u64)
+    assert mudae_crop.export_all.mark_running(mut batch, 3u64)
+    mudae_crop.export_all.record_outcome(mut batch, 3u64, true, .None, 225u32, 350u32)
+    assert mudae_crop.export_all.is_finished(batch)
+    assert mudae_crop.export_all.progress(batch).percent == 100u64
+}
+
+test "cancelar no meio mantém os prontos e registra os que faltaram" {
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(41u64, "a.png"),
+        entry(42u64, "b.png"),
+        entry(43u64, "c.png"),
+        entry(44u64, "d.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", [], entries)
+    assert mudae_crop.export_all.mark_running(mut batch, 0u64)
+    assert mudae_crop.export_all.mark_running(mut batch, 1u64)
+    mudae_crop.export_all.record_outcome(mut batch, 0u64, true, .None, 225u32, 350u32)
+
+    mudae_crop.export_all.cancel(mut batch)
+    // Pendentes faltaram; nada novo despacha depois do cancelamento.
+    assert mudae_crop.export_all.next_to_dispatch(batch) == .None
+    assert !mudae_crop.export_all.mark_running(mut batch, 2u64)
+    assert batch.items[0].status == .Done
+    assert batch.items[2].status == .Skipped
+    assert batch.items[3].status == .Skipped
+    assert mudae_crop.export_all.missing_names(batch) == ["c.png", "d.png"]
+    // O em voo que terminou de gravar entra como pronto (nunca se mente
+    // sobre o disco), e o lote fecha cancelado com 2 de 4.
+    mudae_crop.export_all.record_outcome(mut batch, 1u64, true, .None, 225u32, 350u32)
+    assert batch.items[1].status == .Done
+    let p = mudae_crop.export_all.progress(batch)
+    assert p.done == 2u64 && p.skipped == 2u64 && p.percent == 100u64
+    assert mudae_crop.export_all.is_finished(batch)
+}
+
+test "executor do lote: um erro não mata o lote e os arquivos ficam únicos" {
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(51u64, "foto.png"),
+        entry(52u64, "quebrado.png"),
+        entry(53u64, "foto.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", [], entries)
+    let io = mudae_crop.export_png.MemoryExportIo.new()
+    // O do meio tem pixels de tamanho errado: render falha só nele.
+    let planned: Vec<mudae_crop.export_all.PlannedPixels> = [
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+        planned_item(16u32, 16u32, [1u8, 2u8].to_vec()),
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+    ]
+    mudae_crop.export_all.execute_planned(mut io, mut batch, planned)
+    assert batch.items[0].status == .Done
+    assert batch.items[1].status == .Failed
+    assert batch.items[1].error == .Some(.InvalidSource)
+    assert batch.items[2].status == .Done
+    assert mudae_crop.export_all.is_finished(batch)
+    // Os dois PNGs gravados têm os nomes reservados, sem colisão entre si.
+    assert batch.items[0].target_name == "foto-mudae-20261224-103000.png"
+    assert batch.items[2].target_name == "foto-mudae-20261224-103000-2.png"
+    assert mudae_crop.export_png.MemoryExportIo.contains(io, batch.items[0].target_path.clone())
+    assert mudae_crop.export_png.MemoryExportIo.contains(io, batch.items[2].target_path.clone())
+    let _ = batch.items[0].width
+}
+
+test "executor do lote: falha de escrita num item não derruba os vizinhos" {
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(61u64, "a.png"),
+        entry(62u64, "b.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", [], entries)
+    let io = mudae_crop.export_png.MemoryExportIo.new()
+    io.fail_next_write()
+    let planned: Vec<mudae_crop.export_all.PlannedPixels> = [
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+    ]
+    mudae_crop.export_all.execute_planned(mut io, mut batch, planned)
+    assert batch.items[0].status == .Failed
+    assert batch.items[0].error == .Some(.WriteFailed)
+    assert batch.items[1].status == .Done
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io, batch.items[0].target_path.clone())
+    assert mudae_crop.export_png.MemoryExportIo.contains(io, batch.items[1].target_path.clone())
+}
+
+test "executor do lote: cancelado antes, nada é escrito" {
+    let entries: Vec<mudae_crop.export_all.PlanEntry> = [
+        entry(71u64, "a.png"),
+        entry(72u64, "b.png"),
+    ]
+    let batch = mudae_crop.export_all.plan_batch("/exp", [], entries)
+    mudae_crop.export_all.cancel(mut batch)
+    let io = mudae_crop.export_png.MemoryExportIo.new()
+    let planned: Vec<mudae_crop.export_all.PlannedPixels> = [
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+        planned_item(16u32, 16u32, gradient_pixels(16u32, 16u32)),
+    ]
+    mudae_crop.export_all.execute_planned(mut io, mut batch, planned)
+    assert batch.items[0].status == .Skipped
+    assert batch.items[1].status == .Skipped
+    assert mudae_crop.export_png.MemoryExportIo.ops(io).len() == 0u64
+    assert mudae_crop.export_all.missing_names(batch) == ["a.png", "b.png"]
+}

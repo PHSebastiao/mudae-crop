@@ -698,5 +698,9 @@ priv fn en(key: Key) -> str {
         .BoardRedoLabel => "Redo",
         .BoardFitLabel => "Fit all",
         .BoardRemoveLabel => "Remove",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "{done} of {total} exported ({percent}%)",
+        .ExportAllCancel => "Cancel export",
+        .ExportAllMissing => "Missing: {names}",
     }
 }

@@ -702,6 +702,10 @@ pub enum Key {
     BoardRedoLabel,
     BoardFitLabel,
     BoardRemoveLabel,
+    // --- exportar todos (issue #58) ---
+    ExportAllProgress,
+    ExportAllCancel,
+    ExportAllMissing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1403,5 +1407,9 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.BoardRedoLabel)
     keys.push(Key.BoardFitLabel)
     keys.push(Key.BoardRemoveLabel)
+    // --- exportar todos (issue #58) ---
+    keys.push(Key.ExportAllProgress)
+    keys.push(Key.ExportAllCancel)
+    keys.push(Key.ExportAllMissing)
     keys
 }

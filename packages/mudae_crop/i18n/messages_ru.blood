@@ -698,5 +698,9 @@ priv fn ru(key: Key) -> str {
         .BoardRedoLabel => "Повторить",
         .BoardFitLabel => "Вписать всё",
         .BoardRemoveLabel => "Убрать",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "Экспортировано {done} из {total} ({percent}%)",
+        .ExportAllCancel => "Отменить экспорт",
+        .ExportAllMissing => "Не экспортировано: {names}",
     }
 }

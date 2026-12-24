@@ -1,0 +1,353 @@
+/// Exportar todos: o lote da prancheta numa pasta (spec §11/§12, issue #58).
+///
+/// O planejamento é puro e acontece uma vez, na escolha da pasta: cada bloco
+/// vira um `Item` com o nome reservado pelo naming do núcleo contra a
+/// listagem da pasta MAIS os nomes já reservados dos irmãos do lote — nunca
+/// sobrescreve, nem a origem, nem um irmão. Um bloco sem nome livre
+/// (99 ocupados) nasce `Failed` e não derruba o lote.
+///
+/// O despacho respeita `MAX_CONCURRENT` (2) blocos ao mesmo tempo, na ordem
+/// da prancheta. No app, quem despacha é o laço da janela: ele só libera um
+/// item quando a fila única global (`mudae_crop.queue`, teto núcleos−1)
+/// tem vaga, com o bilhete de exportação de prioridade `PRIORITY` (3, a
+/// mesma do Exportar único): prévias (0) e estimativa (2) seguem na frente
+/// e o lote nunca fura a fila — ele apenas mantém até dois bilhetes de
+/// exportação em voo, alimentando os dois canais do trabalhador permanente.
+///
+/// Cancelar mantém os prontos: os pendentes viram `Skipped` (os que
+/// faltaram, por nome, em `missing_names`) e os em voo são registrados com
+/// a verdade do disco quando o resultado chega. Uma falha num item vira
+/// `Failed` só naquele item; o lote continua.
+namespace mudae_crop.export_all
+
+/// Blocos do lote ao mesmo tempo (spec §11: "dois blocos ao mesmo tempo").
+pub const MAX_CONCURRENT: u64 = 2u64
+
+/// Prioridade do bilhete de exportação na fila única (a do Exportar único):
+/// a prévia do bloco ativo vale 0 e a estimativa 2, então o lote nunca
+/// passa na frente do trabalho interativo do usuário.
+pub const PRIORITY: u32 = 3u32
+
+/// Estado de um item do lote.
+@derive(Copy, Eq, Show)
+pub enum ItemStatus {
+    Pending
+    Running
+    Done
+    Failed
+    Skipped
+}
+
+/// Um bloco do lote: identidade (geração do bilhete), origem, nome reservado
+/// no planejamento e o desfecho.
+pub struct Item {
+    pub generation: u64
+    pub source_name: str
+    pub source_path: str
+    pub target_name: str
+    pub target_path: str
+    pub status: ItemStatus
+    pub error: Option<mudae_crop.export_png.ExportError>
+    pub width: u32
+    pub height: u32
+}
+
+/// O lote inteiro: pasta escolhida e itens na ordem da prancheta.
+pub struct Batch {
+    pub folder: str
+    pub items: Vec<Item>
+    pub cancelled: bool
+}
+
+/// Lote vazio (nenhuma exportação em andamento).
+pub fn Batch.empty() -> Batch {
+    Batch { folder: "", items: [], cancelled: false }
+}
+
+/// Entrada do planejamento: um bloco pronto da prancheta.
+pub struct PlanEntry {
+    pub generation: u64
+    pub source_name: str
+    pub source_path: str
+    pub card: mudae_crop.core.ExportCard
+}
+
+/// Contadores do progresso do lote (por bloco e total).
+@derive(Copy, Eq, Show)
+pub struct BatchProgress {
+    pub total: u64
+    pub done: u64
+    pub failed: u64
+    pub skipped: u64
+    pub running: u64
+    pub pending: u64
+    /// Percentual de itens resolvidos (done+failed+skipped) sobre o total.
+    pub percent: u64
+}
+
+/// Planeja o lote: reserva o nome de cada bloco, na ordem dada, contra
+/// `existing` (a listagem da pasta) mais os nomes já reservados dos irmãos.
+/// Sem nome livre ou colidindo com a própria origem, o item nasce `Failed`
+/// e os demais seguem.
+pub fn plan_batch(folder: str, existing: Vec<str>, entries: Vec<PlanEntry>) -> Batch {
+    let taken: Vec<str> = existing.clone()
+    let batch_folder: str = folder.clone()
+    let items: Vec<Item> = []
+    for entry in entries.view_of() {
+        let planned: Option<mudae_crop.core.ExportTarget> = try {
+            .Some(mudae_crop.core.choose_export_name(batch_folder, taken.clone(), entry.card.clone())?)
+        } catch {
+            mudae_crop.core.NameError.NoFreeName => .None,
+        }
+        match planned {
+            .Some(target) => {
+                if target.path == entry.source_path {
+                    items.push(Item {
+                        generation: entry.generation,
+                        source_name: entry.source_name.clone(),
+                        source_path: entry.source_path.clone(),
+                        target_name: "",
+                        target_path: "",
+                        status: .Failed,
+                        error: .Some(.AlreadyExists),
+                        width: 0u32,
+                        height: 0u32,
+                    })
+                } else {
+                    taken.push(target.name.clone())
+                    items.push(Item {
+                        generation: entry.generation,
+                        source_name: entry.source_name.clone(),
+                        source_path: entry.source_path.clone(),
+                        target_name: target.name.clone(),
+                        target_path: target.path.clone(),
+                        status: .Pending,
+                        error: .None,
+                        width: 0u32,
+                        height: 0u32,
+                    })
+                }
+            },
+            .None => {
+                items.push(Item {
+                    generation: entry.generation,
+                    source_name: entry.source_name.clone(),
+                    source_path: entry.source_path.clone(),
+                    target_name: "",
+                    target_path: "",
+                    status: .Failed,
+                    error: .Some(.NoFreeName),
+                    width: 0u32,
+                    height: 0u32,
+                })
+            },
+        }
+    }
+    Batch { folder: folder.clone(), items, cancelled: false }
+}
+
+/// Quantos itens estão em voo agora.
+pub fn running_count(batch: Batch) -> u64 {
+    let n: u64 = 0u64
+    for item in batch.items.view_of() {
+        if item.status == .Running { n += 1u64 }
+    }
+    n
+}
+
+/// Índice do próximo item a despachar: o primeiro pendente, na ordem da
+/// prancheta, se houver vaga no teto de concorrência e o lote não foi
+/// cancelado.
+pub fn next_to_dispatch(batch: Batch) -> Option<u64> {
+    if batch.cancelled { return .None }
+    if running_count(batch) >= MAX_CONCURRENT { return .None }
+    for i in 0..batch.items.len() {
+        if batch.items[i].status == .Pending { return .Some(i) }
+    }
+    .None
+}
+
+/// Marca o item como despachado. `false` sem vaga, se ele não está pendente
+/// ou se o lote foi cancelado.
+pub fn mark_running(mut batch: Batch, index: u64) -> bool {
+    if batch.cancelled { return false }
+    if index >= batch.items.len() { return false }
+    if batch.items[index].status != .Pending { return false }
+    if running_count(batch) >= MAX_CONCURRENT { return false }
+    batch.items[index].status = .Running
+    true
+}
+
+/// Registra o desfecho de um item em voo (a verdade do trabalhador: depois
+/// do cancelamento, um item que terminou de gravar conta como pronto).
+/// Falha sem código vira `Encode`.
+pub fn record_outcome(
+    mut batch: Batch,
+    index: u64,
+    ok: bool,
+    error: Option<mudae_crop.export_png.ExportError>,
+    width: u32,
+    height: u32,
+) {
+    if index >= batch.items.len() { return }
+    if batch.items[index].status != .Running { return }
+    if ok {
+        batch.items[index].status = .Done
+        batch.items[index].error = .None
+        batch.items[index].width = width
+        batch.items[index].height = height
+    } else {
+        batch.items[index].status = .Failed
+        batch.items[index].error = match error {
+            .Some(e) => .Some(e),
+            .None => .Some(.Encode),
+        }
+    }
+}
+
+/// Cancela o lote: os pendentes viram os que faltaram (`Skipped`); os em voo
+/// terminam e são registrados por `record_outcome`; os prontos ficam.
+pub fn cancel(mut batch: Batch) {
+    batch.cancelled = true
+    for i in 0..batch.items.len() {
+        if batch.items[i].status == .Pending {
+            batch.items[i].status = .Skipped
+        }
+    }
+}
+
+/// Contadores do lote e o percentual resolvido.
+pub fn progress(batch: Batch) -> BatchProgress {
+    let done: u64 = 0u64
+    let failed: u64 = 0u64
+    let skipped: u64 = 0u64
+    let running: u64 = 0u64
+    let pending: u64 = 0u64
+    for item in batch.items.view_of() {
+        match item.status {
+            .Done => done += 1u64,
+            .Failed => failed += 1u64,
+            .Skipped => skipped += 1u64,
+            .Running => running += 1u64,
+            .Pending => pending += 1u64,
+        }
+    }
+    let total: u64 = batch.items.len()
+    let resolved: u64 = done + failed + skipped
+    let percent: u64 = if total == 0u64 { 100u64 } else { resolved * 100u64 / total }
+    BatchProgress { total, done, failed, skipped, running, pending, percent }
+}
+
+/// Nada pendente nem em voo (lote vazio conta como terminado).
+pub fn is_finished(batch: Batch) -> bool {
+    let p = progress(batch)
+    p.pending == 0u64 && p.running == 0u64
+}
+
+/// Há lote de verdade em andamento (algo planejado e não terminado)?
+pub fn is_active(batch: Batch) -> bool {
+    batch.items.len() > 0u64 && !is_finished(batch)
+}
+
+/// Índice do item dono de uma geração do bilhete, se o lote o conhece.
+pub fn index_of_generation(batch: Batch, generation: u64) -> Option<u64> {
+    for i in 0..batch.items.len() {
+        if batch.items[i].generation == generation { return .Some(i) }
+    }
+    .None
+}
+
+/// Nomes dos blocos que faltaram por cancelamento, na ordem da prancheta:
+/// o registro do "cancelar mantém os prontos".
+pub fn missing_names(batch: Batch) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in batch.items.view_of() {
+        if item.status == .Skipped { out.push(item.source_name.clone()) }
+    }
+    out
+}
+
+/// Nomes dos blocos que falharam, na ordem da prancheta.
+pub fn failed_names(batch: Batch) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in batch.items.view_of() {
+        if item.status == .Failed { out.push(item.source_name.clone()) }
+    }
+    out
+}
+
+/// A listagem inicial da pasta mais todos os nomes reservados do lote: o
+/// conjunto de colisão para qualquer escrita do lote ou posterior.
+pub fn reserved_existing(batch: Batch, initial: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = initial.clone()
+    for item in batch.items.view_of() {
+        if item.target_name.len() > 0u64 { out.push(item.target_name.clone()) }
+    }
+    out
+}
+
+/// Pixels e `Doc` de um item planejado, para o executor sequencial.
+pub struct PlannedPixels {
+    pub pixels: Vec<u8>
+    pub width: u32
+    pub height: u32
+    pub doc: mudae_crop.core.Doc
+}
+
+/// Executa o lote sobre uma costura de escrita, despachando um item por vez
+/// pela mesma máquina do app (`next_to_dispatch`/`mark_running`/
+/// `record_outcome`): render final + gravação no nome reservado, com o erro
+/// de um item registrado só nele. É o caminho do script de corpus e dos
+/// testes; no app quem executa são os dois canais do trabalhador.
+pub fn execute_planned<D: mudae_crop.export_png.ExportIo>(
+    mut io: D,
+    mut batch: Batch,
+    planned: Vec<PlannedPixels>,
+) {
+    loop {
+        let next: Option<u64> = .None
+        if !batch.cancelled && running_count(batch) < MAX_CONCURRENT {
+            for i in 0..batch.items.len() {
+                if batch.items[i].status == .Pending && next is .None {
+                    next = .Some(i)
+                }
+            }
+        }
+        match next {
+            .None => break,
+            .Some(index) => {
+                if index >= planned.len() { break }
+                if !mark_running(mut batch, index) { break }
+                let item = batch.items[index].clone()
+                let data = planned[index].clone()
+                let rendered: Option<mudae_crop.export_png.EncodedPng> = try {
+                    .Some(mudae_crop.export_png.render_export_png(data.pixels.clone(), data.width, data.height, data.doc.clone())?)
+                } catch {
+                    e => {
+                        record_outcome(mut batch, index, false, .Some(e), 0u32, 0u32)
+                        .None
+                    },
+                }
+                match rendered {
+                    .Some(encoded) => {
+                        let saved: Option<mudae_crop.core.ExportTarget> = try {
+                            .Some(mudae_crop.export_png.save_export_bytes_named(
+                                mut io, batch.folder.clone(), item.target_name.clone(), item.source_path.clone(), encoded.bytes.clone(),
+                            )?)
+                        } catch {
+                            e => {
+                                record_outcome(mut batch, index, false, .Some(e), 0u32, 0u32)
+                                .None
+                            },
+                        }
+                        match saved {
+                            .Some(_) => record_outcome(mut batch, index, true, .None, encoded.width, encoded.height),
+                            .None => {}
+                        }
+                    },
+                    .None => {}
+                }
+            },
+        }
+    }
+}
