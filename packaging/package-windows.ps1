@@ -119,6 +119,20 @@ function New-Stage([string]$Variant) {
             -Destination (Join-Path $licDir 'ffmpeg-LGPLv3.txt')
     }
 
+    $ffmpegSection = @"
+3) FFmpeg $($f.version) — presente SÓ na variante full
+   Build LGPL (sem partes GPL), licença GNU LGPLv3.
+   Texto completo em licenses/ffmpeg-LGPLv3.txt.
+   Origem: $($f.url)
+   SHA-256 de ffmpeg.exe:  $($f.ffmpeg_exe_sha256)
+   SHA-256 de ffprobe.exe: $($f.ffprobe_exe_sha256)
+"@
+    $ffmpegAbsentSection = @"
+3) FFmpeg — NÃO presente nesta variante
+   Esta variante basic não traz ffmpeg/ffprobe: a origem de vídeo fica
+   desligada (a variante full traz o build LGPL de $($f.version), com o
+   texto da licença em licenses/ffmpeg-LGPLv3.txt).
+"@
     $notices = @"
 Mudae Crop $Version (Windows, variante $Variant) — avisos de licença
 
@@ -136,13 +150,7 @@ Elementos do pacote e suas licenças:
    Origem: $($w.url)
    SHA-256 do executável: $($w.exe_sha256)
 
-3) FFmpeg $($f.version) — presente SÓ na variante full
-   Build LGPL (sem partes GPL), licença GNU LGPLv3.
-   O texto completo da licença acompanha a variante full em
-   licenses/ffmpeg-LGPLv3.txt; esta variante basic não traz ffmpeg.
-   Origem: $($f.url)
-   SHA-256 de ffmpeg.exe:  $($f.ffmpeg_exe_sha256)
-   SHA-256 de ffprobe.exe: $($f.ffprobe_exe_sha256)
+$(if ($Variant -eq 'full') { $ffmpegSection } else { $ffmpegAbsentSection })
 
 Os SHA-256 acima são os pinos do empacotamento (packaging/auxiliaries.json)
 e os mesmos valores compilados no aplicativo (packages/os/auxiliary.blood):
