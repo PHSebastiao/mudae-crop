@@ -13,15 +13,20 @@ test "teto de tarefas é núcleos menos um, com piso de um" {
     assert mudae_crop.queue.cap_from_width(0u64) == 1u64
 }
 
-test "bilhete de geração anterior vence assim que uma nova começa" {
+test "vários blocos: bilhete novo não vence o do bloco já aberto (issue #54)" {
     let q = mudae_crop.queue.TaskQueue.new(2u64)
     let first = q.begin()
     assert q.is_current(first.generation)
     let second = q.begin()
     assert second.generation == first.generation + 1u64
     assert q.is_current(second.generation)
-    assert !q.is_current(first.generation)
+    // Na prancheta, o bloco antigo continua aberto com a sua geração.
+    assert q.is_current(first.generation)
     assert !q.is_current(0u64)
+    // Retirar um bloco vence só o bilhete dele.
+    q.retire(first.generation)
+    assert !q.is_current(first.generation)
+    assert q.is_current(second.generation)
 }
 
 test "invalidar (cancelar) derruba o bilhete corrente sem começar outro" {
@@ -46,10 +51,12 @@ test "fila cheia recusa despacho até uma tarefa terminar" {
     assert q.in_flight_count() == 0u64
 }
 
-test "bilhete vencido não ocupa vaga nem despacha" {
+test "bilhete de bloco retirado não ocupa vaga nem despacha" {
     let q = mudae_crop.queue.TaskQueue.new(2u64)
     let old = q.begin()
     let current = q.begin()
+    // Com vários blocos, o bilhete antigo só vence ao retirar o bloco.
+    q.retire(old.generation)
     assert !q.mark_started(old)
     assert q.in_flight_count() == 0u64
     assert q.mark_started(current)

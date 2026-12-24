@@ -662,5 +662,10 @@ priv fn ja(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "画像の準備ができると、境界線とパレットがここに表示されます。",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "元に戻す",
+        .BoardRedoLabel => "やり直す",
+        .BoardFitLabel => "全体に合わせる",
+        .BoardRemoveLabel => "削除",
     }
 }

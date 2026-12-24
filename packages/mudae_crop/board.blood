@@ -1,0 +1,204 @@
+/// Prancheta com vários blocos (spec §12, issues P1–P3/P7, ticket #54):
+/// modelo puro da vista da prancheta — zoom, rolagem, enquadrar tudo,
+/// visibilidade por bloco (só os visíveis ocupam textura), herança do
+/// bloco novo (P2) e selos por estado (P7). Nenhuma função aqui toca em
+/// janela, textura ou disco: quem desenha e quem sobe textura é o app,
+/// consultando estas decisões.
+namespace mudae_crop.board
+
+/// Tamanho do bloco na tela a zoom 1 (o mesmo retângulo 9:14 do estado
+/// vazio) e o respiro entre blocos.
+pub const TILE_W: f64 = 270.0
+pub const TILE_H: f64 = 420.0
+pub const GAP: f64 = 24.0
+pub const PAD: f64 = 24.0
+
+/// Limites do zoom da prancheta (Ctrl+roda) e do enquadrar (Ctrl+0).
+pub const MIN_ZOOM: f64 = 0.2
+pub const MAX_ZOOM: f64 = 4.0
+pub const FIT_MIN_ZOOM: f64 = 0.05
+
+/// Abaixo desta largura de janela a coluna esquerda vira ícones (spec §12).
+pub const NARROW_W: f32 = 1120.0
+pub const LEFT_W: f32 = 180.0
+pub const LEFT_ICONS_W: f32 = 48.0
+
+/// Origem com pelo menos isto de pixels ganha o selo de grande (P7).
+pub const LARGE_PIXELS: u64 = 8_000_000u64
+
+/// Transform de tela da prancheta: quanto cada bloco mede (`zoom` sobre
+/// o tamanho padrão) e quanto a vista andou (`scroll_x/y` em pontos).
+@derive(Copy, Eq, Show)
+pub struct BoardView {
+    pub zoom: f64
+    pub scroll_x: f64
+    pub scroll_y: f64
+}
+
+pub fn BoardView.new() -> BoardView {
+    BoardView { zoom: 1.0, scroll_x: 0.0, scroll_y: 0.0 }
+}
+
+pub fn BoardView.clamped_zoom(zoom: f64) -> f64 {
+    std.num.clamp<f64>(zoom, MIN_ZOOM, MAX_ZOOM)
+}
+
+/// Largura de um bloco em pontos, já com o zoom da vista.
+pub fn tile_w(view: BoardView) -> f64 { TILE_W * view.zoom }
+
+/// Altura de um bloco em pontos, já com o zoom da vista.
+pub fn tile_h(view: BoardView) -> f64 { TILE_H * view.zoom }
+
+/// Lado esquerdo do bloco `index` em pixels da janela: parte de `PAD`,
+/// soma o passo (bloco + vão) por índice e desconta a rolagem.
+pub fn tile_x(view: BoardView, index: u64) -> f64 {
+    PAD + index.to_f64() * (tile_w(view) + GAP) - view.scroll_x
+}
+
+/// Topo do bloco em pixels da janela (uma fileira só, no topo da vista).
+pub fn tile_y(view: BoardView) -> f64 { PAD - view.scroll_y }
+
+/// Largura total do conteúdo (todos os blocos lado a lado), sem rolagem.
+pub fn content_w(count: u64, view: BoardView) -> f64 {
+    if count == 0u64 {
+        return PAD * 2.0
+    }
+    PAD * 2.0 + TILE_W * view.zoom * count.to_f64() + GAP * (count - 1u64).to_f64()
+}
+
+/// O bloco aparece em tela? É a pergunta da virtualização de textura:
+/// só quem intersecta a vista pede slot dos 256 do `pkg/ui`.
+pub fn is_visible(view: BoardView, index: u64, viewport_w: f64, viewport_h: f64) -> bool {
+    let x = tile_x(view, index)
+    let y = tile_y(view)
+    x + tile_w(view) > 0.0 && x < viewport_w && y + tile_h(view) > 0.0 && y < viewport_h
+}
+
+/// Índices dos blocos visíveis, na ordem da prancheta.
+pub fn visible_indices(count: u64, view: BoardView, viewport_w: f64, viewport_h: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..count {
+        if is_visible(view, i, viewport_w, viewport_h) {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Prende a rolagem ao conteúdo: não rola além do fim nem antes do início.
+pub fn clamp_scroll(view: BoardView, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+    let max_x = content_w(count, view) - viewport_w
+    let max_y = PAD * 2.0 + tile_h(view) - viewport_h
+    BoardView {
+        zoom: view.zoom
+        scroll_x: std.num.clamp<f64>(view.scroll_x, 0.0, if max_x > 0.0 { max_x } else { 0.0 })
+        scroll_y: std.num.clamp<f64>(view.scroll_y, 0.0, if max_y > 0.0 { max_y } else { 0.0 })
+    }
+}
+
+/// Roda do mouse fora da imagem: rola a prancheta (P3).
+pub fn scroll_by(view: BoardView, dx: f64, dy: f64, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+    clamp_scroll(
+        BoardView { zoom: view.zoom, scroll_x: view.scroll_x + dx, scroll_y: view.scroll_y + dy },
+        count,
+        viewport_w,
+        viewport_h,
+    )
+}
+
+/// Ctrl+roda: zoom na prancheta mantendo sob o cursor o mesmo ponto do
+/// conteúdo (P3).
+pub fn zoom_at(view: BoardView, factor: f64, cx: f64, cy: f64, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+    let zoom = BoardView.clamped_zoom(view.zoom * factor)
+    let ratio = if view.zoom > 0.0 { zoom / view.zoom } else { 1.0 }
+    let moved = BoardView {
+        zoom
+        scroll_x: (view.scroll_x + cx) * ratio - cx
+        scroll_y: (view.scroll_y + cy) * ratio - cy
+    }
+    clamp_scroll(moved, count, viewport_w, viewport_h)
+}
+
+/// Ctrl+0: enquadra todos os blocos na vista — o maior zoom em que a
+/// fileira inteira cabe, sem rolagem.
+pub fn fit_view(count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+    if count == 0u64 || viewport_w <= 0.0 || viewport_h <= 0.0 {
+        return BoardView.new()
+    }
+    let gaps = GAP * (count - 1u64).to_f64()
+    let by_w = (viewport_w - PAD * 2.0 - gaps) / (TILE_W * count.to_f64())
+    let by_h = (viewport_h - PAD * 2.0) / TILE_H
+    let zoom = std.num.clamp<f64>(std.num.min<f64>(by_w, by_h), FIT_MIN_ZOOM, 1.0)
+    BoardView { zoom, scroll_x: 0.0, scroll_y: 0.0 }
+}
+
+/// HERANÇA P2: o bloco novo nasce do ativo com moldura (proporção e modo
+/// de escala), preenchimento, borda e exportação herdados; recorte,
+/// trecho, waifu2x, nitidez, velocidade e edições de quadro começam
+/// limpos. O retângulo do recorte é refeito pelo `Doc.normalize` da
+/// origem nova, quando o primeiro quadro chega.
+pub fn inherited_doc(active: mudae_crop.core.Doc) -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = active.ratio
+    doc.crop.mode = active.crop.mode
+    doc.pad_color = active.pad_color
+    doc.border = active.border
+    doc.out = active.out
+    doc
+}
+
+/// Selos sobre o bloco (P7), um por vez, por prioridade.
+@derive(Copy, Eq, Show)
+pub enum Badge {
+    Failed
+    Queued
+    Uploaded
+    Large
+}
+
+/// Decide o selo do bloco: falhou vence; depois enviado, grande e, por
+/// último, o que está na fila (importando ou aguardando envio).
+pub fn badge_for(failed: bool, queued: bool, uploaded: bool, source_pixels: u64) -> Option<Badge> {
+    if failed {
+        return .Some(Badge.Failed)
+    }
+    if uploaded {
+        return .Some(Badge.Uploaded)
+    }
+    if source_pixels >= LARGE_PIXELS {
+        return .Some(Badge.Large)
+    }
+    if queued {
+        return .Some(Badge.Queued)
+    }
+    .None
+}
+
+/// Próximo ativo com `delta` (±1 no Ctrl+Tab), preso nas pontas; sem
+/// blocos, fica em 0.
+pub fn next_active(active: u64, count: u64, delta: i64) -> u64 {
+    if count == 0u64 {
+        return 0u64
+    }
+    let last = count - 1u64
+    let cur = if active > last { last } else { active }
+    if delta < 0i64 {
+        if cur == 0u64 { 0u64 } else { cur - 1u64 }
+    } else if cur >= last {
+        last
+    } else {
+        cur + 1u64
+    }
+}
+
+/// Ativo válido para `count` blocos: o índice pedido ou o último, se o
+/// pedido passou do fim (remover o último, desfazer).
+pub fn clamp_active(active: u64, count: u64) -> u64 {
+    if count == 0u64 {
+        0u64
+    } else if active >= count {
+        count - 1u64
+    } else {
+        active
+    }
+}

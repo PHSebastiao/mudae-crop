@@ -1,0 +1,258 @@
+/// Testes da prancheta de vários blocos (issue #54) sem janela: vista
+/// (zoom/rolagem/enquadrar), herança P2, ativo, virtualização de textura
+/// por visibilidade, selos P7 e Add/Remove como passos do histórico.
+namespace mudae_crop.board_tests
+
+priv fn done_outcome(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w,
+        src_h,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    }
+}
+
+priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/bloco-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen, 450u32, 700u32))
+        i += 1u64
+    }
+    s
+}
+
+test "vista: enquadrar mostra todos, rolar esconde o começo, zoom aproxima" {
+    let view = mudae_crop.board.BoardView.new()
+    // A 1200 de largura cabem três blocos a zoom 1 (270+24 de passo).
+    let vis = mudae_crop.board.visible_indices(3u64, view, 1000.0, 800.0)
+    assert vis.len() == 3u64
+    // Ctrl+0: a fileira inteira cabe numa vista estreita.
+    let fit = mudae_crop.board.fit_view(6u64, 500.0, 700.0)
+    assert mudae_crop.board.visible_indices(6u64, fit, 500.0, 700.0).len() == 6u64
+    assert fit.scroll_x == 0.0 && fit.scroll_y == 0.0
+    assert fit.zoom < 1.0
+    // Rolagem funda: o primeiro bloco sai da tela.
+    let scrolled = mudae_crop.board.scroll_by(view, 1200.0, 0.0, 6u64, 500.0, 700.0)
+    assert !mudae_crop.board.is_visible(scrolled, 0u64, 500.0, 700.0)
+    // Zoom no cursor: a posição da rolagem acompanha o fator.
+    let zoomed = mudae_crop.board.zoom_at(view, 2.0, 100.0, 100.0, 6u64, 500.0, 700.0)
+    assert zoomed.zoom == 2.0
+    assert zoomed.scroll_x == 100.0
+    // Zoom preso nos limites.
+    let maxed = mudae_crop.board.zoom_at(view, 100.0, 0.0, 0.0, 6u64, 500.0, 700.0)
+    assert maxed.zoom == mudae_crop.board.MAX_ZOOM
+}
+
+test "ativo: próximo/anterior prendem nas pontas e a troca segue o foco" {
+    assert mudae_crop.board.next_active(0u64, 3u64, 1i64) == 1u64
+    assert mudae_crop.board.next_active(2u64, 3u64, 1i64) == 2u64
+    assert mudae_crop.board.next_active(0u64, 3u64, -1i64) == 0u64
+    assert mudae_crop.board.next_active(0u64, 0u64, 1i64) == 0u64
+    assert mudae_crop.board.clamp_active(9u64, 3u64) == 2u64
+    let s = ready_state_with(3u64)
+    // O bloco novo vira o ativo.
+    assert s.active == 2u64
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert s.active == 0u64
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    // Índice fora da faixa não troca.
+    mudae_crop.app.activate_tile(mut s, 99u64)
+    assert s.active == 0u64
+}
+
+test "herança P2: moldura, preenchimento, borda e saída herdam; o resto limpa" {
+    let s = ready_state_with(1u64)
+    // Ajusta o ativo com tudo o que dá para ajustar num Doc.
+    s.tiles[0u64].doc.ratio = .Square
+    s.tiles[0u64].doc.crop.mode = .Pad
+    s.tiles[0u64].doc.pad_color = mudae_crop.core.Rgb { r: 12u8, g: 34u8, b: 56u8 }
+    s.tiles[0u64].doc.border = mudae_crop.core.Border {
+        color: mudae_crop.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+        width: 5u32
+    }
+    s.tiles[0u64].doc.out = .Card { scale: 2u8 }
+    s.tiles[0u64].doc.sharpness = 80u8
+    s.tiles[0u64].doc.upscale = mudae_crop.core.Upscale { enabled: true, denoise: 3u8, scale: 4u8 }
+    s.tiles[0u64].doc.speed = mudae_crop.core.Speed { percent: 200u16 }
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/herdeiro.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen, 800u32, 800u32))
+    let heir = mudae_crop.app.active_tile(s)
+    match heir {
+        .Some(tile) => {
+            // Herdados do ativo:
+            assert tile.doc.ratio == .Square
+            assert tile.doc.crop.mode == .Pad
+            assert tile.doc.pad_color == mudae_crop.core.Rgb { r: 12u8, g: 34u8, b: 56u8 }
+            assert tile.doc.border.width == 5u32
+            assert tile.doc.border.color == mudae_crop.core.Rgb { r: 200u8, g: 100u8, b: 50u8 }
+            assert tile.doc.out == .Card { scale: 2u8 }
+            // Limpos:
+            assert tile.doc.sharpness == 0u8
+            assert !tile.doc.upscale.enabled
+            assert tile.doc.speed.percent == 100u16
+            assert tile.doc.trim is .None
+            assert tile.doc.frame_edits.is_empty()
+            // O recorte nasceu da origem nova, normalizado.
+            assert tile.doc.crop.rect.is_valid()
+            assert tile.doc.crop.quarter_turns == 0u8
+        },
+        .None => assert false,
+    }
+}
+
+test "virtualização: só o visível segura textura; fora da vista ela é liberada" {
+    let s = ready_state_with(3u64)
+    // Vista estreita conhecida: cabem o primeiro e meio do segundo.
+    s.viewport_w = 600.0
+    assert mudae_crop.app.tile_texture_visible(s, 0u64)
+    assert !mudae_crop.app.tile_texture_visible(s, 2u64)
+    // Sobem texturas nos três slots do primeiro (como o laço faria) e o
+    // segundo também as recebe estando visível; o terceiro, não.
+    let t0 = mudae_crop.app.tile_at(s, 0u64)
+    match t0 {
+        .Some(tile) => {
+            let slot = mudae_crop.app.next_tex_slot(tile)
+            assert mudae_crop.app.mark_texture_uploaded_for(
+                mut s, tile.generation, slot, ui.ImageId.external(ui.ExternalSlot { raw: 7u32 }))
+        },
+        .None => assert false,
+    }
+    // Rolou até o fim: o primeiro sai da vista e a decisão de liberação
+    // consulta a vista corrente.
+    let (vw, vh) = mudae_crop.app.board_viewport_pt(s, s.viewport_w, s.viewport_h)
+    s.board_view = mudae_crop.board.scroll_by(s.board_view, 2000.0, 0.0, 3u64, vw.to_f64(), vh.to_f64())
+    assert !mudae_crop.app.tile_texture_visible(s, 0u64)
+    assert mudae_crop.app.tile_texture_visible(s, 2u64)
+    let ids: Vec<ui.ImageId> = []
+    let ids = mudae_crop.app.release_tile_textures(mut s, 0u64, ids)
+    assert ids.len() == 1u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => {
+            assert !tile.has_texture
+            // Os pixels ficam onde estão: a prévia continua no bloco.
+            assert tile.preview_w == 270u32
+            assert !tile.preview_pixels.is_empty()
+        },
+        .None => assert false,
+    }
+}
+
+test "selos P7: falhou, na fila, enviado e grande por prioridade" {
+    let s = ready_state_with(1u64)
+    // Pronto e pequeno: sem selo.
+    assert mudae_crop.app.tile_badge(s, 0u64) is .None
+    // Importando sem despacho: na fila.
+    let gen2 = mudae_crop.app.begin_import_path(mut s, "/fotos/fila.png")
+    let _ = gen2
+    assert mudae_crop.app.tile_badge(s, 1u64) == .Some(mudae_crop.board.Badge.Queued)
+    // Falha de importação: falhou vence a fila.
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => {
+            let g = tile.generation
+            assert mudae_crop.app.apply_import_outcome(mut s, .Failed {
+                generation: g,
+                error: .Corrupt,
+                detail: "",
+                link_error: .None,
+            })
+        },
+        .None => assert false,
+    }
+    assert mudae_crop.app.tile_badge(s, 1u64) == .Some(mudae_crop.board.Badge.Failed)
+    // Origem de 12 megapixels: grande.
+    let gen3 = mudae_crop.app.begin_import_path(mut s, "/fotos/gigante.jpg")
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen3, 4000u32, 3000u32))
+    assert mudae_crop.app.tile_badge(s, 2u64) == .Some(mudae_crop.board.Badge.Large)
+    // Enviado vence o grande.
+    s.tiles[2u64].upload_state = 2u8
+    assert mudae_crop.app.tile_badge(s, 2u64) == .Some(mudae_crop.board.Badge.Uploaded)
+}
+
+test "histórico: Add e Remove são passos; desfazer devolve o bloco com o Doc" {
+    let s = ready_state_with(2u64)
+    // Dois Adds registrados ao abrir os blocos.
+    assert s.history.undo_len() == 2u64
+    // Marca o ativo (bloco-1) com uma borda própria antes de remover.
+    s.tiles[1u64].doc.border.width = 9u32
+    assert mudae_crop.app.remove_tile_recorded(mut s, 1u64)
+    assert s.tiles.len() == 1u64
+    assert s.history.undo_len() == 3u64
+    // Ctrl+Z devolve o bloco removido, com os pixels e o Doc da remoção.
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 2u64
+    match mudae_crop.app.tile_at(s, 1u64) {
+        .Some(tile) => {
+            assert tile.name == "bloco-1.png"
+            assert tile.doc.border.width == 9u32
+            assert tile.preview_w == 270u32
+            assert !tile.preview_pixels.is_empty()
+        },
+        .None => assert false,
+    }
+    // Refazer remove de novo; desfazer duas vezes volta ao começo.
+    assert mudae_crop.app.redo_board(mut s)
+    assert s.tiles.len() == 1u64
+    assert mudae_crop.app.undo_board(mut s)
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 1u64
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+}
+
+test "histórico: desfazer um Add tira o bloco e o ativo desliza" {
+    let s = ready_state_with(2u64)
+    assert mudae_crop.app.undo_board(mut s)
+    assert s.tiles.len() == 1u64
+    assert s.active == 0u64
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+}
+
+test "reordenar pelo gancho é um passo só e desfaz" {
+    let s = ready_state_with(3u64)
+    assert mudae_crop.app.reorder_tile_recorded(mut s, 0u64, 2u64)
+    match mudae_crop.app.tile_at(s, 2u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+    assert mudae_crop.app.undo_board(mut s)
+    match mudae_crop.app.tile_at(s, 0u64) {
+        .Some(tile) => assert tile.name == "bloco-0.png",
+        .None => assert false,
+    }
+}
+
+test "janela estreita: coluna vira ícones e o ícone abre o painel (spec §12)" {
+    let s = ready_state_with(1u64)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1000.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let icons = ui.key("root").child("stage").child("left-icons")
+    assert ui.Scene.rect_of(w, icons) is .Some(_)
+    let panel = ui.key("root").child("stage").child("left-panel")
+    assert ui.Scene.rect_of(w, panel) is .None
+    // Abrir o painel pelo ícone o desenha ao lado dos ícones.
+    s.left_open = true
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1000.0, 800.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
+    assert ui.Scene.rect_of(w2, panel) is .Some(_)
+    // E a área da prancheta desconta ícones + painel aberto.
+    let (vw, _) = mudae_crop.app.board_viewport_pt(s, 1000.0, 800.0)
+    assert vw == 1000.0 - mudae_crop.board.LEFT_ICONS_W - mudae_crop.board.LEFT_W
+}

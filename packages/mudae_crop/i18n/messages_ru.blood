@@ -662,5 +662,10 @@ priv fn ru(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Когда изображение будет готово, здесь появятся рамка и палитра.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Отменить",
+        .BoardRedoLabel => "Повторить",
+        .BoardFitLabel => "Вписать всё",
+        .BoardRemoveLabel => "Убрать",
     }
 }

@@ -662,5 +662,10 @@ priv fn es(key: Key) -> str {
         .PanelsSwatchShare => "{hex} · {percent} %",
         .PanelsSwatchShareWhite => "{hex} · —",
         .PanelsUnavailable => "Con una imagen lista, el borde y la paleta estarán aquí.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Deshacer",
+        .BoardRedoLabel => "Rehacer",
+        .BoardFitLabel => "Encuadrar todo",
+        .BoardRemoveLabel => "Quitar",
     }
 }

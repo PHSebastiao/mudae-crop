@@ -70,10 +70,8 @@ priv fn placeholder_anim() -> mudae_crop.app.AnimTile {
 }
 
 priv fn anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
-    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
-    match taken {
+    match mudae_crop.app.active_tile(s) {
         .Some(tile) => {
-            let tile = tile
             let out: mudae_crop.app.AnimTile = match tile.anim {
                 .Some(anim) => anim.clone(),
                 .None => placeholder_anim(),
@@ -81,7 +79,6 @@ priv fn anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
             if !(tile.anim is .Some(_)) {
                 assert false
             }
-            s.tile = .Some(tile)
             out
         },
         .None => {
@@ -100,7 +97,7 @@ test "índice do GIF vira bloco animado com o primeiro quadro no cache" {
     assert anim.displayed_frame == 0u32
     assert anim.cache.contains(0u32)
     assert !anim.player.playing
-    let tile = match s.tile {
+    let tile = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile,
         .None => {
             assert false
@@ -121,7 +118,7 @@ test "o relógio pula quadros: atrasou 250 ms e a tela já está no quadro 2" {
     assert mudae_crop.app.anim_advance(mut s, 250u64)
     let anim = anim_of(mut s)
     assert anim.displayed_frame == 2u32
-    let tile = match s.tile {
+    let tile = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile,
         .None => {
             assert false
@@ -225,7 +222,7 @@ test "bloco animado desenha a linha do tempo com contagem, velocidade e trecho" 
     assert text.contains("Início aqui")
     assert text.contains("Fim aqui")
     assert text.contains("ver painel de quadros")
-    let stage = ui.key("root").child("stage").child("tile")
+    let stage = ui.key("root").child("stage").child("board").child("board-row").child("tile-0")
     assert ui.Scene.rect_of(w, stage.child("timeline")) is .Some(_)
     assert ui.Scene.rect_of(w, stage.child("timeline").child("timeline-main").child("timeline-bar")) is .Some(_)
 }
