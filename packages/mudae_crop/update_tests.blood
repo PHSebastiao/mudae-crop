@@ -1,0 +1,123 @@
+/// Testes do aviso de versão nova (issue #68, spec §14/S4): parse do
+/// `tag_name`, comparação de versões, decisão pura (atual, disponível,
+/// pulada, falha) e o fluxo de mensagens do app — checar pede uma vez,
+/// aplicar o bilhete certo muda o estado, abrir a página só guarda o
+/// link para a `Shelf`, e pular grava a versão nas configurações. Sem
+/// rede: o `Http` aqui é camada falsa com corpo gravado.
+namespace mudae_crop.update_tests
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+test "parse_latest_version: extrai o tag_name e normaliza o v" {
+    let body: str = "{\"tag_name\":\"v0.4.1\",\"name\":\"Mudae Crop 0.4.1\"}"
+    assert mudae_crop.update.parse_latest_version(body) == .Some("0.4.1")
+    let spaced: str = "{ \"tag_name\" :  \"1.2.3\" , \"id\": 1 }"
+    assert mudae_crop.update.parse_latest_version(spaced) == .Some("1.2.3")
+    assert mudae_crop.update.parse_latest_version("{\"name\":\"sem tag\"}") == .None
+    assert mudae_crop.update.parse_latest_version("") == .None
+    assert mudae_crop.update.parse_latest_version("{\"tag_name\":\"\"}") == .None
+}
+
+test "compare_versions: numérico por pontos, ausente vale zero" {
+    assert mudae_crop.update.compare_versions("0.4.1", "0.4.1") == 0i64
+    assert mudae_crop.update.compare_versions("0.5.0", "0.4.9") == 1i64
+    assert mudae_crop.update.compare_versions("0.4.9", "0.5.0") == -1i64
+    assert mudae_crop.update.compare_versions("1.2", "1.2.0") == 0i64
+    assert mudae_crop.update.compare_versions("1.10.0", "1.9.9") == 1i64
+    assert mudae_crop.update.compare_versions("v2.0", "1.9.9") == 1i64
+    assert mudae_crop.update.is_newer_version("0.2.0", "0.1.0")
+    assert !mudae_crop.update.is_newer_version("0.1.0", "0.1.0")
+    assert !mudae_crop.update.is_newer_version("0.0.9", "0.1.0")
+}
+
+test "decide: disponível, atual, pulada respeitada ou ignorada, falha" {
+    let cur: str = mudae_crop.VERSION.clone()
+    let newer: str = mudae_crop.update.normalize_version("v9.9.9")
+    let avail = mudae_crop.update.decide_update_status(.Some(newer.clone()), cur.clone(), "", true)
+    assert avail is .Available
+    let same = mudae_crop.update.decide_update_status(.Some(cur.clone()), cur.clone(), "", true)
+    assert same is .Current
+    let skipped = mudae_crop.update.decide_update_status(.Some(newer.clone()), cur.clone(), newer.clone(), true)
+    assert skipped is .Current
+    let manual = mudae_crop.update.decide_update_status(.Some(newer.clone()), cur.clone(), newer.clone(), false)
+    assert manual is .Available
+    let failed = mudae_crop.update.decide_update_status(.None, cur.clone(), "", true)
+    assert failed is .Failed
+}
+
+test "página da release: só a nossa URL com a tag v<versão>" {
+    assert mudae_crop.update.release_page_for("0.4.1") == "https://github.com/PHSebastiao/mudae-crop/releases/tag/v0.4.1"
+    assert mudae_crop.update.release_page_for("v0.4.1") == "https://github.com/PHSebastiao/mudae-crop/releases/tag/v0.4.1"
+    assert mudae_crop.update.release_page_for("") == "https://github.com/PHSebastiao/mudae-crop/releases"
+    assert mudae_crop.update.releases_page() == "https://github.com/PHSebastiao/mudae-crop/releases"
+}
+
+test "checagem: o botão marca Checking uma vez e pede o voo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert s.update_status is .Idle
+    assert !s.update_check_requested
+    send(mut s, .CheckUpdate)
+    assert s.update_status is .Checking
+    assert s.update_check_requested
+    // Segundo clique com a busca em voo não empilha outro pedido.
+    s.update_check_requested = false
+    send(mut s, .CheckUpdate)
+    assert s.update_status is .Checking
+    assert !s.update_check_requested
+}
+
+test "aplicar o outcome: bilhete certo decide, vencido é ignorado" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    send(mut s, .CheckUpdate)
+    s.update_pending_seq = 7u64
+    let stale = mudae_crop.app.UpdateOutcome { seq: 6u64, latest: .Some("9.9.9") }
+    assert !mudae_crop.app.apply_update_outcome(mut s, stale)
+    assert s.update_status is .Checking
+    let fresh = mudae_crop.app.UpdateOutcome { seq: 7u64, latest: .Some("9.9.9") }
+    assert mudae_crop.app.apply_update_outcome(mut s, fresh)
+    assert s.update_pending_seq == 0u64
+    match s.update_status {
+        .Available { version } => assert version == "9.9.9",
+        .Idle | .Checking | .Current | .Failed => assert false,
+    }
+    assert mudae_crop.app.update_status_text(s).contains("9.9.9")
+}
+
+test "falha de busca vira Failed, e pular grava a versão e volta ao Idle" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.update_pending_seq = 3u64
+    let failed = mudae_crop.app.UpdateOutcome { seq: 3u64, latest: .None }
+    assert mudae_crop.app.apply_update_outcome(mut s, failed)
+    assert s.update_status is .Failed
+    // Abrir a página sem versão anunciada não faz nada.
+    send(mut s, .OpenReleasePage)
+    assert s.update_open_link == ""
+
+    s.update_pending_seq = 4u64
+    let avail = mudae_crop.app.UpdateOutcome { seq: 4u64, latest: .Some("v9.9.9") }
+    assert mudae_crop.app.apply_update_outcome(mut s, avail)
+    assert s.update_status is .Available
+    send(mut s, .OpenReleasePage)
+    assert s.update_open_link == "https://github.com/PHSebastiao/mudae-crop/releases/tag/v9.9.9"
+    send(mut s, .SkipUpdateVersion)
+    assert s.core_settings.skipped_update_version == "9.9.9"
+    assert s.settings_save_requested
+    assert s.update_status is .Idle
+}
+
+test "painel de configurações desenha a seção de atualizações" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.update_pending_seq = 1u64
+    let outcome = mudae_crop.app.UpdateOutcome { seq: 1u64, latest: .Some("9.9.9") }
+    let _ = mudae_crop.app.apply_update_outcome(mut s, outcome)
+    send(mut s, .OpenSettings)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    assert s.settings_open
+}

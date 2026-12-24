@@ -1,0 +1,202 @@
+name: Pacote Windows (issue #68)
+
+# Pacote do Windows (spec §3 S5, §13, §14): compila o mudae_crop.exe com
+# o Blood pinado (mesmo artefato do CI, run 51462803539) e gera, para
+# cada variante, zip portátil e instalador NSIS:
+#   - basic: waifu2x, sem ffmpeg (origem de vídeo desligada);
+#   - full:  waifu2x + ffmpeg/ffprobe LGPL pinados por SHA-256.
+# Os artefatos do run são a entrega desta issue (nenhum release é
+# publicado aqui).
+on:
+  # O dispatch manual exige o workflow na branch default; o push restrito
+  # à branch deste ticket permite disparar da própria branch (G1 fez o
+  # mesmo molde com blood-g1). Após o merge na blood-rewrite este push
+  # não dispara mais nada — volta a ser só dispatch manual.
+  push:
+    branches:
+      - blood-pkgwin
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
+        required: false
+        default: '0.1.0'
+      blood_g1_run_id:
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-windows-x86_64 (padrão: 51462803539)'
+        required: false
+        default: '51462803539'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: package-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51462803539' }}
+  PACKAGE_VERSION: ${{ inputs.version || '0.1.0' }}
+
+jobs:
+  package:
+    name: Windows (build, zip, instalador)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download pinned Blood compiler from toolchain artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: blood-windows-x86_64
+          run-id: ${{ env.BLOOD_G1_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blood-win
+
+      - name: Verify pinned Blood compiler and prepare LLVM path
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pins = @{}
+          foreach ($raw in [System.IO.File]::ReadAllLines((Join-Path (Get-Location) 'toolchain/blood/versions.env'))) {
+            $line = $raw.Trim()
+            if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+            $eq = $line.IndexOf('=')
+            if ($eq -lt 1) { continue }
+            $pins[$line.Substring(0, $eq).Trim()] = $line.Substring($eq + 1).Trim()
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'blood-win'
+          $blood = Join-Path $dir 'blood.exe'
+          if (-not (Test-Path -LiteralPath $blood -PathType Leaf)) { throw "blood.exe missing in artifact at $dir" }
+          $info = Get-Content -LiteralPath (Join-Path $dir 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+          if ($info.blood_version -ne $pins['BLOOD_VERSION']) { throw "blood_version mismatch" }
+          if ($info.blood_commit -ne $pins['BLOOD_COMMIT']) { throw "blood_commit mismatch" }
+          if ($info.target -ne 'x86_64-pc-windows-msvc') { throw "artifact target is $($info.target)" }
+          $sha = (Get-FileHash -LiteralPath $blood -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne $info.blood_exe_sha256) { throw "blood.exe SHA-256 mismatch" }
+          $version = (& $blood --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed" }
+          Write-Host "blood.exe: $version (SHA-256 $sha)"
+          "BLOOD_VERSION=$($pins['BLOOD_VERSION'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_COMMIT=$($pins['BLOOD_COMMIT'])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (Test-Path -LiteralPath 'C:\Program Files\LLVM\bin\clang.exe') {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) { throw "clang not found on PATH; Blood needs Clang 16+" }
+          if (-not (Get-Command lld-link -ErrorAction SilentlyContinue)) { throw "lld-link not found on PATH; Blood needs LLVM lld-link" }
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Fetch pinned Blood package dependencies
+        run: blood pkg fetch
+
+      - name: blood check, test and lint
+        run: |
+          blood check
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed" }
+          blood test
+          if ($LASTEXITCODE -ne 0) { throw "blood test failed" }
+          blood lint
+          if ($LASTEXITCODE -ne 0) { throw "blood lint failed" }
+
+      - name: blood build and smoke-run
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'mudae_crop.exe'
+          & blood build mudae_crop.main -o $exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed (exit $LASTEXITCODE)" }
+          $ver = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "smoke run failed (exit $LASTEXITCODE)" }
+          $expected = "mudae_crop $env:PACKAGE_VERSION"
+          if ($ver -ne $expected) { throw "exe reports '$ver', expected '$expected'" }
+          node bench/verify-corpus.mjs $exe
+          if ($LASTEXITCODE -ne 0) { throw "corpus verification failed (exit $LASTEXITCODE)" }
+          Get-Item -LiteralPath $exe | Format-List Name,Length
+
+      - name: Install NSIS
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed (exit $LASTEXITCODE)" }
+          $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $makensis)) { throw "makensis.exe not found after choco install" }
+          Write-Host "makensis found: $makensis"
+
+      - name: Build packages (zip + instalador, basic e full)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./packaging/package-windows.ps1 `
+            -ExePath (Join-Path $env:RUNNER_TEMP 'mudae_crop.exe') `
+            -Version $env:PACKAGE_VERSION `
+            -OutDir (Join-Path $env:RUNNER_TEMP 'pkg-out') `
+            -WorkDir (Join-Path $env:RUNNER_TEMP 'pkg-work') `
+            -BloodVersion $env:BLOOD_VERSION `
+            -BloodCommit $env:BLOOD_COMMIT `
+            -GitSha ${{ github.sha }} `
+            -RunId ${{ github.run_id }}
+
+      - name: Smoke-test the basic zip and the full installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'pkg-out'
+          Get-ChildItem -LiteralPath $out | Format-Table Name, Length
+          # zip basic: extrai, confere o conteúdo essencial e roda o exe
+          $zipDir = Join-Path $env:RUNNER_TEMP 'smoke-zip'
+          Expand-Archive -LiteralPath (Join-Path $out "mudae_crop-$env:PACKAGE_VERSION-windows-basic.zip") `
+            -DestinationPath $zipDir -Force
+          foreach ($rel in @('mudae_crop.exe', 'waifu2x-ncnn-vulkan.exe', 'models-cunet',
+                            'licenses\THIRD-PARTY-NOTICES.txt', 'licenses\waifu2x-ncnn-vulkan-MIT.txt',
+                            'BUILD-INFO.json')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $zipDir $rel))) { throw "basic zip missing $rel" }
+          }
+          if (Test-Path -LiteralPath (Join-Path $zipDir 'ffmpeg.exe')) { throw "basic zip must not carry ffmpeg.exe" }
+          & (Join-Path $zipDir 'mudae_crop.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw "extracted mudae_crop.exe --version failed" }
+          # instalador full: instala silencioso, confere o ffmpeg pinado no
+          # disco, roda o exe e desinstala silencioso
+          $setup = Join-Path $out "mudae_crop-$env:PACKAGE_VERSION-windows-full-setup.exe"
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Mudae Crop'
+          if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
+          foreach ($rel in @('mudae_crop.exe', 'ffmpeg.exe', 'ffprobe.exe', 'waifu2x-ncnn-vulkan.exe', 'uninstall.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installDir $rel))) { throw "installed tree missing $rel" }
+          }
+          & (Join-Path $installDir 'mudae_crop.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw "installed mudae_crop.exe --version failed" }
+          $up = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($up.ExitCode -ne 0) { throw "uninstaller exited with $($up.ExitCode)" }
+          if (Test-Path -LiteralPath $installDir) { throw "install dir remained after uninstall" }
+          Write-Host "smoke ok: zip basic extrai e roda; instalador full instala, roda e desinstala"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: mudae-crop-windows-${{ env.PACKAGE_VERSION }}
+          path: ${{ runner.temp }}/pkg-out
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo "### Pacote Windows $PACKAGE_VERSION"
+            echo ""
+            echo "- Blood: $BLOOD_VERSION ($BLOOD_COMMIT), artefato do run $BLOOD_G1_RUN_ID"
+            echo "- Artefato do run: \`mudae-crop-windows-$PACKAGE_VERSION\` (zip + instalador, basic e full, + SHA256SUMS.txt)"
+            echo "- Auxiliares conferidos por SHA-256 no empacotamento e em execução (packaging/auxiliaries.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$RUNNER_TEMP/pkg-out"
+          cat "$RUNNER_TEMP/pkg-out/SHA256SUMS.txt"

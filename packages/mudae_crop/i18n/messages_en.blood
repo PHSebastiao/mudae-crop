@@ -74,7 +74,7 @@ priv fn en(key: Key) -> str {
         .SettingsUpdates => "Updates",
         .SettingsCheckUpdateAria => "Check for updates",
         .SettingsCheckUpdateTitle => "Check for updates",
-        .SettingsUpdateHint => "The check runs when the app opens; a skipped version only comes back through the button beside it.",
+        .SettingsUpdateHint => "Checking runs only when you press the button. Nothing is downloaded or installed: a new version only opens its release page in the browser.",
         .SettingsEscCloses => "Esc closes",
         .PrivacyHidden => "Hidden",
         .PrivacyPublic => "Public",
@@ -752,5 +752,8 @@ priv fn en(key: Key) -> str {
         .HistoryUploadTag => "Upload",
         .HistoryExportTag => "Export",
         .HistoryNoPreview => "no preview",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "Open release page",
+        .UpdateSkipVersion => "Skip this version",
     }
 }

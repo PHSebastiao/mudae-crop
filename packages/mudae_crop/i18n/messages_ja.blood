@@ -74,7 +74,7 @@ priv fn ja(key: Key) -> str {
         .SettingsUpdates => "アップデート",
         .SettingsCheckUpdateAria => "アップデートを確認",
         .SettingsCheckUpdateTitle => "アップデートを確認",
-        .SettingsUpdateHint => "確認はアプリ起動時に 1 回行います。スキップしたバージョンは隣のボタンからのみ再表示されます。",
+        .SettingsUpdateHint => "確認はボタンを押したときだけ行います。何もダウンロードもインストールもしません。新しいバージョンはリリースページをブラウザで開くだけです。",
         .SettingsEscCloses => "Esc で閉じる",
         .PrivacyHidden => "非公開",
         .PrivacyPublic => "公開",
@@ -752,5 +752,8 @@ priv fn ja(key: Key) -> str {
         .HistoryUploadTag => "送信",
         .HistoryExportTag => "書き出し",
         .HistoryNoPreview => "プレビューなし",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "リリースページを開く",
+        .UpdateSkipVersion => "このバージョンをスキップ",
     }
 }

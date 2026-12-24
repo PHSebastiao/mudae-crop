@@ -756,6 +756,9 @@ pub enum Key {
     HistoryUploadTag,
     HistoryExportTag,
     HistoryNoPreview,
+    // --- aviso de versão nova (issue #68) ---
+    UpdateOpenReleasePage,
+    UpdateSkipVersion,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1511,5 +1514,8 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.HistoryUploadTag)
     keys.push(Key.HistoryExportTag)
     keys.push(Key.HistoryNoPreview)
+    // --- aviso de versão nova (issue #68) ---
+    keys.push(Key.UpdateOpenReleasePage)
+    keys.push(Key.UpdateSkipVersion)
     keys
 }

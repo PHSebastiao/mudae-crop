@@ -1,0 +1,53 @@
+/// Testes do SHA-256 puro e dos pinos de auxiliares (issue #68): vetores
+/// clássicos do FIPS 180-4 (incluindo o de 56 bytes, que exercita a
+/// fronteira do padding em dois blocos) e a conferência de arquivo pela
+/// camada de memória.
+namespace mudae_crop.os
+
+test "sha256: vetores clássicos (vazio, abc, 56 bytes)" {
+    assert sha256_hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let long: str = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    assert sha256_hex(std.bytes.of_str(long)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "sha256_matches: pino certo aprova, errado reprova, vazio é sem-pino" {
+    let abc = std.bytes.of_str("abc")
+    assert sha256_matches(abc.view_of(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert !sha256_matches(abc.view_of(), "0000000000000000000000000000000000000000000000000000000000000000")
+    assert sha256_matches(abc.view_of(), "")
+}
+
+test "arquivo: confere o pino pelo conteúdo; ilegível reprova com pino" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/ferramenta.exe", std.bytes.of_str("abc"))?
+        assert file_sha256_ok("/ferramenta.exe", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert !file_sha256_ok("/ferramenta.exe", "0000000000000000000000000000000000000000000000000000000000000000")
+        assert !file_sha256_ok("/nao-existe.exe", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert file_sha256_ok("/nao-existe.exe", "")
+    }
+}
+
+test "pinos dos auxiliares: formato de SHA-256 (64 hex minúsculos)" {
+    for pin in [WAIFU2X_EXE_SHA256, FFMPEG_EXE_SHA256, FFPROBE_EXE_SHA256] {
+        assert pin.len() == 64u64
+        for ch in pin.chars() {
+            let ok = (ch >= 48u32 && ch <= 57u32) || (ch >= 97u32 && ch <= 102u32)
+            assert ok
+        }
+    }
+    assert WAIFU2X_EXE_SHA256 != FFMPEG_EXE_SHA256
+    assert FFMPEG_EXE_SHA256 != FFPROBE_EXE_SHA256
+}
+
+test "candidata: nome puro é PATH da pessoa; caminho ausente não bloqueia" {
+    provide { std.sys.MemFs } {
+        assert auxiliary_candidate_ok("waifu2x-ncnn-vulkan", "waifu2x")
+        assert auxiliary_candidate_ok("/pacote/waifu2x-ncnn-vulkan.exe", "waifu2x")
+        std.sys.Fs.write("/waifu2x-ncnn-vulkan.exe", std.bytes.of_str("adulterado"))?
+        assert !auxiliary_candidate_ok("/waifu2x-ncnn-vulkan.exe", "waifu2x")
+        assert is_path_program("/pacote/x.exe")
+        assert is_path_program("C:\\pacote\\x.exe")
+        assert !is_path_program("ffmpeg")
+    }
+}
