@@ -674,6 +674,11 @@ pub enum Key {
     OptimizePanelNoTarget,
     OptimizePanelShowBefore,
     OptimizePanelShowAfter,
+    // --- vídeo como origem (issue #53) ---
+    VideoMissingTool,
+    VideoFailed,
+    VideoFpsLabel,
+    VideoFpsValue,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1347,5 +1352,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.OptimizePanelNoTarget)
     keys.push(Key.OptimizePanelShowBefore)
     keys.push(Key.OptimizePanelShowAfter)
+    // --- vídeo como origem (issue #53) ---
+    keys.push(Key.VideoMissingTool)
+    keys.push(Key.VideoFailed)
+    keys.push(Key.VideoFpsLabel)
+    keys.push(Key.VideoFpsValue)
     keys
 }

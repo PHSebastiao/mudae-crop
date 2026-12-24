@@ -66,6 +66,14 @@ priv fn placeholder_anim() -> mudae_crop.app.AnimTile {
         pending: [],
         worker_started: false,
         anchored: false,
+        is_video: false,
+        fps_milli: 0u32,
+        source_fps_milli: 0u32,
+        duration_ms: 0u64,
+        start_ms: 0u64,
+        video_path: "",
+        ffmpeg: "",
+        ffprobe: "",
     }
 }
 
@@ -241,4 +249,135 @@ test "pedido pendente sai da fila quando o quadro chega" {
     assert !anim.pending.contains(1u32)
     assert anim.cache.contains(1u32)
     assert mudae_crop.app.anim_next_request(mut s) is .Some(2u32)
+}
+
+priv fn video_done(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Mp4,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 3u8),
+        source_pixels: Vec.filled(64u64, 3u8),
+    }
+}
+
+priv fn video_ready(generation: u64) -> mudae_crop.app.ImportOutcome {
+    let merged: Vec<mudae_crop.anim.MergedInfo> = []
+    let i: u32 = 0u32
+    while i < 60u32 {
+        merged.push(mudae_crop.anim.MergedInfo { delay_ms: 30u32, source_start: i, source_count: 1u32 })
+        i += 1u32
+    }
+    .VideoReady {
+        generation,
+        merged,
+        fps_milli: 30000u32,
+        source_fps_milli: 30000u32,
+        duration_ms: 2000u64,
+        start_ms: 0u64,
+        path: "/v/carta.mp4",
+        ffmpeg: "",
+        ffprobe: "",
+    }
+}
+
+priv fn ready_video_state() -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/v/carta.mp4")
+    assert mudae_crop.app.apply_import_outcome(mut s, video_done(gen))
+    assert mudae_crop.app.apply_import_outcome(mut s, video_ready(gen))
+    s
+}
+
+test "vídeo entra como origem animada, igual ao GIF" {
+    let s = ready_video_state()
+    let anim = anim_of(mut s)
+    assert anim.is_video
+    assert anim.fps_milli == 30000u32
+    assert anim.merged.len() == 60u64
+    assert anim.timeline.frame_count == 60u32
+    assert anim.video_path == "/v/carta.mp4"
+    assert anim.cache.contains(0u32)
+}
+
+test "redução de taxa remede o trecho e volta pelo degrau de cima" {
+    let s = ready_video_state()
+    mudae_crop.app.anim_step_video_fps(mut s, true, 0u64)
+    let anim = anim_of(mut s)
+    assert anim.fps_milli == 25000u32
+    assert anim.merged.len() == 50u64
+    assert anim.timeline.frame_count == 50u32
+    assert anim.displayed_frame == 0u32
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert tile.est_dirty
+    mudae_crop.app.anim_step_video_fps(mut s, false, 0u64)
+    let back = anim_of(mut s)
+    assert back.fps_milli == 30000u32
+    assert back.merged.len() == 60u64
+}
+
+priv fn arm_estimate(mut s: mudae_crop.app.State, seq: u64) {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.est_req_seq = seq
+            tile.est_in_flight = true
+            s.tile = .Some(tile)
+        },
+        .None => assert false,
+    }
+}
+
+priv fn estimate_one_frame(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
+    mudae_crop.app.ExportOutcome {
+        generation: gen,
+        seq,
+        is_file: false,
+        ok: true,
+        path: "",
+        width: 450u32,
+        height: 700u32,
+        est_kind: 1u8,
+        est_bytes: 1000u64,
+        error: .None,
+    }
+}
+
+test "estimativa do vídeo segue os quadros da taxa corrente" {
+    let s = ready_video_state()
+    let gen = s.queue.generation
+    arm_estimate(mut s, 1u64)
+    assert mudae_crop.app.apply_export_outcome(mut s, estimate_one_frame(gen, 1u64))
+    let tile = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    // 60 quadros a 30 fps: a estimativa é a do quadro vezes 60.
+    assert tile.est_bytes == 60000u64
+    assert tile.est_kind == 2u8
+    // Reduzindo para 25 fps, a mesma estimativa de quadro cai para 50.
+    mudae_crop.app.anim_step_video_fps(mut s, true, 0u64)
+    arm_estimate(mut s, 2u64)
+    assert mudae_crop.app.apply_export_outcome(mut s, estimate_one_frame(gen, 2u64))
+    let reduced = match s.tile {
+        .Some(tile) => tile,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert reduced.est_bytes == 50000u64
 }

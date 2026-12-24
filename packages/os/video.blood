@@ -1,0 +1,486 @@
+/// `VideoTool` (spec §7, issue #53): informações e quadros de vídeo pelo
+/// `ffprobe`/`ffmpeg` do sistema, atrás do mesmo molde dos outros serviços.
+///
+/// - `probe` roda o `ffprobe` pelo `Runner` e parseia a saída de texto
+///   (`width`/`height`, rotação, taxa e duração). Sem taxa confiável
+///   (0/0, ausente ou absurda), a taxa efetiva é 30 fps e `fps_reliable`
+///   diz que foi chute — a tela pode mostrar o aviso se quiser.
+/// - `decode_range` roda o `ffmpeg` lendo quadros RGBA crus da saída
+///   padrão, já reduzidos (escala + taxa de saída no filtro) e limitados
+///   ao trecho pedido: busca de entrada (`-ss` antes de `-i`) e teto de
+///   quadros (`-frames:v`). Nunca decodifica o vídeo inteiro — o chamador
+///   pede janelas (o produtor do `anim` pede a partir do ponto de
+///   retomada) e a saída é conferida contra o tamanho esperado de quadro.
+/// - Cancelamento: o `CancelToken` é conferido a cada leitura; cancelou,
+///   o processo é encerrado com `IoChild.abort` e o resto nem é lido
+///   (molde do transporte HTTP, issue #60).
+/// - Ausência: programa que nem começa a rodar vira `MissingTool` — quem
+///   chama traduz para a mensagem que explica o que instalar; o resto do
+///   app segue funcionando (só a origem de vídeo fica desligada).
+///
+/// Os programas viajam resolvidos no pedido (`VideoTools`): a pasta do
+/// app é procurada primeiro e o `PATH` depois (nome puro), mas quem
+/// resolve com ambiente e disco é a thread da janela, uma vez — a tarefa
+/// não alcança o ambiente (molde do `curl_program` da issue #60).
+namespace mudae_crop.os
+
+/// Informações de um vídeo, já na orientação de exibição (spec §7).
+pub struct VideoInfo {
+    /// Largura de exibição (codada trocada quando a rotação é 90/270).
+    pub width: u32
+    /// Altura de exibição.
+    pub height: u32
+    /// Dimensões codadas, como o `ffprobe` as reporta.
+    pub coded_width: u32
+    /// Idem, altura.
+    pub coded_height: u32
+    /// Rotação normalizada em graus: 0, 90, 180 ou 270.
+    pub rotation_deg: u32
+    /// Taxa efetiva da origem em milésimos de quadro por segundo; quando
+    /// a origem não informa taxa confiável, 30.000 (30 fps).
+    pub fps_milli: u32
+    /// `false` quando os 30 fps são o chute padrão da spec §7.
+    pub fps_reliable: bool
+    /// Duração total em milissegundos.
+    pub duration_ms: u64
+}
+
+/// Erros do `VideoTool` como códigos pequenos; a tela traduz (nunca texto
+/// cru na origem de vídeo — regra 5 do guia).
+@derive(Eq, Show)
+pub enum VideoError {
+    /// `ffprobe`/`ffmpeg` não existe (nem na pasta do app, nem no PATH).
+    MissingTool
+    /// O programa rodou e falhou, ou a saída não é o vídeo esperado.
+    Failed { message: str }
+    /// O cancelamento chegou no meio da decodificação; o processo foi
+    /// encerrado e nenhum quadro parcial é entregue.
+    Cancelled
+}
+
+/// Programas de vídeo já resolvidos: caminho absoluto ou nome para o
+/// `PATH` quando vazio é substituído pelo nome puro na camada viva.
+pub struct VideoTools {
+    pub ffmpeg: str
+    pub ffprobe: str
+}
+
+/// Pedido de decodificação de um trecho, já reduzido.
+pub struct VideoDecodeRequest {
+    pub path: str
+    pub tools: VideoTools
+    /// Início do trecho em ms, sobre o tempo da origem inteira.
+    pub start_ms: u64
+    /// Máximo de quadros de saída (depois do filtro de taxa).
+    pub max_frames: u32
+    /// Tamanho de saída de cada quadro (a exibição, já com a rotação
+    /// aplicada pelo ffmpeg); o chamador pede o que a saída precisa.
+    pub out_w: u32
+    pub out_h: u32
+    /// Taxa de saída em milésimos (já limitada a 50 fps e à redução
+    /// escolhida por quem chama); 0 pede a taxa da origem.
+    pub fps_milli: u32
+}
+
+/// Quadros decodificados de um trecho: pixels RGBA retos, um vetor por
+/// quadro, todos de `width`×`height`.
+pub struct DecodedVideoFrames {
+    pub width: u32
+    pub height: u32
+    pub frames: Vec<Vec<u8>>
+}
+
+/// Informações e quadros de vídeo (spec §7). Serviço compartilhável
+/// porque quem o usa são as tarefas da janela, como o `Http`.
+pub shareable service VideoTool {
+    fn probe(path: str, tools: VideoTools) -> VideoInfo fails { VideoError }
+    fn decode_range(req: VideoDecodeRequest, stop: mudae_crop.net.CancelToken) -> DecodedVideoFrames fails { VideoError }
+}
+
+/// Taxa padrão quando a origem não informa uma confiável (spec §7).
+pub const FALLBACK_FPS_MILLI: u32 = 30000u32
+
+/// Nome puro do programa quando o pedido não o resolveu.
+pub fn video_program(given: str, plain_name: str) -> str {
+    if given.len() > 0u64 { given.clone() } else { plain_name.clone() }
+}
+
+/// Caminho de `name` dentro da pasta do app (`""` = pasta nenhuma).
+pub fn tool_path_in_app_dir(app_dir: str, name: str) -> str {
+    if app_dir.len() == 0u64 { return name.clone() }
+    if app_dir.ends_with("/") || app_dir.ends_with("\\") {
+        "$app_dir$name".clone()
+    } else {
+        "$app_dir/$name".clone()
+    }
+}
+
+/// Resolve as ferramentas: primeiro a pasta do app (a pasta injetada por
+/// `MUDAE_CROP_APP_DIR` quando existe — o std do Blood não expõe a pasta
+/// do executável), depois o nome puro para o `PATH`. É para a thread da
+/// janela chamar uma vez, como o `resolve_curl_program`.
+pub fn resolve_video_tools() -> VideoTools needs { std.sys.Env, std.sys.Fs } {
+    let app_dir: str = match std.sys.Env.var("MUDAE_CROP_APP_DIR") {
+        .Some(value) => value,
+        .None => "",
+    }
+    VideoTools {
+        ffmpeg: resolve_one_tool(app_dir.clone(), "ffmpeg"),
+        ffprobe: resolve_one_tool(app_dir, "ffprobe"),
+    }
+}
+
+priv fn resolve_one_tool(app_dir: str, name: str) -> str needs { std.sys.Fs } {
+    if app_dir.len() > 0u64 {
+        let candidate = tool_path_in_app_dir(app_dir, name)
+        let there: bool = try {
+            std.sys.Fs.exists(candidate.clone())?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if there { return candidate }
+        let exe_candidate = tool_path_in_app_dir(app_dir.clone(), "$name.exe".clone())
+        let exe_there: bool = try {
+            std.sys.Fs.exists(exe_candidate.clone())?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if exe_there { return exe_candidate }
+    }
+    name.clone()
+}
+
+/// Argumentos do `ffprobe` da sondagem: texto chave=valor, um fluxo.
+pub fn ffprobe_args(path: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("-v")
+    args.push("error")
+    args.push("-select_streams")
+    args.push("v:0")
+    args.push("-show_entries")
+    args.push("stream=width,height,avg_frame_rate,r_frame_rate,duration:format=duration")
+    args.push("-show_entries")
+    args.push("stream_tags=rotate")
+    args.push("-show_entries")
+    args.push("stream_side_data=rotation")
+    args.push("-of")
+    args.push("default=noprint_wrappers=1")
+    args.push(path.clone())
+    args
+}
+
+/// Milissegundos como segundos decimais para o `-ss` (`1.250`).
+pub fn seconds_text(ms: u64) -> str {
+    let whole: u64 = ms / 1000u64
+    let frac: u64 = ms % 1000u64
+    if frac == 0u64 { return "$whole".clone() }
+    if frac < 10u64 { return "$whole.00$frac".clone() }
+    if frac < 100u64 { return "$whole.0$frac".clone() }
+    "$whole.$frac".clone()
+}
+
+/// Valor do filtro `fps=` a partir dos milésimos (`30`, `29.970`);
+/// zero pede 30 (quem chama já limitou a taxa; isto é só guarda).
+pub fn fps_filter_text(fps_milli: u32) -> str {
+    if fps_milli == 0u32 { return "30" }
+    seconds_text(fps_milli.to_u64())
+}
+
+priv fn video_first_line(text: str) -> Option<str> {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() > 0u64 { return .Some(trimmed.clone()) }
+    }
+    .None
+}
+
+/// Argumentos do `ffmpeg` de um trecho: busca de entrada, teto de
+/// quadros, redução de taxa/escala no próprio filtro e RGBA cru na saída.
+/// Só o trecho é decodificado, já reduzido para o pedido.
+pub fn ffmpeg_decode_args(req_path: str, start_ms: u64, max_frames: u32, out_w: u32, out_h: u32, fps_milli: u32) -> Vec<str> {
+    let chain: str = if out_w > 0u32 && out_h > 0u32 {
+        "fps=${fps_filter_text(fps_milli)},scale=$out_w:$out_h:flags=lanczos,format=rgba".clone()
+    } else {
+        "fps=${fps_filter_text(fps_milli)},format=rgba".clone()
+    }
+    let args: Vec<str> = []
+    args.push("-v")
+    args.push("error")
+    args.push("-ss")
+    args.push(seconds_text(start_ms))
+    args.push("-i")
+    args.push(req_path.clone())
+    args.push("-frames:v")
+    args.push("$max_frames".clone())
+    args.push("-vf")
+    args.push(chain)
+    args.push("-f")
+    args.push("rawvideo")
+    args.push("-")
+    args
+}
+
+priv fn parse_u64_or_zero(text: str) -> u64 {
+    let value: u64 = try { std.text.parse_u64(text.trim())? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return 0u64,
+    }
+    value
+}
+
+/// Inteiro com sinal tolerante (a rotação pode vir negativa).
+priv fn parse_i64_or_zero(text: str) -> i64 {
+    let trimmed = text.trim()
+    if trimmed.starts_with("-") {
+        let rest: str = trimmed[1..trimmed.len()].clone()
+        let mag = parse_u64_or_zero(rest)
+        if mag > 9223372036854775807u64 { return 0i64 }
+        return -(mag.to_i64())
+    }
+    let mag = parse_u64_or_zero(trimmed)
+    if mag > 9223372036854775807u64 { return 0i64 }
+    mag.to_i64()
+}
+
+/// `num/den` do ffprobe em milésimos; 0 quando não confiável (0/0 etc.).
+priv fn fps_milli_of(text: str) -> u32 {
+    let parts = text.trim().split("/")
+    if parts.len() != 2u64 { return 0u32 }
+    let num = parse_u64_or_zero(parts[0].clone())
+    let den = parse_u64_or_zero(parts[1].clone())
+    if num == 0u64 || den == 0u64 { return 0u32 }
+    let milli: u64 = (num * 1000u64 + den / 2u64) / den
+    if milli < 1000u64 || milli > 240000u64 { return 0u32 }
+    milli.to_u32()
+}
+
+/// Duração em segundos decimais do ffprobe para ms, sem ponto flutuante.
+priv fn duration_ms_of(text: str) -> u64 {
+    let trimmed = text.trim()
+    let parts = trimmed.split(".")
+    if parts.len() == 1u64 {
+        return parse_u64_or_zero(parts[0].clone()) * 1000u64
+    }
+    if parts.len() != 2u64 { return 0u64 }
+    let whole = parse_u64_or_zero(parts[0].clone())
+    let frac_text: str = parts[1].clone()
+    while frac_text.len() < 3u64 {
+        frac_text.push("0")
+    }
+    let frac3: str = frac_text[0..3].clone()
+    whole * 1000u64 + parse_u64_or_zero(frac3)
+}
+
+/// Normaliza graus quaisquer para 0/90/180/270 (o mais perto).
+pub fn normalize_rotation_deg(degrees: i64) -> u32 {
+    let quarter: i64 = degrees / 90i64
+    let rem: i64 = degrees % 90i64
+    if rem >= 45i64 { quarter += 1i64 }
+    if rem <= -45i64 { quarter -= 1i64 }
+    let norm: i64 = ((quarter % 4i64) + 4i64) % 4i64
+    (norm * 90i64).to_u32()
+}
+
+/// Parseia a saída texto do `ffprobe` (spec §7): dimensões, rotação,
+/// taxa (30 quando não confiável) e duração. `None` quando falta o
+/// essencial — arquivo que não é vídeo legível.
+pub fn parse_video_probe(text: str) -> Option<VideoInfo> {
+    let coded_w: u64 = 0u64
+    let coded_h: u64 = 0u64
+    let avg_milli: u32 = 0u32
+    let r_milli: u32 = 0u32
+    let duration_ms: u64 = 0u64
+    let rotation: i64 = 0i64
+    let rotation_seen = false
+    for line in text.lines() {
+        let trimmed = line.trim()
+        let parts = trimmed.split("=")
+        if parts.len() < 2u64 { continue }
+        let key: str = parts[0].clone()
+        // O valor pode conter '=' em teoria; o ffprobe aqui não, mas a
+        // primeira chave manda e o resto é ignorado.
+        let value: str = parts[1].clone()
+        if key == "width" {
+            coded_w = parse_u64_or_zero(value.clone())
+        } else if key == "height" {
+            coded_h = parse_u64_or_zero(value.clone())
+        } else if key == "avg_frame_rate" {
+            avg_milli = fps_milli_of(value.clone())
+        } else if key == "r_frame_rate" {
+            r_milli = fps_milli_of(value.clone())
+        } else if key == "duration" {
+            let ms = duration_ms_of(value.clone())
+            if ms > duration_ms { duration_ms = ms }
+        } else if key == "rotation" || key == "rotate" || key.ends_with(":rotate") || key.ends_with(":rotation") {
+            rotation = parse_i64_or_zero(value.clone())
+            rotation_seen = true
+        }
+    }
+    let _ = rotation_seen
+    if coded_w == 0u64 || coded_h == 0u64 || coded_w > std.u32.MAX.to_u64() || coded_h > std.u32.MAX.to_u64() {
+        return .None
+    }
+    let rot_deg = normalize_rotation_deg(rotation)
+    let (width, height): (u32, u32) = if rot_deg == 90u32 || rot_deg == 270u32 {
+        (coded_h.to_u32(), coded_w.to_u32())
+    } else {
+        (coded_w.to_u32(), coded_h.to_u32())
+    }
+    let (fps_milli, fps_reliable): (u32, bool) = if avg_milli > 0u32 {
+        (avg_milli, true)
+    } else if r_milli > 0u32 {
+        (r_milli, true)
+    } else {
+        (FALLBACK_FPS_MILLI, false)
+    }
+    .Some(VideoInfo {
+        width,
+        height,
+        coded_width: coded_w.to_u32(),
+        coded_height: coded_h.to_u32(),
+        rotation_deg: rot_deg,
+        fps_milli,
+        fps_reliable,
+        duration_ms,
+    })
+}
+
+priv fn video_fail_of(outcome: CmdOutcome, what: str) -> VideoError {
+    if outcome.spawn_failed {
+        .MissingTool
+    } else {
+        .Failed { message: "$what failed with code ${outcome.code}" }
+    }
+}
+
+/// Camada viva do `VideoTool`: sondagem pelo `Runner`; decodificação por
+/// processo com leitura em pedaços, cancelamento a cada pedaço e teto de
+/// saída conferido contra o tamanho esperado de quadro (molde do curl).
+pub layer VideoTool.Live: VideoTool needs { Runner, std.sys.Process } {
+    fn probe(path: str, tools: VideoTools) -> VideoInfo fails { VideoError } {
+        let program = video_program(tools.ffprobe.clone(), "ffprobe")
+        let outcome = Runner.run(program, ffprobe_args(path.clone()))
+        if outcome.spawn_failed { fail .MissingTool }
+        if outcome.code != 0i64 { fail video_fail_of(outcome, "ffprobe") }
+        let text: Option<str> = try {
+            .Some(std.text.from_utf8(outcome.stdout)?)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+        match text {
+            .Some(value) => {
+                match parse_video_probe(value) {
+                    .Some(info) => info,
+                    .None => fail .Failed { message: "ffprobe could not read this video" },
+                }
+            },
+            .None => fail .Failed { message: "ffprobe returned invalid UTF-8" },
+        }
+    }
+
+    fn decode_range(req: VideoDecodeRequest, stop: mudae_crop.net.CancelToken) -> DecodedVideoFrames fails { VideoError } {
+        decode_range_inner(req, stop)?
+    }
+}
+
+priv fn decode_range_inner(req: VideoDecodeRequest, stop: mudae_crop.net.CancelToken) -> DecodedVideoFrames needs { std.sys.Process } fails { VideoError } {
+    if mudae_crop.net.CancelToken.is_cancelled(stop) { fail .Cancelled }
+    if req.out_w == 0u32 || req.out_h == 0u32 || req.max_frames == 0u32 {
+        fail .Failed { message: "video decode needs an output size and at least one frame" }
+    }
+    let program: str = video_program(req.tools.ffmpeg.clone(), "ffmpeg")
+    let cmd = {
+        let built = std.sys.command(program.clone())
+        let args = ffmpeg_decode_args(req.path.clone(), req.start_ms, req.max_frames, req.out_w, req.out_h, req.fps_milli)
+        for arg in args.view_of() {
+            std.sys.arg(mut built, arg.clone())
+        }
+        built
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: false,
+    }
+    let child: std.sys.IoChild = try {
+        std.sys.spawn_io(cmd, opts)?
+    } catch {
+        std.sys.IoError { .. } => fail .MissingTool,
+    }
+    let frame_bytes: u64 = req.out_w.to_u64() * req.out_h.to_u64() * 4u64
+    let cap_bytes: u64 = frame_bytes * req.max_frames.to_u64()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if mudae_crop.net.CancelToken.is_cancelled(stop) {
+            std.sys.IoChild.abort(move child)
+            fail .Cancelled
+        }
+        let n: u64 = try {
+            std.sys.IoChild.read_stdout_some(mut child, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.IoChild.abort(move child)
+                fail .Failed { message: "could not read the ffmpeg output" }
+            },
+        }
+        if buf.len() > cap_bytes {
+            std.sys.IoChild.abort(move child)
+            fail .Failed { message: "ffmpeg output exceeded the expected frame data" }
+        }
+        if n == 0u64 { break }
+    }
+    let errbuf = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = try {
+            std.sys.IoChild.read_stderr_some(mut child, mut errbuf)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 { break }
+    }
+    let exit: std.sys.Exit = try {
+        std.sys.IoChild.close_exit(move child)?
+    } catch {
+        std.sys.IoError { .. } => fail .Failed { message: "could not wait for ffmpeg" },
+    }
+    let code: i64 = match exit {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 128i64 + number.to_i64(),
+        .Unknown => -1i64,
+    }
+    if code != 0i64 {
+        let detail: Option<str> = try {
+            .Some(std.text.from_utf8(std.bytes.Bytes.into_vec(errbuf))?)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+        let message: str = match detail {
+            .Some(text) => {
+                match video_first_line(text.clone()) {
+                    .Some(line) => line,
+                    .None => "ffmpeg failed with code $code".clone(),
+                }
+            },
+            .None => "ffmpeg failed with code $code".clone(),
+        }
+        fail .Failed { message }
+    }
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(buf)
+    if raw.len() < frame_bytes {
+        fail .Failed { message: "ffmpeg returned no frames for this segment" }
+    }
+    let frames: Vec<Vec<u8>> = []
+    let at: u64 = 0u64
+    while at + frame_bytes <= raw.len() {
+        let frame: Vec<u8> = []
+        let i: u64 = 0u64
+        while i < frame_bytes {
+            frame.push(raw[at + i])
+            i += 1u64
+        }
+        frames.push(frame)
+        at += frame_bytes
+    }
+    DecodedVideoFrames { width: req.out_w, height: req.out_h, frames }
+}

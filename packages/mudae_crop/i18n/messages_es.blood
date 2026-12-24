@@ -632,7 +632,7 @@ priv fn es(key: Key) -> str {
         .EmptyInviteNoDrop => "Pega o abre una imagen",
         .PlatformLinuxLimitations => "En Linux, esta versión no tiene lector de pantalla; en Wayland no hay entrada en japonés/chino (IME).",
         // --- importar y ver (issue #45) ---
-        .ImportVideoKind => "Este es un vídeo. La vista previa del primer fotograma llega con el soporte de vídeo.",
+        .ImportVideoKind => "Este vídeo no se pudo abrir aquí.",
         .ImportLinkLater => "Los enlaces de red llegan con el paso HTTP; por ahora pega una ruta local.",
         .ImportPasteEmpty => "No se pegó nada útil: copia una imagen, archivos o una ruta.",
         .ImportStageReading => "Leyendo archivo…",
@@ -670,5 +670,10 @@ priv fn es(key: Key) -> str {
         .OptimizePanelNoTarget => "sin objetivo",
         .OptimizePanelShowBefore => "Mostrar antes",
         .OptimizePanelShowAfter => "Mostrar después",
+        // --- vídeo como origem (issue #53) ---
+        .VideoMissingTool => "Falta ffmpeg/ffprobe para abrir vídeos: instala el paquete ffmpeg (con ffprobe) e inténtalo de nuevo. El resto de la app sigue funcionando.",
+        .VideoFailed => "No se pudo leer este vídeo: archivo dañado o formato no admitido.",
+        .VideoFpsLabel => "Velocidad de fotogramas",
+        .VideoFpsValue => "{fps} fps",
     }
 }

@@ -414,6 +414,7 @@ pub fn main() -> u8 {
             mudae_crop.os.NativeSecrets.Live,
             mudae_crop.os.Secrets.Live,
             mudae_crop.os.Runner.Live,
+            mudae_crop.os.VideoTool.Live,
             mudae_crop.os.Dialogs.Live,
             mudae_crop.os.Clip.Live,
             mudae_crop.os.Shelf.Live,

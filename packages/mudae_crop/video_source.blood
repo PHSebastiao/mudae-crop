@@ -1,0 +1,82 @@
+/// Ponte do vídeo para a reprodução (issue #53): busca de UMA janela
+/// de quadros sobre o serviço `mudae_crop.os.VideoTool`, no molde do
+/// driver de janela do `anim` — o produtor diz o trecho que falta (a
+/// partir do ponto de retomada) e esta função decodifica só esse
+/// trecho, nunca o vídeo inteiro. Os erros da camada `os` viram os
+/// códigos pequenos do `anim` (e, na importação, os do app): texto cru
+/// de ferramenta nunca chega à tela.
+namespace mudae_crop.app
+
+/// O que uma busca de janela precisa saber: caminho, ferramentas já
+/// resolvidas na thread da janela, tamanho e taxa de saída, e o começo
+/// do trecho na origem inteira.
+pub struct VideoAppSource {
+    pub path: str
+    pub ffmpeg: str
+    pub ffprobe: str
+    pub out_w: u32
+    pub out_h: u32
+    pub fps_milli: u32
+    pub start_ms: u64
+}
+
+/// Erro da ferramenta de vídeo como código do produtor (§7).
+pub fn video_source_error(error: mudae_crop.os.VideoError) -> mudae_crop.anim.VideoSourceError {
+    match error {
+        .MissingTool => .MissingTool,
+        .Cancelled => .Cancelled,
+        .Failed { .. } => .Failed,
+    }
+}
+
+/// Erro da ferramenta de vídeo como código de importação do app, para o
+/// bloco de erro traduzido (`i18n.import_key` tem a frase).
+pub fn video_import_error(error: mudae_crop.os.VideoError) -> mudae_crop.import.ImportError {
+    match error {
+        .MissingTool => .VideoMissingTool,
+        .Cancelled => .VideoFailed,
+        .Failed { .. } => .VideoFailed,
+    }
+}
+
+/// Taxa em fps inteiros para a tela (a escada é em degraus inteiros;
+/// uma origem a 29,97 arredonda para 30 no rótulo).
+pub fn video_fps_display(fps_milli: u32) -> u64 {
+    (fps_milli.to_u64() + 500u64) / 1000u64
+}
+
+/// Decodifica os quadros relativos `start_frame..start_frame+count` do
+/// trecho: o `-ss` do ffmpeg sai do começo do trecho somado ao quadro
+/// na taxa de saída. Cancelamento pelo token novo a cada busca — quem
+/// chama já conferiu a geração; no meio da leitura, o processo morre
+/// com `abort` dentro do `VideoTool`.
+pub fn fetch_video_window(source: VideoAppSource, start_frame: u32, count: u32) -> Vec<mudae_crop.anim.RawFrame> needs { mudae_crop.os.VideoTool } fails { mudae_crop.anim.VideoSourceError } {
+    let abs_ms: u64 = source.start_ms + mudae_crop.anim.video_frame_start_ms(start_frame, source.fps_milli)
+    let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+    let shared_stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.share(stop)
+    let result: Result<mudae_crop.os.DecodedVideoFrames, mudae_crop.os.VideoError> = try {
+        .Ok(mudae_crop.os.VideoTool.decode_range(mudae_crop.os.VideoDecodeRequest {
+            path: source.path.clone(),
+            tools: mudae_crop.os.VideoTools { ffmpeg: source.ffmpeg.clone(), ffprobe: source.ffprobe.clone() },
+            start_ms: abs_ms,
+            max_frames: count,
+            out_w: source.out_w,
+            out_h: source.out_h,
+            fps_milli: source.fps_milli,
+        }, shared_stop)?)
+    } catch {
+        e => .Err(e),
+    }
+    mudae_crop.net.CancelToken.release(move shared_stop)
+    mudae_crop.net.CancelToken.release(move stop)
+    match result {
+        .Err(error) => fail video_source_error(error),
+        .Ok(decoded) => {
+            let frames: Vec<mudae_crop.anim.RawFrame> = []
+            for pixels in decoded.frames.view_of() {
+                frames.push(mudae_crop.anim.RawFrame { pixels: pixels.clone(), delay_ms: 0u32 })
+            }
+            frames
+        },
+    }
+}

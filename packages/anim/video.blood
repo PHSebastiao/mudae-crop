@@ -1,0 +1,230 @@
+/// Vídeo como origem animada (spec §7, issue #53).
+///
+/// O produtor do vídeo conversa com o MESMO molde do leitor de GIF
+/// (`gif.blood`/`cache.blood`): a linha do tempo consome um índice de
+/// quadros unidos (`MergedInfo`), o cache guarda uma janela em volta do
+/// quadro corrente, e pular direto a um quadro usa o ponto de retomada
+/// (`resume_point`, a cada 16) — só que aqui o "avançar descartando" é
+/// uma busca no ffmpeg: cada janela pedida decodifica só o trecho que
+/// falta, já reduzido para o que a saída precisa, e nunca o vídeo
+/// inteiro.
+///
+/// O pacote continua sem disco, rede nem processo (caps: só
+/// `.Scheduler`): o produtor é um DRIVER DE JANELA puro — ele diz que
+/// trecho falta (`needs_fetch`, a partir do ponto de retomada) e guarda
+/// o que o chamador decodificar (`load_window`). Quem busca os quadros
+/// é o app, sobre o serviço `mudae_crop.os.VideoTool`, porque trait em
+/// Blood não carrega capability (o compilador recusa `needs` em método
+/// de trait). Nos testes, uma fonte sintética faz as vezes do ffmpeg e
+/// conta as buscas.
+namespace mudae_crop.anim
+
+/// Falha da fonte de quadros de vídeo, como código pequeno do `anim`;
+/// o app traduz para o erro da camada `os` (ou para a prévia parada).
+@derive(Copy, Eq, Show)
+pub enum VideoSourceError {
+    /// O programa auxiliar não existe; só o vídeo fica desligado.
+    MissingTool
+    /// A decodificação do trecho falhou.
+    Failed
+    /// Cancelamento no meio da decodificação.
+    Cancelled
+}
+
+/// Janela decodificada de uma vez, a partir do ponto de retomada: 16
+/// quadros, o mesmo passo dos pontos de retomada do GIF (spec §7).
+pub const VIDEO_WINDOW_FRAMES: u32 = 16u32
+
+/// Degraus de redução de taxa oferecidos na tela (spec §7), em
+/// milésimos de quadro por segundo.
+pub const VIDEO_FPS_REDUCTIONS_MILLI: [u32; 5] = [30000u32, 25000u32, 20000u32, 15000u32, 10000u32]
+
+/// Taxa de saída: a da origem presa no teto de 50 do GIF, e no teto de
+/// redução escolhido quando houver um (`cap_milli` 0 = sem redução).
+/// Origem sem taxa válida (0) cai nos 30 fps da spec.
+pub fn video_output_fps_milli(source_fps_milli: u32, cap_milli: u32) -> u32 {
+    let source: u32 = if source_fps_milli == 0u32 { 30000u32 } else { source_fps_milli }
+    let capped_source: u32 = if source > MAX_FPS * 1000u32 { MAX_FPS * 1000u32 } else { source }
+    if cap_milli == 0u32 { return capped_source }
+    let cap: u32 = if cap_milli > MAX_FPS * 1000u32 { MAX_FPS * 1000u32 } else { cap_milli }
+    if cap < capped_source { cap } else { capped_source }
+}
+
+/// A escada de taxas da tela: a taxa de saída corrente primeiro, depois
+/// as reduções que ficam abaixo dela (sem repetir degrau).
+pub fn video_fps_ladder(source_fps_milli: u32) -> Vec<u32> {
+    let top = video_output_fps_milli(source_fps_milli, 0u32)
+    let ladder: Vec<u32> = []
+    ladder.push(top)
+    let p: u64 = 0u64
+    while p < VIDEO_FPS_REDUCTIONS_MILLI.len() {
+        let preset: u32 = VIDEO_FPS_REDUCTIONS_MILLI[p]
+        if preset < top {
+            ladder.push(preset)
+        }
+        p += 1u64
+    }
+    ladder
+}
+
+/// Próximo degrau da redução para baixo (`down=true`) ou para cima,
+/// preso nas pontas da escada.
+pub fn step_video_fps(source_fps_milli: u32, current_milli: u32, down: bool) -> u32 {
+    let ladder = video_fps_ladder(source_fps_milli)
+    let at: u64 = 0u64
+    let found = false
+    let i: u64 = 0u64
+    while i < ladder.len() {
+        if ladder[i] == current_milli {
+            at = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found {
+        // Taxa fora da escada (ex.: origem a 24 fps com redução velha
+        // guardada): o próximo passo para baixo cai no topo dela.
+        return if down { ladder[0] } else { current_milli }
+    }
+    if down {
+        if at + 1u64 < ladder.len() { at += 1u64 }
+    } else if at > 0u64 {
+        at -= 1u64
+    }
+    ladder[at]
+}
+
+/// Duração de um quadro de vídeo na grade da linha do tempo.
+pub fn video_frame_delay_ms(fps_milli: u32) -> u32 {
+    if fps_milli == 0u32 { return normalize_delay_ms(33u32) }
+    let ms: u64 = (1000000u64 + fps_milli.to_u64() / 2u64) / fps_milli.to_u64()
+    normalize_delay_ms(ms.to_u32())
+}
+
+/// Quantos quadros de saída cabem num trecho (teto, não arredondado
+/// para baixo: o último quadro parcial conta inteiro).
+pub fn video_frame_count(duration_ms: u64, fps_milli: u32) -> u32 {
+    if duration_ms == 0u64 || fps_milli == 0u32 { return 0u32 }
+    let scaled: u64 = duration_ms * fps_milli.to_u64()
+    let count: u64 = (scaled + 999999u64) / 1000000u64
+    if count > 4294967295u64 { 4294967295u32 } else { count.to_u32() }
+}
+
+/// Instante (ms, relativo ao trecho) em que o quadro `frame` começa.
+pub fn video_frame_start_ms(frame: u32, fps_milli: u32) -> u64 {
+    if fps_milli == 0u32 { return 0u64 }
+    frame.to_u64() * 1000000u64 / fps_milli.to_u64()
+}
+
+/// Estimativa grosseira do tamanho da animação (spec §7, critério da
+/// redução): bytes de UM quadro de saída vezes os quadros do trecho.
+/// É teto de leitura, não o GIF final — mas é o que faz a redução de
+/// taxa aparecer na estimativa: metade dos quadros, metade do valor.
+pub fn video_estimated_bytes(frame_count: u32, single_frame_bytes: u64) -> u64 {
+    frame_count.to_u64() * single_frame_bytes
+}
+
+/// O índice de um trecho de vídeo, no mesmo formato do índice do GIF:
+/// quadros ainda não unidos (unir iguais exigiria decodificar tudo, o
+/// que a spec proíbe de antemão; a reprodução não perde nada com isso).
+pub struct VideoIndex {
+    pub width: u32
+    pub height: u32
+    pub frame_count: u32
+    pub delay_ms: u32
+    pub fps_milli: u32
+    pub merged: Vec<MergedInfo>
+}
+
+/// Mede um trecho de vídeo SEM decodificar quadro nenhum: dimensões do
+/// trecho já escolhido, taxa de saída (origem até 50, ou a redução) e a
+/// duração. `cap_milli` 0 = manter a taxa da origem até o teto.
+pub fn index_video(width: u32, height: u32, duration_ms: u64, source_fps_milli: u32, cap_milli: u32) -> VideoIndex {
+    let fps = video_output_fps_milli(source_fps_milli, cap_milli)
+    let count = video_frame_count(duration_ms, fps)
+    let delay = video_frame_delay_ms(fps)
+    let merged: Vec<MergedInfo> = []
+    let i: u32 = 0u32
+    while i < count {
+        merged.push(MergedInfo { delay_ms: delay, source_start: i, source_count: 1u32 })
+        i += 1u32
+    }
+    VideoIndex { width, height, frame_count: count, delay_ms: delay, fps_milli: fps, merged }
+}
+
+/// Produtor sequencial de vídeo: dono da janela corrente e do índice
+/// do trecho. Posicionar num quadro dentro da janela custa uma cópia;
+/// fora dela, `needs_fetch` diz a janela do ponto de retomada que o
+/// chamador deve decodificar — o trecho além da janela nunca é pedido.
+pub struct VideoProducer {
+    pub width: u32
+    pub height: u32
+    pub frame_count: u32
+    pub delay_ms: u32
+    pub fps_milli: u32
+    /// Início do trecho na origem inteira, em ms.
+    pub start_ms: u64
+    priv window: Vec<RawFrame>
+    priv window_start: u32
+}
+
+pub fn VideoProducer.new(
+    width: u32,
+    height: u32,
+    frame_count: u32,
+    delay_ms: u32,
+    fps_milli: u32,
+    start_ms: u64,
+) -> VideoProducer {
+    VideoProducer {
+        width,
+        height,
+        frame_count,
+        delay_ms,
+        fps_milli,
+        start_ms,
+        window: [],
+        window_start: 0u32,
+    }
+}
+
+/// Instante na origem inteira em que o quadro relativo `frame` começa:
+/// o começo do trecho escolhido mais o quadro na taxa de saída.
+pub fn VideoProducer.frame_origin_ms(producer: VideoProducer, frame: u32) -> u64 {
+    producer.start_ms + video_frame_start_ms(frame, producer.fps_milli)
+}
+
+/// O quadro relativo `target` já está na janela? (cópia dos pixels).
+pub fn VideoProducer.cached_frame(producer: VideoProducer, target: u32) -> Option<RawFrame> {
+    if producer.window.len() == 0u64 { return .None }
+    if target < producer.window_start { return .None }
+    let offset: u64 = target.to_u64() - producer.window_start.to_u64()
+    if offset >= producer.window.len() { return .None }
+    let pixels: Vec<u8> = producer.window[offset].pixels.clone()
+    .Some(RawFrame { pixels, delay_ms: producer.delay_ms })
+}
+
+/// A janela que falta para o quadro `target`: começo no ponto de
+/// retomada dele e quantidade até o fim do trecho. `None` quando o
+/// quadro já está na janela ou fora do trecho (nada a buscar).
+pub fn VideoProducer.needs_fetch(producer: VideoProducer, target: u32) -> Option<(u32, u32)> {
+    if target >= producer.frame_count { return .None }
+    match producer.cached_frame(target) {
+        .Some(_) => .None,
+        .None => {
+            let from = resume_point(target)
+            let remaining: u32 = producer.frame_count - from
+            let count: u32 = if remaining < VIDEO_WINDOW_FRAMES { remaining } else { VIDEO_WINDOW_FRAMES }
+            .Some((from, count))
+        },
+    }
+}
+
+/// Guarda a janela decodificada que começa em `start_frame` (relativo
+/// ao trecho); a anterior é descartada — a janela é uma só, como o
+/// cache com teto manda.
+pub fn VideoProducer.load_window(mut producer: VideoProducer, start_frame: u32, move frames: Vec<RawFrame>) {
+    producer.window = frames
+    producer.window_start = start_frame
+}
+

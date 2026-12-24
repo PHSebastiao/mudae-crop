@@ -1,0 +1,149 @@
+/// Testes do produtor de vídeo (issue #53): a taxa da origem mantida
+/// até 50 com a redução para 30/25/20/15/10, o índice do trecho sem
+/// decodificar nada, a janela buscada do ponto de retomada (só o trecho
+/// pedido) e a estimativa que cai com a redução — tudo sobre uma fonte
+/// sintética que conta as buscas, sem ffmpeg nenhum.
+namespace mudae_crop.anim
+
+/// Fonte sintética: fatia quadros marcados pelo índice relativo e
+/// anota cada busca (começo, quantidade) para o teste conferir o trecho
+/// — é o ffmpeg falso do driver de janela.
+pub struct FakeVideoSource {
+    pub total: u32
+    pub fail: bool
+    pub seeks: Vec<u32>
+    pub counts: Vec<u32>
+}
+
+priv fn fake_fetch(mut source: FakeVideoSource, start_frame: u32, count: u32) -> Vec<RawFrame> fails { VideoSourceError } {
+    if source.fail { fail VideoSourceError.MissingTool }
+    source.seeks.push(start_frame)
+    source.counts.push(count)
+    let frames: Vec<RawFrame> = []
+    let i: u32 = 0u32
+    while i < count {
+        let at: u32 = start_frame + i
+        if at >= source.total { break }
+        // Pixels de 4 bytes marcados pelo quadro (índice+1 em u8).
+        frames.push(RawFrame { pixels: Vec.filled(4u64, (at + 1u32).to_u8()), delay_ms: 33u32 })
+        i += 1u32
+    }
+    frames
+}
+
+/// Dirige o produtor como o trabalhador do app: pede a janela que
+/// falta, busca na fonte e carrega; o quadro sai do cache da janela.
+priv fn drive_frame(mut producer: VideoProducer, mut source: FakeVideoSource, target: u32) -> Option<RawFrame> fails { VideoSourceError } {
+    match producer.cached_frame(target) {
+        .Some(frame) => .Some(frame),
+        .None => {
+            match producer.needs_fetch(target) {
+                .Some((from, count)) => {
+                    let frames: Vec<RawFrame> = fake_fetch(mut source, from, count)?
+                    producer.load_window(from, frames)
+                    producer.cached_frame(target)
+                },
+                .None => .None,
+            }
+        },
+    }
+}
+
+priv fn fake_source(total: u32, fail: bool) -> FakeVideoSource {
+    FakeVideoSource { total, fail, seeks: [], counts: [] }
+}
+
+test "taxa da origem mantida até 50; sem taxa confiável, 30" {
+    assert video_output_fps_milli(30000u32, 0u32) == 30000u32
+    assert video_output_fps_milli(60000u32, 0u32) == 50000u32
+    assert video_output_fps_milli(24000u32, 0u32) == 24000u32
+    assert video_output_fps_milli(0u32, 0u32) == 30000u32
+    assert video_output_fps_milli(60000u32, 25000u32) == 25000u32
+    assert video_output_fps_milli(20000u32, 30000u32) == 20000u32
+}
+
+test "escada da redução: topo é a saída, depois 30/25/20/15/10" {
+    let ladder60 = video_fps_ladder(60000u32)
+    assert ladder60 == [50000u32, 30000u32, 25000u32, 20000u32, 15000u32, 10000u32]
+    let ladder24 = video_fps_ladder(24000u32)
+    assert ladder24 == [24000u32, 20000u32, 15000u32, 10000u32]
+    assert step_video_fps(60000u32, 50000u32, true) == 30000u32
+    assert step_video_fps(60000u32, 30000u32, true) == 25000u32
+    assert step_video_fps(60000u32, 25000u32, false) == 30000u32
+    assert step_video_fps(60000u32, 10000u32, true) == 10000u32
+    assert step_video_fps(60000u32, 50000u32, false) == 50000u32
+}
+
+test "o índice do trecho nasce sem decodificar: contagem, atraso e redução" {
+    let full = index_video(450u32, 700u32, 2000u64, 30000u32, 0u32)
+    assert full.frame_count == 60u32
+    assert full.merged.len() == 60u64
+    assert full.delay_ms == 30u32
+    assert full.fps_milli == 30000u32
+    assert full.merged[59].source_start == 59u32
+    let reduced = index_video(450u32, 700u32, 2000u64, 30000u32, 10000u32)
+    assert reduced.frame_count == 20u32
+    assert reduced.delay_ms == 100u32
+    assert reduced.fps_milli == 10000u32
+    // A redução é visível na estimativa: um terço dos quadros.
+    let frame_bytes: u64 = 450u64 * 700u64 * 4u64
+    assert video_estimated_bytes(full.frame_count, frame_bytes) == 60u64 * frame_bytes
+    assert video_estimated_bytes(reduced.frame_count, frame_bytes) == 20u64 * frame_bytes
+    // Origem a 60 trava nos 50 do GIF na contagem também.
+    let capped = index_video(450u32, 700u32, 2000u64, 60000u32, 0u32)
+    assert capped.fps_milli == 50000u32
+    assert capped.frame_count == 100u32
+    assert capped.delay_ms == 20u32
+}
+
+test "só a janela do ponto de retomada é buscada, e o trecho manda no -ss" {
+    let producer = VideoProducer.new(450u32, 700u32, 60u32, 30u32, 30000u32, 60000u64)
+    let source = fake_source(60u32, false)
+    // Janela que falta para o quadro 37: retomada 32, 16 quadros (32..47).
+    assert producer.needs_fetch(37u32) == .Some((32u32, 16u32))
+    // O trecho escolhido começa aos 60 s da origem: o quadro 32 nasce
+    // em 60000 + 32/30 s — é isso que o app soma ao -ss do ffmpeg.
+    assert producer.frame_origin_ms(32u32) == 61066u64
+    assert producer.frame_origin_ms(0u32) == 60000u64
+    let frame = drive_frame(mut producer, mut source, 37u32)?
+    match frame {
+        .Some(raw) => assert raw.pixels[0u64] == 38u8,
+        .None => assert false,
+    }
+    // Vizinho na mesma janela não busca de novo.
+    assert producer.needs_fetch(40u32) is .None
+    let again = producer.cached_frame(40u32)
+    match again {
+        .Some(raw) => assert raw.pixels[0u64] == 41u8,
+        .None => assert false,
+    }
+    // Voltar para trás da janela pede a janela dele, e só ela.
+    assert producer.needs_fetch(5u32) == .Some((0u32, 16u32))
+}
+
+test "o fim do trecho limita a janela; além dele, nada a buscar" {
+    let producer = VideoProducer.new(450u32, 700u32, 50u32, 30u32, 30000u32, 0u64)
+    assert producer.needs_fetch(49u32) == .Some((48u32, 2u32))
+    assert producer.needs_fetch(50u32) is .None
+    assert producer.cached_frame(49u32) is .None
+    let source = fake_source(50u32, false)
+    let frame = drive_frame(mut producer, mut source, 49u32)?
+    match frame {
+        .Some(raw) => assert raw.pixels[0u64] == 50u8,
+        .None => assert false,
+    }
+}
+
+test "fonte que falha vira o erro nomeado, sem quadro parcial" {
+    let producer = VideoProducer.new(450u32, 700u32, 60u32, 30u32, 30000u32, 0u64)
+    let source = fake_source(60u32, true)
+    let missing = try {
+        let _ = drive_frame(mut producer, mut source, 3u32)?
+        false
+    } catch {
+        VideoSourceError.MissingTool => true,
+        VideoSourceError.Failed => false,
+        VideoSourceError.Cancelled => false,
+    }
+    assert missing
+}

@@ -632,7 +632,7 @@ priv fn ja(key: Key) -> str {
         .EmptyInviteNoDrop => "貼り付けるか画像を開く",
         .PlatformLinuxLimitations => "この Linux 版にはスクリーンリーダーがなく、Wayland では日本語/中国語入力（IME）が使えません。",
         // --- インポートと表示 (issue #45) ---
-        .ImportVideoKind => "これは動画です。最初のフレームのプレビューは動画サポートとともに届きます。",
+        .ImportVideoKind => "この動画はここでは開けませんでした。",
         .ImportLinkLater => "ネットワークリンクは HTTP ステップで届きます。当面はローカルパスを貼り付けてください。",
         .ImportPasteEmpty => "貼り付けた内容に使えるものがありません。画像、ファイル、またはパスをコピーしてください。",
         .ImportStageReading => "ファイルを読み込み中…",
@@ -670,5 +670,10 @@ priv fn ja(key: Key) -> str {
         .OptimizePanelNoTarget => "目標なし",
         .OptimizePanelShowBefore => "変更前を表示",
         .OptimizePanelShowAfter => "変更後を表示",
+        // --- vídeo como origem (issue #53) ---
+        .VideoMissingTool => "動画を開くには ffmpeg/ffprobe が必要です: ffmpeg パッケージ（ffprobe を含む）をインストールして再度お試しください。アプリの他の機能はそのまま使えます。",
+        .VideoFailed => "この動画を読み取れませんでした: ファイルが破損しているか、形式がサポートされていません。",
+        .VideoFpsLabel => "動画のフレームレート",
+        .VideoFpsValue => "{fps} fps",
     }
 }

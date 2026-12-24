@@ -1,0 +1,234 @@
+/// Testes do `VideoTool` (issue #53): parse da sondagem do ffprobe
+/// (dimensões, rotação, taxa, duração; 30 fps quando não confiável),
+/// argumentos do trecho já reduzido, ausência da ferramenta e
+/// cancelamento — com camadas falsas, sem ffmpeg de verdade. Um teste
+/// sondado no corpus real fecha quando o ffmpeg do sistema existe e
+/// passa pela ausência tratada quando não existe.
+namespace mudae_crop.os
+
+test "sondagem parseada: dimensões, taxa e duração do ffprobe" {
+    let info = parse_video_probe("width=450\nheight=700\nr_frame_rate=30/1\navg_frame_rate=30/1\nduration=2.000000\nduration=2.000000\n")
+    match info {
+        .Some(value) => {
+            assert value.width == 450u32 && value.height == 700u32
+            assert value.coded_width == 450u32 && value.coded_height == 700u32
+            assert value.rotation_deg == 0u32
+            assert value.fps_milli == 30000u32 && value.fps_reliable
+            assert value.duration_ms == 2000u64
+        },
+        .None => assert false,
+    }
+}
+
+test "sem taxa confiável, vale os 30 fps da spec" {
+    let info = parse_video_probe("width=640\nheight=360\nr_frame_rate=0/0\navg_frame_rate=0/0\nduration=12.5\n")
+    match info {
+        .Some(value) => {
+            assert value.fps_milli == 30000u32
+            assert !value.fps_reliable
+            assert value.duration_ms == 12500u64
+        },
+        .None => assert false,
+    }
+    // Taxa absurda também não é confiável; a do r_frame_rate salva.
+    let info2 = parse_video_probe("width=640\nheight=360\nr_frame_rate=24/1\navg_frame_rate=90000/1\nduration=1.000000\n")
+    match info2 {
+        .Some(value) => {
+            // 90000 fps passa do teto de leitura e cai para o r_frame_rate.
+            assert value.fps_milli == 24000u32
+            assert value.fps_reliable
+        },
+        .None => assert false,
+    }
+    assert parse_video_probe("height=360\nduration=1.0\n") is .None
+    assert parse_video_probe("") is .None
+}
+
+test "rotação troca as dimensões de exibição" {
+    let info = parse_video_probe("width=1920\nheight=1080\navg_frame_rate=25/1\nrotation=-90\nduration=3.000000\n")
+    match info {
+        .Some(value) => {
+            assert value.rotation_deg == 270u32
+            assert value.width == 1080u32 && value.height == 1920u32
+            assert value.coded_width == 1920u32 && value.coded_height == 1080u32
+        },
+        .None => assert false,
+    }
+    assert normalize_rotation_deg(-90i64) == 270u32
+    assert normalize_rotation_deg(91i64) == 90u32
+    assert normalize_rotation_deg(180i64) == 180u32
+    assert normalize_rotation_deg(360i64) == 0u32
+}
+
+test "o ffmpeg recebe só o trecho, já reduzido em taxa e escala" {
+    let args = ffmpeg_decode_args("/v/carta.mp4", 1250u64, 16u32, 450u32, 700u32, 25000u32)
+    assert args.len() == 13u64
+    assert args[0] == "-v" && args[1] == "error"
+    assert args[2] == "-ss" && args[3] == "1.250"
+    assert args[4] == "-i" && args[5] == "/v/carta.mp4"
+    assert args[6] == "-frames:v" && args[7] == "16"
+    assert args[8] == "-vf"
+    assert args[9] == "fps=25,scale=450:700:flags=lanczos,format=rgba"
+    assert args[10] == "-f" && args[11] == "rawvideo" && args[12] == "-"
+    // A sondagem é texto chave=valor, um fluxo, caminho por último.
+    let probe_args = ffprobe_args("/v/carta.mp4")
+    assert probe_args[probe_args.len() - 1u64] == "/v/carta.mp4"
+    let joined: str = ""
+    for arg in probe_args.view_of() {
+        joined.push(arg)
+        joined.push(" ")
+    }
+    assert joined.contains("noprint_wrappers=1")
+    assert seconds_text(0u64) == "0"
+    assert seconds_text(2000u64) == "2"
+    assert seconds_text(1005u64) == "1.005"
+    assert fps_filter_text(29970u32) == "29.970"
+    assert fps_filter_text(0u32) == "30"
+}
+
+test "ferramenta: nome puro quando nada foi resolvido; pasta do app primeiro" {
+    assert video_program("", "ffmpeg") == "ffmpeg"
+    assert video_program("/app/ffmpeg", "ffmpeg") == "/app/ffmpeg"
+    assert tool_path_in_app_dir("", "ffmpeg") == "ffmpeg"
+    assert tool_path_in_app_dir("/app", "ffmpeg") == "/app/ffmpeg"
+    assert tool_path_in_app_dir("/app/", "ffmpeg") == "/app/ffmpeg"
+}
+
+test "resolução prefere o ffmpeg da pasta do app e cai para o PATH" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("MUDAE_CROP_APP_DIR", "/")
+        std.sys.Fs.write("/ffmpeg", [])?
+        let tools = resolve_video_tools()
+        assert tools.ffmpeg == "/ffmpeg"
+        assert tools.ffprobe == "ffprobe"
+    }
+}
+
+/// `ffprobe` falso pelo `Runner`: responde a sondagem conhecida.
+priv layer MockRunnerVideoProbe: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "ffprobe" {
+            return outcome(0i64, std.bytes.of_str("width=450\nheight=700\navg_frame_rate=30/1\nduration=2.000000\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+priv layer MockRunnerVideoDown: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        outcome(-1i64, [], true)
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        outcome(-1i64, [], true)
+    }
+}
+
+priv fn empty_tools() -> mudae_crop.os.VideoTools {
+    mudae_crop.os.VideoTools { ffmpeg: "", ffprobe: "" }
+}
+
+test "sondagem pelo Runner devolve as infos parseadas" {
+    provide { mudae_crop.os.VideoTool.Live, MockRunnerVideoProbe, std.sys.SystemProcess } {
+        let info = mudae_crop.os.VideoTool.probe("/v/carta.mp4", empty_tools())?
+        assert info.width == 450u32 && info.height == 700u32
+        assert info.duration_ms == 2000u64
+    }
+}
+
+test "sem ffprobe, só o vídeo desliga: erro MissingTool nomeado" {
+    provide { mudae_crop.os.VideoTool.Live, MockRunnerVideoDown, std.sys.SystemProcess } {
+        let missing = try {
+            let _ = mudae_crop.os.VideoTool.probe("/v/carta.mp4", empty_tools())?
+            false
+        } catch {
+            mudae_crop.os.VideoError.MissingTool => true,
+            mudae_crop.os.VideoError.Failed { .. } => false,
+            mudae_crop.os.VideoError.Cancelled => false,
+        }
+        assert missing
+    }
+}
+
+test "token já cancelado nem começa a decodificação" {
+    provide { mudae_crop.os.VideoTool.Live, MockRunnerVideoDown, std.sys.SystemProcess } {
+        let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+        mudae_crop.net.CancelToken.cancel(stop)
+        let shared_stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.share(stop)
+        let result: Result<mudae_crop.os.DecodedVideoFrames, mudae_crop.os.VideoError> = try {
+            .Ok(mudae_crop.os.VideoTool.decode_range(mudae_crop.os.VideoDecodeRequest {
+                path: "/v/carta.mp4",
+                tools: empty_tools(),
+                start_ms: 0u64,
+                max_frames: 4u32,
+                out_w: 450u32,
+                out_h: 700u32,
+                fps_milli: 30000u32,
+            }, shared_stop)?)
+        } catch {
+            e => .Err(e),
+        }
+        mudae_crop.net.CancelToken.release(move shared_stop)
+        mudae_crop.net.CancelToken.release(move stop)
+        match result {
+            .Err(error) => assert error is .Cancelled,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "corpus real: sonda e decodifica 2 quadros se o ffmpeg do sistema existe" {
+    provide { mudae_crop.os.VideoTool.Live, mudae_crop.os.Runner.Live, std.sys.SystemProcess } {
+        let info_result: Result<mudae_crop.os.VideoInfo, mudae_crop.os.VideoError> = try {
+            .Ok(mudae_crop.os.VideoTool.probe("bench/corpus/video-450x700-30fps-2s.mp4", empty_tools())?)
+        } catch {
+            e => .Err(e),
+        }
+        match info_result {
+            .Ok(info) => {
+                assert info.width == 450u32 && info.height == 700u32
+                assert info.fps_milli == 30000u32
+                assert info.duration_ms == 2000u64
+                let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+                let shared_stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.share(stop)
+                let decoded_result: Result<mudae_crop.os.DecodedVideoFrames, mudae_crop.os.VideoError> = try {
+                    .Ok(mudae_crop.os.VideoTool.decode_range(mudae_crop.os.VideoDecodeRequest {
+                        path: "bench/corpus/video-450x700-30fps-2s.mp4",
+                        tools: empty_tools(),
+                        start_ms: 0u64,
+                        max_frames: 2u32,
+                        out_w: 450u32,
+                        out_h: 700u32,
+                        fps_milli: 30000u32,
+                    }, shared_stop)?)
+                } catch {
+                    e => .Err(e),
+                }
+                mudae_crop.net.CancelToken.release(move shared_stop)
+                mudae_crop.net.CancelToken.release(move stop)
+                match decoded_result {
+                    .Ok(decoded) => {
+                        assert decoded.frames.len() == 2u64
+                        assert decoded.frames[0].len() == 450u64 * 700u64 * 4u64
+                        assert decoded.frames[1].len() == 450u64 * 700u64 * 4u64
+                    },
+                    .Err(error) => assert error is .MissingTool,
+                }
+            },
+            .Err(error) => assert error is .MissingTool,
+        }
+    }
+}

@@ -632,7 +632,7 @@ priv fn pt_br(key: Key) -> str {
         .EmptyInviteNoDrop => "Cole ou abra uma imagem",
         .PlatformLinuxLimitations => "No Linux, esta versão não tem leitor de tela; em Wayland, não há entrada de japonês/chinês (IME).",
         // --- importar e ver (issue #45) ---
-        .ImportVideoKind => "Este é um vídeo. A prévia do primeiro quadro chega com o suporte a vídeo.",
+        .ImportVideoKind => "Este vídeo não pôde ser aberto aqui.",
         .ImportLinkLater => "Links de rede chegam na etapa de HTTP; por enquanto cole um caminho local.",
         .ImportPasteEmpty => "Nada útil foi colado: copie uma imagem, arquivos ou um caminho.",
         .ImportStageReading => "Lendo arquivo…",
@@ -670,5 +670,10 @@ priv fn pt_br(key: Key) -> str {
         .OptimizePanelNoTarget => "sem alvo",
         .OptimizePanelShowBefore => "Mostrar antes",
         .OptimizePanelShowAfter => "Mostrar depois",
+        // --- vídeo como origem (issue #53) ---
+        .VideoMissingTool => "Falta o ffmpeg/ffprobe para abrir vídeos: instale o pacote ffmpeg (com o ffprobe junto) e tente de novo. O resto do app segue funcionando.",
+        .VideoFailed => "Não foi possível ler este vídeo: arquivo corrompido ou formato não suportado.",
+        .VideoFpsLabel => "Taxa do vídeo",
+        .VideoFpsValue => "{fps} fps",
     }
 }

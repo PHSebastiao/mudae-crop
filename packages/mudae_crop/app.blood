@@ -43,6 +43,9 @@ pub enum Msg {
     /// Velocidade 0,25x..4x sobre o tempo acumulado, em degraus.
     SpeedDown
     SpeedUp
+    /// Redução da taxa do vídeo (issue #53): degraus da escada do anim.
+    VideoFpsDown
+    VideoFpsUp
     /// O botão Quadros: gancho do painel de quadros do ticket #50.
     ToggleFramesGrid
     /// Entrada crua do palco do bloco (ponteiro, roda), via `View.on_input`.
@@ -101,6 +104,18 @@ pub struct AnimTile {
     pub pending: Vec<u32>
     pub worker_started: bool
     pub anchored: bool
+    /// Origem de vídeo (issue #53): os quadros vêm do ffmpeg por
+    /// janelas, não de bytes em memória. `fps_milli` é a taxa de saída
+    /// corrente (a origem até 50, ou a redução escolhida);
+    /// `source_fps_milli` é a da origem já limitada ao teto.
+    pub is_video: bool
+    pub fps_milli: u32
+    pub source_fps_milli: u32
+    pub duration_ms: u64
+    pub start_ms: u64
+    pub video_path: str
+    pub ffmpeg: str
+    pub ffprobe: str
 }
 
 /// O bloco que aparece na tela: nome da origem, fase, erro traduzível e a
@@ -295,6 +310,20 @@ pub enum ImportOutcome {
     /// Índice da animação medido pela tarefa de importação (issue #49):
     /// quadros já unidos, sem pixels. Chega depois do `Done` do GIF.
     AnimReady { generation: u64, merged: Vec<mudae_crop.anim.MergedInfo>, loop_count: Option<u32> }
+    /// Índice de um trecho de vídeo medido sem decodificar (issue #53):
+    /// quadros da taxa de saída escolhida; a decodificação por janela
+    /// fica com o `VideoTool` no trabalhador da animação.
+    VideoReady {
+        generation: u64
+        merged: Vec<mudae_crop.anim.MergedInfo>
+        fps_milli: u32
+        source_fps_milli: u32
+        duration_ms: u64
+        start_ms: u64
+        path: str
+        ffmpeg: str
+        ffprobe: str
+    }
     /// Um quadro unido já decodificado e renderizado no tamanho da prévia.
     AnimFrame { generation: u64, frame: u32, preview_w: u32, preview_h: u32, pixels: Vec<u8> }
     /// Um pedido de quadro falhou na decodificação; a prévia atual fica.
@@ -321,6 +350,10 @@ pub struct State {
     pub trim_end_requested: bool
     pub speed_up_requested: bool
     pub speed_down_requested: bool
+    /// Pedidos da redução de taxa do vídeo (issue #53), como os da
+    /// velocidade: o laço executa com o estado.
+    pub video_fps_up_requested: bool
+    pub video_fps_down_requested: bool
     pub frames_grid_requested: bool
     /// Texto vivo da barra de caminho do topo.
     pub path_text: str
@@ -369,6 +402,8 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         trim_end_requested: false,
         speed_up_requested: false,
         speed_down_requested: false,
+        video_fps_up_requested: false,
+        video_fps_down_requested: false,
         frames_grid_requested: false,
         path_text: "",
         queue: mudae_crop.queue.TaskQueue.new(1u64),
@@ -428,6 +463,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .TrimEndHere => s.trim_end_requested = true,
         .SpeedUp => s.speed_up_requested = true,
         .SpeedDown => s.speed_down_requested = true,
+        .VideoFpsUp => s.video_fps_up_requested = true,
+        .VideoFpsDown => s.video_fps_down_requested = true,
         .ToggleFramesGrid => s.frames_grid_requested = true,
         .SubmitPath => s.path_submit_requested = true,
         .PathChanged(text) => s.path_text = text,
@@ -1425,6 +1462,7 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
         .Done { generation, .. } => generation,
         .Failed { generation, .. } => generation,
         .AnimReady { generation, .. } => generation,
+        .VideoReady { generation, .. } => generation,
         .AnimFrame { generation, .. } => generation,
         .AnimFailed { generation, .. } => generation,
     }
@@ -1514,6 +1552,51 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             pending: [],
                             worker_started: false,
                             anchored: false,
+                            is_video: false,
+                            fps_milli: 0u32,
+                            source_fps_milli: 0u32,
+                            duration_ms: 0u64,
+                            start_ms: 0u64,
+                            video_path: "",
+                            ffmpeg: "",
+                            ffprobe: "",
+                        })
+                    }
+                },
+                .VideoReady { merged, fps_milli, source_fps_milli, duration_ms, start_ms, path, ffmpeg, ffprobe, .. } => {
+                    if merged.len() > 1u64 {
+                        let delays: Vec<u32> = []
+                        for info in merged.view_of() {
+                            delays.push(info.delay_ms)
+                        }
+                        let last = (merged.len() - 1u64).to_u32()
+                        let timeline = mudae_crop.anim.Timeline.new(delays.view_of(), .None, 100u16)
+                        let cache = mudae_crop.anim.FrameCache.default()
+                        if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
+                            cache.insert(0u32, tile.preview_pixels.clone())
+                        }
+                        tile.preview_frame = 0u32
+                        tile.anim = .Some(AnimTile {
+                            merged,
+                            delays,
+                            loop_count: .None,
+                            timeline,
+                            player: mudae_crop.anim.Player.new(100u16),
+                            trim_start: 0u32,
+                            trim_end: last,
+                            displayed_frame: 0u32,
+                            cache,
+                            pending: [],
+                            worker_started: false,
+                            anchored: false,
+                            is_video: true,
+                            fps_milli,
+                            source_fps_milli,
+                            duration_ms,
+                            start_ms,
+                            video_path: path,
+                            ffmpeg,
+                            ffprobe,
                         })
                     }
                 },
@@ -1685,6 +1768,69 @@ pub fn anim_step_speed(mut s: State, up: bool, now_ms: u64) {
                         anim = anim_rebuild(move anim)
                     }
                     tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Um degrau da redução de taxa do vídeo (issue #53): a escada é a do
+/// `anim` (a saída corrente, depois 30/25/20/15/10). Trocar a taxa
+/// remede o trecho na taxa nova — contagem de quadros, atrasos e
+/// estimativa andam juntos —, limpa cache/pendentes e volta ao quadro
+/// 0; decodificar quadro nenhum aqui, como no índice.
+pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let anim = anim
+                    if anim.is_video {
+                        let target = mudae_crop.anim.step_video_fps(anim.source_fps_milli, anim.fps_milli, down)
+                        if target != anim.fps_milli {
+                            let index = mudae_crop.anim.index_video(
+                                tile.src_w,
+                                tile.src_h,
+                                anim.duration_ms,
+                                anim.source_fps_milli,
+                                target,
+                            )
+                            let delays: Vec<u32> = []
+                            for info in index.merged.view_of() {
+                                delays.push(info.delay_ms)
+                            }
+                            let anim = anim
+                            anim.fps_milli = target
+                            anim.merged = index.merged
+                            anim.delays = delays
+                            anim.trim_start = 0u32
+                            anim.trim_end = if index.frame_count > 0u32 { index.frame_count - 1u32 } else { 0u32 }
+                            anim.displayed_frame = 0u32
+                            anim.cache = mudae_crop.anim.FrameCache.default()
+                            if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
+                                let cache = anim.cache
+                                cache.insert(0u32, tile.preview_pixels.clone())
+                                anim.cache = cache
+                            }
+                            anim.pending = []
+                            let anim = anim_rebuild(move anim)
+                            let player = anim.player
+                            player.seek_frame(anim.timeline, 0u32, now_ms)
+                            anim.player = player
+                            tile.anim = .Some(anim)
+                            tile.est_dirty = true
+                        } else {
+                            tile.anim = .Some(anim)
+                        }
+                    } else {
+                        tile.anim = .Some(anim)
+                    }
                 },
                 .None => {}
             }
@@ -2004,6 +2150,9 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
     let speed_text = s.i18n.render(
         mudae_crop.i18n.TextRef.new(.TimelineSpeedPercent).uint("percent", anim.player.speed_percent.to_u64()),
     )
+    let video_fps_text = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.VideoFpsValue).uint("fps", video_fps_display(anim.fps_milli)),
+    )
     v.col("timeline", ui.Box {
         w: .Fixed { pt: TILE_META_W }
         h: .Hug
@@ -2035,6 +2184,20 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
             v.button_box("timeline-trim-start", s.i18n.text(.TimelineTrimStart), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimStartHere)
             v.button_box("timeline-trim-end", s.i18n.text(.TimelineTrimEnd), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimEndHere)
             v.button_box("timeline-frames", s.i18n.text(.RailShowFrames), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ToggleFramesGrid)
+        }
+        if anim.is_video {
+            v.row("timeline-video-fps", ui.Box {
+                w: .Fixed { pt: TILE_META_W }
+                h: .Hug
+                align: .Center
+                justify: .Center
+                gap: 6.0
+            }) { mut v =>
+                v.text("timeline-video-fps-label", s.i18n.text(.VideoFpsLabel), meta_style)
+                v.button_box("timeline-video-fps-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsDown)
+                v.text("timeline-video-fps-value", video_fps_text, meta_style)
+                v.button_box("timeline-video-fps-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsUp)
+            }
         }
     }
 }
@@ -2935,6 +3098,10 @@ pub struct ImportJob {
     /// `curl` absoluto e pasta temporária resolvidos na thread da janela
     /// (o ambiente não alcança a tarefa); vazios = caminhos de sistema.
     pub curl_program: str
+    /// `ffmpeg`/`ffprobe` já resolvidos na thread da janela (pasta do
+    /// app primeiro, PATH depois); vazios = nomes puros no PATH.
+    pub ffmpeg_program: str
+    pub ffprobe_program: str
     pub temp_dir: str
     pub bytes: Vec<u8>
     pub has_bytes: bool
@@ -3002,6 +3169,19 @@ pub struct AnimJob {
     pub doc: mudae_crop.core.Doc
     pub tex_w: u32
     pub tex_h: u32
+    /// Origem de vídeo (issue #53): sem bytes nem produtor GIF — o
+    /// trabalhador decodifica por janelas do trecho, na taxa e no
+    /// tamanho que estes campos dizem.
+    pub is_video: bool
+    pub video_path: str
+    pub ffmpeg: str
+    pub ffprobe: str
+    pub fps_milli: u32
+    pub delay_ms: u32
+    pub frame_count: u32
+    pub src_w: u32
+    pub src_h: u32
+    pub start_ms: u64
 }
 
 /// Trabalhador persistente dos quadros da reprodução (issue #49): recebe
@@ -3015,10 +3195,11 @@ priv fn anim_worker(
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { std.sys.Fs, HostPostSys } {
+) needs { std.sys.Fs, HostPostSys, mudae_crop.os.VideoTool } {
     // Worker permanente (issue #49, molde da integração #46): laço com
     // recv_timeout + flag de parada, um fork só por sessão.
     let producer: Option<mudae_crop.anim.GifProducer> = .None
+    let video_producer: Option<mudae_crop.anim.VideoProducer> = .None
     let cur_gen: u64 = 0u64
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
@@ -3038,7 +3219,10 @@ priv fn anim_worker(
                 if gen_is_current(live_gen, generation) {
                     if cur_gen != generation {
                         cur_gen = generation
-                        let loaded: Option<Vec<u8>> = if job.bytes.len() > 0u64 {
+                        video_producer = .None
+                        let loaded: Option<Vec<u8>> = if job.is_video {
+                            .None
+                        } else if job.bytes.len() > 0u64 {
                             .Some(job.bytes.clone())
                         } else if job.has_bytes {
                             .None
@@ -3058,6 +3242,91 @@ priv fn anim_worker(
                             },
                         }
                     }
+                    if job.is_video {
+                        let stale: bool = match video_producer {
+                            .Some(current) => current.fps_milli != job.fps_milli || current.frame_count != job.frame_count,
+                            .None => true,
+                        }
+                        if stale {
+                            video_producer = .Some(mudae_crop.anim.VideoProducer.new(
+                                job.src_w,
+                                job.src_h,
+                                job.frame_count,
+                                job.delay_ms,
+                                job.fps_milli,
+                                job.start_ms,
+                            ))
+                        }
+                        let taken_v: Option<mudae_crop.anim.VideoProducer> = std.mem.replace(mut video_producer, .None)
+                        match taken_v {
+                            .Some(vp_in) => {
+                                let vp_in = vp_in
+                                let decoded_v: Option<mudae_crop.anim.RawFrame> = match vp_in.cached_frame(job.source_index) {
+                                    .Some(frame) => .Some(frame),
+                                    .None => {
+                                        match vp_in.needs_fetch(job.source_index) {
+                                            .Some((from, count)) => {
+                                                let source = VideoAppSource {
+                                                    path: job.video_path.clone(),
+                                                    ffmpeg: job.ffmpeg.clone(),
+                                                    ffprobe: job.ffprobe.clone(),
+                                                    out_w: job.src_w,
+                                                    out_h: job.src_h,
+                                                    fps_milli: job.fps_milli,
+                                                    start_ms: job.start_ms,
+                                                }
+                                                let fetched: Result<Vec<mudae_crop.anim.RawFrame>, mudae_crop.anim.VideoSourceError> = try {
+                                                    .Ok(fetch_video_window(source, from, count)?)
+                                                } catch {
+                                                    e => .Err(e)
+                                                }
+                                                match fetched {
+                                                    .Err(_) => .None,
+                                                    .Ok(frames) => {
+                                                        vp_in.load_window(from, frames)
+                                                        vp_in.cached_frame(job.source_index)
+                                                    },
+                                                }
+                                            },
+                                            .None => .None,
+                                        }
+                                    },
+                                }
+                                video_producer = .Some(vp_in)
+                                match decoded_v {
+                                    .Some(raw) => {
+                                        if gen_is_current(live_gen, generation) {
+                                            let preview = mudae_crop.import.render_preview_pixels(
+                                                job.src_w,
+                                                job.src_h,
+                                                raw.pixels,
+                                                job.doc,
+                                                job.tex_w,
+                                                job.tex_h,
+                                            )
+                                            send_outcome(
+                                                sink,
+                                                .AnimFrame {
+                                                    generation,
+                                                    frame,
+                                                    preview_w: preview.width,
+                                                    preview_h: preview.height,
+                                                    pixels: preview.pixels,
+                                                },
+                                                host,
+                                            )
+                                        }
+                                    },
+                                    .None => {
+                                        send_outcome(sink, .AnimFailed { generation, frame }, host)
+                                    },
+                                }
+                            },
+                            .None => {
+                                send_outcome(sink, .AnimFailed { generation, frame }, host)
+                            },
+                        }
+                    } else {
                     let taken: Option<mudae_crop.anim.GifProducer> = std.mem.replace(mut producer, .None)
                     match taken {
                         .Some(producer_in) => {
@@ -3103,6 +3372,7 @@ priv fn anim_worker(
                             send_outcome(sink, .AnimFailed { generation, frame }, host)
                         },
                     }
+                    }
                 }
             },
         }
@@ -3127,7 +3397,7 @@ priv fn import_worker(
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { std.sys.Fs, HostPostSys, mudae_crop.net.Http, std.tasks.Tasks } {
+) needs { std.sys.Fs, HostPostSys, mudae_crop.net.Http, std.tasks.Tasks, mudae_crop.os.VideoTool } {
     // Worker permanente: um fork só por sessão. O molde de um disparo por
     // fork derrubava o receptor do canal ao voltar, e os envios seguintes
     // falhavam em silêncio (a fila nunca liberava a vaga). O caminho de
@@ -3151,6 +3421,8 @@ priv fn import_worker(
     let path = job.path
     let url = job.url
     let job_curl_program = job.curl_program
+    let job_ffmpeg = job.ffmpeg_program
+    let job_ffprobe = job.ffprobe_program
     let job_temp_dir = job.temp_dir
     let bytes = job.bytes
     let has_bytes = job.has_bytes
@@ -3249,6 +3521,135 @@ priv fn import_worker(
     let _ = std.sync.Sink.send(sink, .Progress { generation, stage: 1u8, percent: 33u64 })
     wake_window(host)
     let payload_keep = payload.clone()
+    // Vídeo (issue #53): sondar e decodificar só o primeiro quadro pelo
+    // VideoTool, sem passar pelo prepare_first_frame (que não decodifica
+    // vídeo). Origem local usa o próprio caminho; bytes colados/baixados
+    // ganham um arquivo temporário que fica para a reprodução.
+    let sniffed_kind: Option<mudae_crop.import.SourceKind> = mudae_crop.import.sniff_kind(payload_keep.view_of())
+    let is_video_import: bool = match sniffed_kind {
+        .Some(kind) => mudae_crop.import.is_video_kind(kind),
+        .None => false,
+    }
+    if is_video_import && gen_is_current(live_gen, generation) {
+        let kind = match sniffed_kind {
+            .Some(value) => value,
+            .None => mudae_crop.import.SourceKind.Mp4,
+        }
+        let video_path: str = if url.len() > 0u64 || has_bytes {
+            let dir: str = if job_temp_dir.len() > 0u64 { job_temp_dir.clone() } else { "." }
+            let base: str = if dir.ends_with("/") { dir.clone() } else { "$dir/".clone() }
+            let candidate: str = "${base}mudae-crop-video-$generation.mp4".clone()
+            let wrote: bool = try {
+                std.sys.Fs.write(candidate.clone(), payload_keep.clone())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if !wrote {
+                send_outcome(sink, .Failed { generation, error: .VideoFailed, detail: "", link_error: .None }, host)
+                continue
+            }
+            candidate
+        } else {
+            path.clone()
+        }
+        let tools = mudae_crop.os.VideoTools { ffmpeg: job_ffmpeg.clone(), ffprobe: job_ffprobe.clone() }
+        let probed: Result<mudae_crop.os.VideoInfo, mudae_crop.os.VideoError> = try {
+            .Ok(mudae_crop.os.VideoTool.probe(video_path.clone(), tools)?)
+        } catch {
+            e => .Err(e)
+        }
+        match probed {
+            .Err(error) => {
+                send_outcome(sink, .Failed { generation, error: video_import_error(error), detail: "", link_error: .None }, host)
+                continue
+            },
+            .Ok(info) => {
+                let too_many: bool = match mudae_crop.core.check_source_pixels(info.width, info.height) {
+                    .Some(_) => true,
+                    .None => false,
+                }
+                if too_many {
+                    send_outcome(sink, .Failed { generation, error: .SourceTooManyPixels, detail: "", link_error: .None }, host)
+                    continue
+                }
+                let out_fps: u32 = mudae_crop.anim.video_output_fps_milli(info.fps_milli, 0u32)
+                let source = VideoAppSource {
+                    path: video_path.clone(),
+                    ffmpeg: job_ffmpeg.clone(),
+                    ffprobe: job_ffprobe.clone(),
+                    out_w: info.width,
+                    out_h: info.height,
+                    fps_milli: out_fps,
+                    start_ms: 0u64,
+                }
+                let first_frames: Result<Vec<mudae_crop.anim.RawFrame>, mudae_crop.anim.VideoSourceError> = try {
+                    .Ok(fetch_video_window(source, 0u32, 1u32)?)
+                } catch {
+                    e => .Err(e)
+                }
+                match first_frames {
+                    .Err(error) => {
+                        let import_error: mudae_crop.import.ImportError = match error {
+                            .MissingTool => .VideoMissingTool,
+                            .Failed => .VideoFailed,
+                            .Cancelled => .VideoFailed,
+                        }
+                        send_outcome(sink, .Failed { generation, error: import_error, detail: "", link_error: .None }, host)
+                        continue
+                    },
+                    .Ok(frames) => {
+                        if frames.len() == 0u64 {
+                            send_outcome(sink, .Failed { generation, error: .VideoFailed, detail: "", link_error: .None }, host)
+                            continue
+                        }
+                        let first_pixels: Vec<u8> = frames[0].pixels.clone()
+                        let source_pixels = first_pixels.clone()
+                        let decoded_first = mudae_crop.import.DecodedFirst { kind, width: info.width, height: info.height, pixels: first_pixels }
+                        let preview = mudae_crop.import.render_first_preview(decoded_first, doc, tex_w, tex_h)
+                        if !gen_is_current(live_gen, generation) {
+                            continue
+                        }
+                        send_outcome(
+                            sink,
+                            .Done {
+                                generation,
+                                kind,
+                                src_w: info.width,
+                                src_h: info.height,
+                                preview_w: preview.width,
+                                preview_h: preview.height,
+                                pixels: preview.pixels,
+                                source_pixels,
+                            },
+                            host,
+                        )
+                        if gen_is_current(live_gen, generation) {
+                            let index = mudae_crop.anim.index_video(info.width, info.height, info.duration_ms, info.fps_milli, 0u32)
+                            if index.merged.len() > 1u64 {
+                                send_outcome(
+                                    sink,
+                                    .VideoReady {
+                                        generation,
+                                        merged: index.merged,
+                                        fps_milli: index.fps_milli,
+                                        source_fps_milli: out_fps,
+                                        duration_ms: info.duration_ms,
+                                        start_ms: 0u64,
+                                        path: video_path.clone(),
+                                        ffmpeg: job_ffmpeg.clone(),
+                                        ffprobe: job_ffprobe.clone(),
+                                    },
+                                    host,
+                                )
+                            }
+                        }
+                        continue
+                    },
+                }
+            },
+        }
+    }
     let first = match mudae_crop.import.prepare_first_frame(payload) {
         .Ok(value) => value,
         .Err(error) => {
@@ -3638,8 +4039,21 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                 tile.est_applied_seq = outcome.seq
                 tile.est_in_flight = false
                 if outcome.ok {
-                    tile.est_kind = outcome.est_kind
-                    tile.est_bytes = outcome.est_bytes
+                    // Vídeo (issue #53): a estimativa do PNG é de UM
+                    // quadro; a do trecho é esse valor vezes os quadros
+                    // da taxa corrente — reduzir a taxa reduz a
+                    // estimativa na tela, como pede o critério.
+                    let (video_frames, is_video_tile): (u32, bool) = match tile.anim {
+                        .Some(anim) => (anim.merged.len().to_u32(), anim.is_video),
+                        .None => (0u32, false),
+                    }
+                    if is_video_tile && video_frames > 0u32 {
+                        tile.est_bytes = mudae_crop.anim.video_estimated_bytes(video_frames, outcome.est_bytes)
+                        tile.est_kind = 2u8
+                    } else {
+                        tile.est_kind = outcome.est_kind
+                        tile.est_bytes = outcome.est_bytes
+                    }
                     tile.est_w = outcome.width
                     tile.est_h = outcome.height
                     if outcome.seq == tile.est_req_seq {
@@ -3707,7 +4121,7 @@ pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs 
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -3754,6 +4168,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
         .Some(found) => found,
         .None => "",
     }
+    // Ferramentas de vídeo resolvidas uma vez, na thread da janela
+    // (issue #53): pasta do app primeiro, PATH depois.
+    let video_tools = mudae_crop.os.resolve_video_tools()
     let temp_dir: str = mudae_crop.os.system_temp_dir()
     let dispatch_ns: u64 = 0u64
 
@@ -3905,6 +4322,16 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 anim_step_speed(mut state, false, anim_now_ms)
                 changed = true
             }
+            if state.video_fps_up_requested {
+                state.video_fps_up_requested = false
+                anim_step_video_fps(mut state, false, anim_now_ms)
+                changed = true
+            }
+            if state.video_fps_down_requested {
+                state.video_fps_down_requested = false
+                anim_step_video_fps(mut state, true, anim_now_ms)
+                changed = true
+            }
             if state.frames_grid_requested {
                 // Gancho do painel de quadros (#50): por ora só consome.
                 state.frames_grid_requested = false
@@ -3947,6 +4374,7 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .Done { generation, .. } => generation,
                     .Failed { generation, .. } => generation,
                     .AnimReady { generation, .. } => generation,
+                    .VideoReady { generation, .. } => generation,
                     .AnimFrame { generation, .. } => generation,
                     .AnimFailed { generation, .. } => generation,
                 }
@@ -4093,6 +4521,68 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                             },
                             .None => 0u32,
                         }
+                        let job_is_video: bool = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.is_video,
+                                .None => false,
+                            },
+                            .None => false,
+                        }
+                        let job_video_path: str = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.video_path.clone(),
+                                .None => "",
+                            },
+                            .None => "",
+                        }
+                        let job_ffmpeg: str = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.ffmpeg.clone(),
+                                .None => "",
+                            },
+                            .None => "",
+                        }
+                        let job_ffprobe: str = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.ffprobe.clone(),
+                                .None => "",
+                            },
+                            .None => "",
+                        }
+                        let job_fps_milli: u32 = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.fps_milli,
+                                .None => 0u32,
+                            },
+                            .None => 0u32,
+                        }
+                        let job_delay_ms: u32 = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => {
+                                    if frame < anim.delays.len().to_u32() {
+                                        anim.delays[frame.to_u64()]
+                                    } else {
+                                        0u32
+                                    }
+                                },
+                                .None => 0u32,
+                            },
+                            .None => 0u32,
+                        }
+                        let job_frame_count: u32 = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.merged.len().to_u32(),
+                                .None => 0u32,
+                            },
+                            .None => 0u32,
+                        }
+                        let job_start_ms: u64 = match state.tile {
+                            .Some(tile) => match tile.anim {
+                                .Some(anim) => anim.start_ms,
+                                .None => 0u64,
+                            },
+                            .None => 0u64,
+                        }
                         anim_mark_pending(mut state, frame)
                         let anim_job = AnimJob {
                             generation: job_gen,
@@ -4104,6 +4594,22 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                             doc: job_doc,
                             tex_w: preview_pixel_size(sh).0,
                             tex_h: preview_pixel_size(sh).1,
+                            is_video: job_is_video,
+                            video_path: job_video_path,
+                            ffmpeg: job_ffmpeg,
+                            ffprobe: job_ffprobe,
+                            fps_milli: job_fps_milli,
+                            delay_ms: job_delay_ms,
+                            frame_count: job_frame_count,
+                            src_w: match state.tile {
+                                .Some(tile) => tile.src_w,
+                                .None => 0u32,
+                            },
+                            src_h: match state.tile {
+                                .Some(tile) => tile.src_h,
+                                .None => 0u32,
+                            },
+                            start_ms: job_start_ms,
                         }
                         diag_log(diag, "anim job gen=$job_gen frame=$frame src=$source_index")
                         let queued_anim = std.sync.Channel.send(anim_jobs, move anim_job)
@@ -4243,6 +4749,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                         path: job_path,
                         url: job_url,
                         curl_program: curl_program.clone(),
+                        ffmpeg_program: video_tools.ffmpeg.clone(),
+                        ffprobe_program: video_tools.ffprobe.clone(),
                         temp_dir: temp_dir.clone(),
                         bytes: job_bytes,
                         has_bytes: job_has_bytes,

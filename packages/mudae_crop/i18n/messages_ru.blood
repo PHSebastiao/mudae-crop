@@ -632,7 +632,7 @@ priv fn ru(key: Key) -> str {
         .EmptyInviteNoDrop => "Вставьте или откройте изображение",
         .PlatformLinuxLimitations => "В этой сборке для Linux нет экранного диктора; в Wayland нет ввода на японском/китайском (IME).",
         // --- импорт и просмотр (issue #45) ---
-        .ImportVideoKind => "Это видео. Предпросмотр первого кадра появится с поддержкой видео.",
+        .ImportVideoKind => "Это видео здесь не удалось открыть.",
         .ImportLinkLater => "Сетевые ссылки появятся на этапе HTTP; пока вставьте локальный путь.",
         .ImportPasteEmpty => "Вставлено ничего полезного: скопируйте изображение, файлы или путь.",
         .ImportStageReading => "Чтение файла…",
@@ -670,5 +670,10 @@ priv fn ru(key: Key) -> str {
         .OptimizePanelNoTarget => "без цели",
         .OptimizePanelShowBefore => "Показать до",
         .OptimizePanelShowAfter => "Показать после",
+        // --- vídeo como origem (issue #53) ---
+        .VideoMissingTool => "Для открытия видео не хватает ffmpeg/ffprobe: установите пакет ffmpeg (вместе с ffprobe) и попробуйте снова. Остальная часть приложения продолжит работать.",
+        .VideoFailed => "Не удалось прочитать это видео: повреждённый файл или неподдерживаемый формат.",
+        .VideoFpsLabel => "Частота кадров видео",
+        .VideoFpsValue => "{fps} кадров/с",
     }
 }

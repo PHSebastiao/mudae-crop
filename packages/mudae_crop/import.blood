@@ -4,9 +4,12 @@
 /// primeiro quadro. Puro em relação ao disco: os bytes chegam prontos; quem
 /// lê arquivo ou clipboard é o laço da janela.
 ///
-/// Vídeo (MP4/M4V/MOV/WebM) é identificado e conferido, mas o primeiro
-/// quadro dele depende do `ffmpeg` da etapa de vídeo (A5): por ora vira
-/// `ImportError.VideoKind`, um bloco de erro traduzido — nunca derruba o app.
+/// Vídeo (MP4/M4V/MOV/WebM) é identificado pelo conteúdo, mas o primeiro
+/// quadro dele depende do `ffmpeg` (A5, issue #53): `prepare_first_frame`
+/// devolve `ImportError.VideoKind` e quem tem o `VideoTool` (a tarefa da
+/// janela) intercepta o vídeo antes, sonda e decodifica só o trecho —
+/// faltando a ferramenta, o bloco explica o que instalar e o resto do
+/// app segue funcionando.
 /// O link de rede entra no mesmo ponto em que a barra de caminho o reconhece
 /// (issue #60): a tarefa baixa pelo `net` e entrega os bytes aqui.
 namespace mudae_crop.import
@@ -38,8 +41,15 @@ pub enum ImportError {
     SourceTooManyPixels
     /// Conteúdo que nenhum formato O5 reconhece.
     UnsupportedKind
-    /// Vídeo reconhecido; prévia pelo ffmpeg é etapa posterior.
+    /// Vídeo reconhecido pelo conteúdo; a prévia mora no `ffmpeg`
+    /// (issue #53) e este código sai de `prepare_first_frame`, que não
+    /// decodifica vídeo — o caminho da janela intercepta antes.
     VideoKind
+    /// Vídeo sem `ffmpeg`/`ffprobe`: mensagem que explica o que
+    /// instalar, só esta função desligada (issue #53).
+    VideoMissingTool
+    /// A sondagem ou a decodificação do vídeo falhou.
+    VideoFailed
     /// Cabeçalho/decodificação do primeiro quadro falhou.
     Corrupt
     /// Zero bytes.

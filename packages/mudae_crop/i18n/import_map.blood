@@ -12,6 +12,8 @@ pub fn import_key(error: mudae_crop.import.ImportError) -> Key {
         .SourceTooManyPixels => .LimitsSourcePixels,
         .UnsupportedKind => .ImportUnsupported,
         .VideoKind => .ImportVideoKind,
+        .VideoMissingTool => .VideoMissingTool,
+        .VideoFailed => .VideoFailed,
         .Corrupt => .ImportCorrupt,
         .Empty => .ImportEmpty,
         .ReadFailed => .AppReadFailed,

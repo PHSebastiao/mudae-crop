@@ -632,7 +632,7 @@ priv fn en(key: Key) -> str {
         .EmptyInviteNoDrop => "Paste or open an image",
         .PlatformLinuxLimitations => "On Linux, this build has no screen reader; under Wayland there is no Japanese/Chinese input (IME).",
         // --- import and view (issue #45) ---
-        .ImportVideoKind => "This is a video. The first-frame preview arrives with video support.",
+        .ImportVideoKind => "This video could not be opened here.",
         .ImportLinkLater => "Network links arrive with the HTTP step; for now paste a local path.",
         .ImportPasteEmpty => "Nothing useful was pasted: copy an image, files or a path.",
         .ImportStageReading => "Reading file…",
@@ -670,5 +670,10 @@ priv fn en(key: Key) -> str {
         .OptimizePanelNoTarget => "no target",
         .OptimizePanelShowBefore => "Show before",
         .OptimizePanelShowAfter => "Show after",
+        // --- vídeo como origem (issue #53) ---
+        .VideoMissingTool => "ffmpeg/ffprobe is missing for opening videos: install the ffmpeg package (with ffprobe) and try again. The rest of the app keeps working.",
+        .VideoFailed => "This video could not be read: corrupt file or unsupported format.",
+        .VideoFpsLabel => "Video frame rate",
+        .VideoFpsValue => "{fps} fps",
     }
 }

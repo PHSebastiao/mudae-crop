@@ -59,7 +59,7 @@ pub struct CmdOutcome {
 /// `xclip`, `xdg-open`...). É o serviço de teste das camadas Linux: em
 /// teste, uma camada `Runner` em Blood responde por nome de programa e os
 /// fallbacks são exercitados sem janela nem sessão gráfica.
-pub service Runner {
+pub shareable service Runner {
     fn run(program: str, args: [str]) -> CmdOutcome
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome
 }
