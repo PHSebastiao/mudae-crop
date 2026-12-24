@@ -774,6 +774,7 @@ pub enum Key {
     UxTokenMissing,
     UxTokenFailed,
     UxStageHintReorder,
+    UxSpotlightBtn,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1547,5 +1548,6 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UxTokenMissing)
     keys.push(Key.UxTokenFailed)
     keys.push(Key.UxStageHintReorder)
+    keys.push(Key.UxSpotlightBtn)
     keys
 }
