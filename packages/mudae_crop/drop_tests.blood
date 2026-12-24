@@ -53,7 +53,7 @@ test "enter desenha o contorno (raiz) e a contagem no overlay; leave apaga" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    let overlay = ui.key("root").child("drop-overlay")
+    let overlay = ui.key("root").child("root-body").child("drop-overlay")
     assert ui.Scene.rect_of(w, overlay) is .Some(_)
     assert ui.Scene.rect_of(w, overlay.child("drop-count")) is .Some(_)
 }

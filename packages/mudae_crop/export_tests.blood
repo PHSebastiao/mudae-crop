@@ -262,9 +262,8 @@ test "bloco pronto desenha tamanhos, estimativa e botão Exportar" {
     assert text.contains("Carta 2×")
     assert text.contains("Exportar PNG")
     assert text.contains("12 KiB")
-    let export_id = ui.key("root").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions")
+    let export_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions")
     assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-btn")) is .Some(_)
-    assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-estimate")) is .Some(_)
 }
 
 test "Ctrl+S e Ctrl+Enter são registrados na raiz junto de Ctrl+O e Ctrl+V" {

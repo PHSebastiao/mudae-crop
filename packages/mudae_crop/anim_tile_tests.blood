@@ -231,7 +231,7 @@ test "bloco animado desenha a linha do tempo com contagem, velocidade e trecho" 
     assert text.contains("Início aqui")
     assert text.contains("Fim aqui")
     assert text.contains("Quadros")
-    let timeline_id = ui.key("root").child("timeline-fixed").child("timeline")
+    let timeline_id = ui.key("root").child("root-body").child("timeline-fixed").child("timeline")
     assert ui.Scene.rect_of(w, timeline_id) is .Some(_)
     assert ui.Scene.rect_of(w, timeline_id.child("timeline-main").child("timeline-bar")) is .Some(_)
 }
@@ -375,4 +375,27 @@ test "estimativa do vídeo segue os quadros da taxa corrente" {
         },
     }
     assert reduced.est_bytes == 50000u64
+}
+
+test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 2)" {
+    let s = ready_anim_state()
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert mudae_crop.app.gif_export_ok(tile),
+        .None => assert false,
+    }
+    let _ = mudae_crop.app.on(mut s, .SetFormatGif, ui.Cmds.new())
+    assert s.export_format is .Gif
+    // Trocar para um bloco parado devolve a sessão para PNG.
+    let gen2 = mudae_crop.app.begin_import_path(mut s, "/fotos/parada.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, mudae_crop.app.ImportOutcome.Done {
+        generation: gen2,
+        kind: .Png,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    })
+    assert s.export_format is .Png
 }

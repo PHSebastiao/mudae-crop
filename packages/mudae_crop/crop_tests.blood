@@ -335,7 +335,8 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
 priv fn stage_rect(w: ui.Scene<mudae_crop.app.Msg>, name: str) -> ui.Rect {
     // A chave do bloco é o id estável (issue #55); o primeiro bloco dos
     // testes nasce da geração 1 da fila.
-    let id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child(name)
+    let tile_root = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1")
+    let id = if name == "tile-stage" { tile_root.child("tile-stage-frame").child(name) } else { tile_root.child(name) }
     match ui.Scene.rect_of(w, id) {
         .Some(rect) => rect,
         .None => {
@@ -532,7 +533,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
     }
     let btn = stage_rect(w, "tile-actions")
     let _ = btn
-    let drop_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions-2").child("tile-eyedropper-btn")
+    let drop_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions-2").child("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,
@@ -591,7 +592,7 @@ test "digitar no campo de caminho não dispara as teclas do recorte" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let field_id = ui.key("root").child("topbar").child("path")
+    let field_id = ui.key("root").child("root-body").child("topbar").child("path")
     match ui.Scene.rect_of(w, field_id) {
         .Some(rect) => {
             let x = rect.x + 20.0

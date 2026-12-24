@@ -36,11 +36,12 @@ priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
 }
 
 priv fn tile_key(id: u64) -> ui.Id {
-    ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}")
+    ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${id}")
 }
 
 priv fn stage_of(w: ui.Scene<mudae_crop.app.Msg>, id: u64, name: str) -> ui.Rect {
-    match ui.Scene.rect_of(w, tile_key(id).child(name)) {
+    let key = if name == "tile-stage" { tile_key(id).child("tile-stage-frame").child(name) } else { tile_key(id).child(name) }
+    match ui.Scene.rect_of(w, key) {
         .Some(rect) => rect,
         .None => {
             assert false
@@ -283,7 +284,7 @@ test "sem janela: duplo clique abre o destaque e Esc sai" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-stage")) is .Some(_)
+    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-stage-frame").child("tile-stage")) is .Some(_)
     assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-stage")) is .None
     let frame = stage_of(w, 1u64, "tile-stage")
     let cx = frame.x + frame.w * 0.5
@@ -301,7 +302,7 @@ test "sem janela: duplo clique abre o destaque e Esc sai" {
     }
     // O palco do destaque (origem inteira) substitui o do bloco.
     assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-stage").child("tile-spotlight-overlay")) is .Some(_)
-    assert ui.Scene.rect_of(w, tile_key(1u64).child("tile-spotlight-hint")) is .Some(_)
+    assert ui.Scene.rect_of(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-hint").child("stage-hint-spotlight")) is .Some(_)
     // Esc sai do destaque.
     w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
     assert s.spotlight_tile_id == 0u64

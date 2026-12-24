@@ -111,7 +111,7 @@ test "primeiro lançamento abre o tour; quem já viu não recebe de novo" {
     assert s.tour_step == 0u64
     // Boas-vindas não tem alvo: cartão centrado.
     assert mudae_crop.app.tour_target(s) is .None
-    assert mudae_crop.app.tour_title(s) == "Bem-vindo ao mudae crop"
+    assert mudae_crop.app.tour_title(s) == "Bem-vindo ao Mudae Crop"
 
     let seen = mudae_crop.app.State.new(.PtBr)
     let settings = mudae_crop.core.Settings.default()
@@ -170,11 +170,11 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
     let root = ui.key("root")
-    assert ui.Scene.rect_of(w, root.child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-languages")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-motion-toggle")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("topbar").child("top-settings")) is .Some(_)
-    assert ui.Scene.rect_of(w, root.child("topbar").child("top-shortcuts")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-languages")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-motion-toggle")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("root-body").child("topbar").child("top-settings")) is .Some(_)
+    assert ui.Scene.rect_of(w, root.child("root-body").child("topbar").child("top-shortcuts")) is .Some(_)
 
     send(mut s, .OpenShortcuts)
     let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
@@ -183,8 +183,8 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let sh = ui.FakeShell {}
         let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    assert ui.Scene.rect_of(w2, root.child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel")) is .Some(_)
-    assert ui.Scene.rect_of(w2, root.child("stage-all").child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel").child("shortcut-pair-undo-redo").child("shortcut-undo")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel").child("shortcut-pair-undo-redo").child("shortcut-undo")) is .Some(_)
 
     send(mut s, .OpenTour)
     let w3 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
@@ -193,6 +193,6 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let sh = ui.FakeShell {}
         let _ = w3.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    assert ui.Scene.rect_of(w3, root.child("stage-all").child("tour-overlay").child("tour-card")) is .Some(_)
-    assert ui.Scene.rect_of(w3, root.child("stage-all").child("tour-overlay").child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
+    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card")) is .Some(_)
+    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
 }

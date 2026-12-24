@@ -200,7 +200,7 @@ test "arquivo ruim vira bloco em erro com mensagem traduzida no lugar" {
     let text = decl_text(w2)?
     assert text.contains("quebrado.png")
     assert text.contains("corrompido")
-    assert ui.Scene.rect_of(w2, ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-error-row").child("tile-error")) is .Some(_)
+    assert ui.Scene.rect_of(w2, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-error-row").child("tile-error")) is .Some(_)
 }
 
 test "cancelar volta à tela vazia e derruba o resultado que chegar depois" {
@@ -286,8 +286,8 @@ test "bloco pronto desenha a imagem e o nome do arquivo embaixo" {
     assert text.contains("carta.png")
     assert text.contains("PNG")
     assert text.contains("800×1000")
-    let stage = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1")
-    let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-stage").child("tile-preview")) else { assert false; return }
+    let stage = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1")
+    let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-stage-frame").child("tile-stage").child("tile-preview")) else { assert false; return }
     assert (preview.w - mudae_crop.app.FRAME_W).abs() < 0.01
     assert (preview.h - mudae_crop.app.FRAME_H).abs() < 0.01
     assert ui.Scene.rect_of(w, stage.child("tile-name-row").child("tile-name")) is .Some(_)

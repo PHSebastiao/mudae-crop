@@ -247,9 +247,9 @@ test "janela estreita: coluna vira ícones e o ícone abre o painel (spec §12)"
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    let icons = ui.key("root").child("stage-all").child("stage").child("left-icons")
+    let icons = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-icons")
     assert ui.Scene.rect_of(w, icons) is .Some(_)
-    let panel = ui.key("root").child("stage-all").child("stage").child("left-panel")
+    let panel = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
     assert ui.Scene.rect_of(w, panel) is .None
     // Abrir o painel pelo ícone o desenha ao lado dos ícones.
     s.left_open = true

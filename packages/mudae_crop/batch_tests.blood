@@ -254,7 +254,7 @@ test "painel esquerdo: botão do modo e, durante o lote, progresso e cancelar" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    let left = ui.key("root").child("stage-all").child("stage").child("left-panel")
+    let left = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
     assert ui.Scene.rect_of(w, left.child("left-import-mode-btn")) is .Some(_)
     assert ui.Scene.rect_of(w, left.child("left-batch-progress")) is .Some(_)
     assert ui.Scene.rect_of(w, left.child("left-batch-cancel-btn")) is .Some(_)

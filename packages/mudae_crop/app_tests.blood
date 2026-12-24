@@ -49,13 +49,13 @@ test "tela vazia desenha retângulo 9:14 centralizado, convite e botão" {
     assert w.slab.v.decl.strokes.len() == 4u64
     assert sh.strokes >= 4u64
 
-    let frame_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("empty-frame")
+    let frame_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("empty-frame")
     let .Some(frame) = ui.Scene.rect_of(w, frame_id) else { assert false; return }
     assert (frame.w - mudae_crop.app.FRAME_W).abs() < 0.01
     assert (frame.h - mudae_crop.app.FRAME_H).abs() < 0.01
     assert (frame.w * 14.0 - frame.h * 9.0).abs() < 0.01
 
-    let group_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty")
+    let group_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty")
     let .Some(group) = ui.Scene.rect_of(w, group_id) else { assert false; return }
     // O centro é o da coluna central entre a esquerda (180) e a SAÍDA
     // fixa (220) da issue #84: (180 + 980) / 2 = 580.
@@ -63,7 +63,7 @@ test "tela vazia desenha retângulo 9:14 centralizado, convite e botão" {
     // A prancheta começa abaixo da barra de caminho (34 pt + 12 de respiro) e
     // termina antes da barra de borda e paleta (issue #47): o centro do
     // convite é o centro da área que sobra, não da janela.
-    let .Some(panels) = ui.Scene.rect_of(w, ui.key("root").child("panels")) else { assert false; return }
+    let .Some(panels) = ui.Scene.rect_of(w, ui.key("root").child("root-body").child("panels")) else { assert false; return }
     let stage_center_y = (mudae_crop.app.TOPBAR_H + 12.0 + (800.0 - panels.h - 12.0)) * 0.5
     assert (group.y + group.h * 0.5 - stage_center_y).abs() < 0.5
 
@@ -101,7 +101,7 @@ test "limitações de plataforma aparecem na tela vazia quando marcadas" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     let text = decl_text(w)?
     assert text.contains("não tem leitor de tela")
-    assert ui.Scene.rect_of(w, ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("limitations-row").child("platform-limitations")) is .Some(_)
+    assert ui.Scene.rect_of(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("limitations-row").child("platform-limitations")) is .Some(_)
 }
 
 test "todo texto da tela vazia troca com o idioma ativo" {
@@ -150,7 +150,7 @@ test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
     assert state.open_requested
     state.open_requested = false
 
-    let open_id = ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open")
+    let open_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open")
     let .Some(open) = ui.Scene.rect_of(w, open_id) else { assert false; return }
     let x = open.x + open.w * 0.5
     let y = open.y + open.h * 0.5
@@ -252,7 +252,7 @@ test "diálogo escolhido guarda o caminho e aparece na tela" {
         let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
         let text = decl_text(w)?
         assert text.contains("carta 9x14.png")
-        assert ui.Scene.rect_of(w, ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-name-row").child("tile-name")) is .Some(_)
+        assert ui.Scene.rect_of(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-name-row").child("tile-name")) is .Some(_)
     }
 }
 
@@ -343,6 +343,6 @@ test "falha do diálogo vira frase traduzida na tela" {
         let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
         let text = decl_text(w)?
         assert text.contains("Não foi possível abrir o diálogo de arquivos.")
-        assert ui.Scene.rect_of(w, ui.key("root").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open-error")) is .Some(_)
+        assert ui.Scene.rect_of(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open-error")) is .Some(_)
     }
 }
