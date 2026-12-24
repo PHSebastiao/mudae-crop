@@ -10,7 +10,7 @@ namespace mudae_crop.board
 /// vazio) e o respiro entre blocos.
 pub const TILE_W: f64 = 270.0
 pub const TILE_H: f64 = 420.0
-pub const GAP: f64 = 24.0
+pub const GAP: f64 = 18.0
 pub const PAD: f64 = 24.0
 
 /// Limites do zoom da prancheta (Ctrl+roda) e do enquadrar (Ctrl+0).

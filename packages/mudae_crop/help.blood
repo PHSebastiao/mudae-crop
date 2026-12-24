@@ -178,10 +178,11 @@ pub fn open_shortcuts(mut s: State) {
     s.history_clear_confirm = false
 }
 
-/// Esc fecha o painel de cima: Configurações, depois atalhos, depois o tour
-/// (pular o tour marca o "já viu", como o botão Pular); sem painel aberto,
-/// Esc sai do destaque (issue #55). O destaque também fecha pelo botão
-/// (CloseSpotlight) — um único handler de Esc para a tela inteira.
+/// Esc fecha o painel de cima: Configurações, depois atalhos, histórico e o
+/// tour (pular o tour marca o "já viu", como o botão Pular). Sem painel
+/// aberto, delega ao mesmo `escape_tile` do palco: sai do destaque, do modo
+/// Reordenar, do conta-gotas, do Ajustar ou fecha a grade (issue #81: um
+/// único handler de Esc para a tela inteira, independente do foco de mouse).
 pub fn close_top_overlay(mut s: State) {
     if s.settings_open {
         s.settings_open = false
@@ -193,7 +194,7 @@ pub fn close_top_overlay(mut s: State) {
     } else if s.tour_open {
         tour_skip(mut s)
     } else {
-        let _ = exit_spotlight(mut s)
+        escape_tile(mut s)
     }
 }
 

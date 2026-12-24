@@ -1188,34 +1188,44 @@ pub fn sync_custom_texts(mut tile: Tile) {
 }
 
 priv fn set_tile_out(mut s: State, out: mudae_crop.core.OutSize) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
+                let id = tile.id
                 let source = tile_source(tile)
                 tile.doc = mudae_crop.export_png.with_out_size(tile.doc, source, out)
+                let after = tile.doc.clone()
                 sync_custom_texts(mut tile)
                 tile.est_dirty = true
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
 }
 
 priv fn toggle_tile_custom_lock(mut s: State) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
+                let id = tile.id
                 let source = tile_source(tile)
                 tile.doc = mudae_crop.export_png.toggle_custom_lock(tile.doc, source)
+                let after = tile.doc.clone()
                 sync_custom_texts(mut tile)
                 tile.est_dirty = true
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -1235,11 +1245,13 @@ priv fn parse_custom_side(text: str) -> Option<u32> {
 }
 
 priv fn custom_width_changed(mut s: State, text: str) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             tile.custom_w_text = text.clone()
+            let id = tile.id
+            let changed = false
             if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 match parse_custom_side(text) {
                     .Some(width) => {
@@ -1260,22 +1272,27 @@ priv fn custom_width_changed(mut s: State, text: str) {
                         tile.custom_h_text = "$oh"
                         let _ = ow
                         tile.est_dirty = true
+                        changed = true
                     },
                     .None => {}
                 }
             }
+            let after = tile.doc.clone()
             put_active(mut s, move tile)
+            if changed { record_doc_edit(mut s, id, after, .None) }
         },
         .None => {}
     }
 }
 
 priv fn custom_height_changed(mut s: State, text: str) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             tile.custom_h_text = text.clone()
+            let id = tile.id
+            let changed = false
             if tile_ready(tile) && !mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
                 match parse_custom_side(text) {
                     .Some(height) => {
@@ -1294,11 +1311,14 @@ priv fn custom_height_changed(mut s: State, text: str) {
                         let (ow, _) = tile.doc.output_size()
                         tile.custom_w_text = "$ow"
                         tile.est_dirty = true
+                        changed = true
                     },
                     .None => {}
                 }
             }
+            let after = tile.doc.clone()
             put_active(mut s, move tile)
+            if changed { record_doc_edit(mut s, id, after, .None) }
         },
         .None => {}
     }
@@ -1339,12 +1359,14 @@ pub fn ensure_waifu_probe_requested(mut s: State) -> bool {
 /// Aplica um `Doc` novo do waifu2x ao bloco, marcando a estimativa suja e
 /// limpando a prévia processada anterior (o quadro velho não vale mais).
 priv fn waifu_apply_doc(mut s: State, move new_doc: mudae_crop.core.Doc) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 tile.doc = new_doc
+                let after = tile.doc.clone()
                 sync_custom_texts(mut tile)
                 tile.est_dirty = true
                 tile.waifu_prev_status = 0u8
@@ -1352,8 +1374,11 @@ priv fn waifu_apply_doc(mut s: State, move new_doc: mudae_crop.core.Doc) {
                 tile.waifu_prev_w = 0u32
                 tile.waifu_prev_h = 0u32
                 tile.waifu_prev_error = .None
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -1533,7 +1558,8 @@ priv fn attach_tile_input(mut v: ui.View<Msg>, index: u64) {
     v.on_key(ui.KeyIn.Char { ch: 93u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 93u32 }, plain))
     v.on_key(ui.KeyIn.Char { ch: 123u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 123u32 }, shifted))
     v.on_key(ui.KeyIn.Char { ch: 125u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 125u32 }, shifted))
-    v.on_key(ui.KeyIn.Escape, plain, .CropKey(ui.KeyIn.Escape, plain))
+    // Esc é tratado pelo handler único da tela (`View.key` → CloseTopOverlay,
+    // issue #81): um `on_key` focado no palco engolia o Esc antes dos painéis.
     // Alt+←/→ (issue #67): reordenar o bloco ativo, sem arrastar.
     let alted = ui.Mods { opt: true }
     v.on_key(ui.KeyIn.Left, alted, .MoveActiveLeft)
@@ -1775,11 +1801,20 @@ priv fn handle_board_input(mut s: State, ev: ui.InputEvent) {
                 // Mesmo fator do zoom de recorte: roda para cima amplia.
                 let f: f64 = mudae_crop.crop.zoom_factor_wheel(dy)
                 s.board_view = mudae_crop.board.zoom_at(s.board_view, f, cx, cy, s.tiles.len(), vw.to_f64(), vh.to_f64())
+            } else if ev.mods.shift {
+                s.board_view = mudae_crop.board.scroll_by(
+                    s.board_view,
+                    dy.to_f64() * 40.0,
+                    0.0,
+                    s.tiles.len(),
+                    vw.to_f64(),
+                    vh.to_f64(),
+                )
             } else {
                 s.board_view = mudae_crop.board.scroll_by(
                     s.board_view,
                     dx.to_f64() * 40.0,
-                    dy.to_f64() * 40.0,
+                    0.0,
                     s.tiles.len(),
                     vw.to_f64(),
                     vh.to_f64(),
@@ -1806,17 +1841,21 @@ pub fn board_viewport_pt(s: State, window_w: f32, window_h: f32) -> (f32, f32) {
     (w, window_h)
 }
 
-/// Ctrl+0: enquadra todos os blocos na área visível da prancheta.
+/// Ctrl+0: enquadra todos os blocos na área visível da prancheta e sai
+/// do destaque (issue #77: Enquadrar tudo voltava do palco ampliado).
 pub fn fit_board(mut s: State) {
+    let _ = exit_spotlight(mut s)
     let (vw, vh) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
     s.board_view = mudae_crop.board.fit_view(s.tiles.len(), vw.to_f64(), vh.to_f64())
 }
 
 priv fn pointer_down(mut s: State, x: f64, y: f64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let doc_edited: Option<mudae_crop.core.Doc> = .None
+            let edited_id: u64 = 0u64
             if tile_ready(tile) {
                 tile.pointer_x = x
                 tile.pointer_y = y
@@ -1838,6 +1877,8 @@ priv fn pointer_down(mut s: State, x: f64, y: f64) {
                         .Some(color) => {
                             tile.doc.pad_color = color
                             tile.eyedropper = false
+                            edited_id = tile.id
+                            doc_edited = .Some(tile.doc.clone())
                             tile_after_gesture(mut tile, true)
                         },
                         .None => {}
@@ -1861,16 +1902,25 @@ priv fn pointer_down(mut s: State, x: f64, y: f64) {
                 }
             }
             put_active(mut s, move tile)
+            match doc_edited {
+                .Some(after) => record_doc_edit(mut s, edited_id, after, .None),
+                .None => {}
+            }
         },
         .None => {}
     }
 }
 
 priv fn pointer_move(mut s: State, x: f64, y: f64, mods: ui.Mods) {
+    let active_ix = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    let gesturing: bool = active_ix < s.tiles.len() && s.tiles[active_ix].gesture is .Some(_)
+    if gesturing { sync_core_board(mut s) }
     let taken: Option<Tile> = take_active(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let edited: Option<mudae_crop.core.Doc> = .None
+            let edited_id: u64 = 0u64
             if tile_ready(tile) {
                 tile.pointer_x = x
                 tile.pointer_y = y
@@ -1909,11 +1959,17 @@ priv fn pointer_move(mut s: State, x: f64, y: f64, mods: ui.Mods) {
                                 tile_after_gesture(mut tile, false)
                             },
                         }
+                        edited_id = tile.id
+                        edited = .Some(tile.doc.clone())
                     },
                     .None => {}
                 }
             }
             put_active(mut s, move tile)
+            match edited {
+                .Some(after) => record_doc_edit(mut s, edited_id, after, .Some(mudae_crop.core.Gesture.Drag)),
+                .None => {}
+            }
         },
         .None => {}
     }
@@ -1937,11 +1993,12 @@ priv fn pointer_up(mut s: State) {
 }
 
 priv fn pointer_wheel(mut s: State, x: f64, y: f64, dy: f32) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 let source = tile_source(tile)
                 let map = tile_display_map(tile)
                 mudae_crop.crop.zoom_at_pointer(
@@ -1952,14 +2009,18 @@ priv fn pointer_wheel(mut s: State, x: f64, y: f64, dy: f32) {
                     y,
                     mudae_crop.crop.zoom_factor_wheel(dy),
                 )
+                let after = tile.doc.clone()
                 tile.pointer_x = x
                 tile.pointer_y = y
                 tile.has_pointer = true
                 // No Ajustar a sobreposição redesenha sozinha; fora dele a
                 // roda é um gesto discreto e sai em qualidade final.
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Wheel))
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -1977,6 +2038,27 @@ priv fn sync_core_board(mut s: State) {
         ))
     }
     s.core_board = board
+}
+
+/// Tira o ativo para um ajuste de `Doc` já com a `core_board` espelhada no
+/// estado anterior — o `record_doc_edit` seguinte fecha um passo `Edit` no
+/// histórico do core (issue #78).
+priv fn take_active_for_edit(mut s: State) -> Option<Tile> {
+    sync_core_board(mut s)
+    take_active(mut s)
+}
+
+/// Registra a edição de `Doc` do bloco no histórico do core, como passo
+/// próprio (ou coalescido no gesto contínuo). A `core_board` já contém o
+/// `before` (pelo `take_active_for_edit`); aqui só o `after` entra.
+priv fn record_doc_edit(mut s: State, id: u64, doc_after: mudae_crop.core.Doc, gesture: Option<mudae_crop.core.Gesture>) {
+    let history = s.history
+    let board = s.core_board
+    let depot = s.depot
+    let _ = history.edit(mut board, mut depot, mudae_crop.core.TileId.new(id), doc_after, gesture, s.now_ms)
+    s.history = history
+    s.core_board = board
+    s.depot = depot
 }
 
 /// Reconcilia o app depois de um desfazer/refazer do core: o que saiu da
@@ -2585,69 +2667,89 @@ priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn nudge_tile(mut s: State, dx_px: f64, dy_px: f64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 let source = tile_source(tile)
                 mudae_crop.crop.pan_keys(mut tile.doc, source, dx_px, dy_px)
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Drag))
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
 }
 
 priv fn resize_tile_keys(mut s: State, dx_px: f64, dy_px: f64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) && tile.adjust {
+                let id = tile.id
                 let source = tile_source(tile)
                 mudae_crop.crop.resize_keys(mut tile.doc, source, dx_px, dy_px)
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Drag))
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
 }
 
 priv fn zoom_tile(mut s: State, factor: f64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 let source = tile_source(tile)
                 mudae_crop.crop.zoom_centre(mut tile.doc, source, factor)
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Wheel))
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
 }
 
 priv fn rotate_tile(mut s: State) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 let source = tile_source(tile)
                 mudae_crop.crop.rotate_crop(mut tile.doc, source)
+                let after = tile.doc.clone()
                 if tile.adjust {
                     // A origem inteira girou junto: nova textura do palco.
                     tile_request_adjust(mut tile)
                 } else {
                     tile_after_gesture(mut tile, true)
                 }
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -2743,16 +2845,23 @@ priv fn reset_panels(mut s: State) {
 /// `[`/`]` e os botões −/+ da barra: um degrau de borda, com a prévia pedida
 /// ao sair do gesto (a borda é pintada por último no render).
 priv fn step_border_tile(mut s: State, delta: i64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
             if tile_ready(tile) {
+                let id = tile.id
                 if mudae_crop.panels.adjust_border_width(mut tile.doc, delta) {
+                    let after = tile.doc.clone()
                     tile_after_gesture(mut tile, true)
+                    put_active(mut s, move tile)
+                    record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Slider))
+                } else {
+                    put_active(mut s, move tile)
                 }
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -2761,14 +2870,19 @@ priv fn step_border_tile(mut s: State, delta: i64) {
 priv fn set_border_width_from_field(mut s: State, move text: str) {
     s.border_width_text = text.clone()
     if !panels_live(s) { return }
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let id = tile.id
             if mudae_crop.panels.set_border_width(mut tile.doc, text) {
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
+            } else {
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -2777,17 +2891,21 @@ priv fn set_border_width_from_field(mut s: State, move text: str) {
 priv fn set_border_hex_from_field(mut s: State, move text: str) {
     s.border_hex_text = text.clone()
     if !panels_live(s) { return }
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let id = tile.id
             if mudae_crop.panels.apply_border_hex(mut tile.doc, text) {
                 s.hex_invalid = false
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
             } else {
                 s.hex_invalid = true
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -2796,17 +2914,21 @@ priv fn set_border_hex_from_field(mut s: State, move text: str) {
 priv fn set_pad_hex_from_field(mut s: State, move text: str) {
     s.pad_hex_text = text.clone()
     if !panels_live(s) { return }
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let id = tile.id
             if mudae_crop.panels.apply_pad_hex(mut tile.doc, text) {
                 s.hex_invalid = false
+                let after = tile.doc.clone()
                 tile_after_gesture(mut tile, true)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .None)
             } else {
                 s.hex_invalid = true
+                put_active(mut s, move tile)
             }
-            put_active(mut s, move tile)
         },
         .None => {}
     }
@@ -3626,10 +3748,12 @@ pub fn anim_step_speed(mut s: State, up: bool, now_ms: u64) {
 /// estimativa andam juntos —, limpa cache/pendentes e volta ao quadro
 /// 0; decodificar quadro nenhum aqui, como no índice.
 pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let doc_after: Option<mudae_crop.core.Doc> = .None
+            let tile_id = tile.id
             let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
             match taken_anim {
                 .Some(anim) => {
@@ -3668,6 +3792,7 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
                             player.seek_frame(anim.timeline, 0u32, now_ms)
                             anim.player = player
                             tile.doc.frame_edits = []
+                            doc_after = .Some(tile.doc.clone())
                             tile.anim = .Some(anim)
                             tile.est_dirty = true
                         } else {
@@ -3680,6 +3805,10 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
                 .None => {}
             }
             put_active(mut s, move tile)
+            match doc_after {
+                .Some(after) => record_doc_edit(mut s, tile_id, after, .None),
+                .None => {}
+            }
         },
         .None => {}
     }
@@ -3942,10 +4071,12 @@ pub fn handle_frames_grid_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 /// tempo, o cache e o trecho nascem outra vez, do quadro 0 — remover
 /// todos é recusado (sempre fica ao menos um quadro).
 pub fn frames_grid_apply_action(mut s: State, action: u8, now_ms: u64) {
-    let taken: Option<Tile> = take_active(mut s)
+    let taken: Option<Tile> = take_active_for_edit(mut s)
     match taken {
         .Some(tile) => {
             let tile = tile
+            let doc_after: Option<mudae_crop.core.Doc> = .None
+            let tile_id = tile.id
             let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
             match taken_anim {
                 .Some(anim) => {
@@ -4007,6 +4138,7 @@ pub fn frames_grid_apply_action(mut s: State, action: u8, now_ms: u64) {
                         return
                     }
                     tile.doc.frame_edits = candidate
+                    doc_after = .Some(tile.doc.clone())
                     let anim = anim
                     anim.merged = effective
                     let delays: Vec<u32> = []
@@ -4034,6 +4166,10 @@ pub fn frames_grid_apply_action(mut s: State, action: u8, now_ms: u64) {
                 .None => {}
             }
             put_active(mut s, move tile)
+            match doc_after {
+                .Some(after) => record_doc_edit(mut s, tile_id, after, .None),
+                .None => {}
+            }
         },
         .None => {}
     }
@@ -4157,7 +4293,7 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
                             w: .Fixed { pt: TILE_META_W }
                             h: .Fixed { pt: mudae_crop.frames_grid.GRID_CELL_H }
                             align: .Center
-                            gap: 4.0
+                            gap: 2.4
                         }) { mut v =>
                             let col: u64 = 0u64
                             while col < mudae_crop.frames_grid.GRID_COLS {
@@ -4195,12 +4331,11 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
             }
             attach_frames_input(mut v)
         }
-        v.row("frames-grid-tools", ui.Box {
+        v.col("frames-grid-tools", ui.Box {
             w: .Fixed { pt: TILE_META_W }
             h: .Hug
             align: .Center
-            justify: .Center
-            gap: 6.0
+            gap: 4.0
         }) { mut v =>
             v.button_box("frames-grid-remove", s.i18n.text(.FramesGridRemove), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRemoveSelected)
             v.button_box("frames-grid-restore", s.i18n.text(.FramesGridRestore), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRestoreSelected)
@@ -4527,7 +4662,7 @@ pub fn paint_anim_progress(mut c: ui.canvas.Ctx, w: f32, h: f32, frac: f32) {
 /// mais de um quadro. Reproduzir/pausar, barra de posição, contagem e
 /// duração, velocidade em degraus e trecho a partir do quadro corrente.
 /// O botão Quadros é o gancho do painel de quadros do ticket #50.
-priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
+priv fn draw_timeline(s: State, anim: AnimTile, meta_w: f32, mut v: ui.View<Msg>) {
     let small_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
         bg: .Some(mudae_crop.theme.raised())
@@ -4560,13 +4695,13 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
         mudae_crop.i18n.TextRef.new(.VideoFpsValue).uint("fps", video_fps_display(anim.fps_milli)),
     )
     v.col("timeline", ui.Box {
-        w: .Fixed { pt: TILE_META_W }
+        w: .Fixed { pt: meta_w }
         h: .Hug
         align: .Center
         gap: 6.0
     }) { mut v =>
         v.row("timeline-main", ui.Box {
-            w: .Fixed { pt: TILE_META_W }
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
             gap: 8.0
@@ -4577,12 +4712,11 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
             })
             v.text("timeline-counter", counter, meta_style)
         }
-        v.row("timeline-tools", ui.Box {
-            w: .Fixed { pt: TILE_META_W }
+        v.col("timeline-tools", ui.Box {
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
-            justify: .Center
-            gap: 6.0
+            gap: 4.0
         }) { mut v =>
             v.button_box("timeline-speed-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedDown)
             v.text_box("timeline-speed", speed_text, .Fixed { pt: 48.0 }, .Hug, meta_style)
@@ -4593,7 +4727,7 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
         }
         if anim.is_video {
             v.row("timeline-video-fps", ui.Box {
-                w: .Fixed { pt: TILE_META_W }
+                w: .Fixed { pt: meta_w }
                 h: .Hug
                 align: .Center
                 justify: .Center
@@ -4858,7 +4992,7 @@ priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms
 /// Seção de exportação PNG do bloco (issue #48): tamanhos (E2), avisos,
 /// estimativa (E3) perto do botão e o estado salvo/falho. Só desenha; quem
 /// despacha é o laço, pelo trabalhador permanente.
-priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
+priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
     let small_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
         bg: .Some(mudae_crop.theme.raised())
@@ -4913,13 +5047,13 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
     }
     let size_text = s.i18n.text(.ExportSizeHeading)
     v.col("tile-export", ui.Box {
-        w: .Fixed { pt: TILE_META_W }
+        w: .Fixed { pt: meta_w }
         h: .Hug
         align: .Center
         gap: 6.0
     }) { mut v =>
         v.text("tile-export-heading", "$size_text · ${out_w}×${out_h}", meta_style)
-        v.row("tile-export-sizes", ui.Box {
+        v.col("tile-export-sizes", ui.Box {
             w: .Hug
             h: .Hug
             align: .Center
@@ -4939,7 +5073,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         } else {
             s.i18n.text(.ExportUnlockedTitle)
         }
-        v.row("tile-export-custom-row", ui.Box {
+        v.col("tile-export-custom-row", ui.Box {
             w: .Hug
             h: .Hug
             align: .Center
@@ -4970,7 +5104,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         } else {
             s.i18n.text(.RailWaifu2xEnable)
         }
-        v.row("tile-export-waifu-row", ui.Box {
+        v.col("tile-export-waifu-row", ui.Box {
             w: .Hug
             h: .Hug
             align: .Center
@@ -4984,7 +5118,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         if waifu_on {
             let denoise_now = tile.doc.upscale.denoise
             let denoise_label: str = "${denoise_now}"
-            v.row("tile-export-waifu-denoise-row", ui.Box {
+            v.col("tile-export-waifu-denoise-row", ui.Box {
                 w: .Hug
                 h: .Hug
                 align: .Center
@@ -5017,7 +5151,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
             // Ver o resultado: gera o quadro com waifu2x no trabalhador e
             // mostra no palco; cancelar devolve o estado anterior.
             if tile.waifu_prev_status == 1u8 {
-                v.row("tile-export-waifu-preview-row", ui.Box {
+                v.col("tile-export-waifu-preview-row", ui.Box {
                     w: .Hug
                     h: .Hug
                     align: .Center
@@ -5090,8 +5224,8 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 mudae_crop.i18n.TextRef.new(.ExportExport).text("format", "PNG"),
             )
         }
-        v.row("tile-export-row", ui.Box {
-            w: .Hug
+        v.col("tile-export-row", ui.Box {
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
             gap: 8.0
@@ -5101,8 +5235,8 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         }
         // Exportar todos (#58): botão do lote, progresso total com
         // cancelar, e o registro dos que faltaram após um cancelamento.
-        v.row("tile-export-all-row", ui.Box {
-            w: .Hug
+        v.col("tile-export-all-row", ui.Box {
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
             gap: 8.0
@@ -5146,7 +5280,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                     .text("name", tile.exp_path.clone()),
             )
             v.col("tile-export-saved-row", ui.Box {
-                w: .Fixed { pt: TILE_META_W }
+                w: .Fixed { pt: meta_w }
                 h: .Hug
                 align: .Center
             }) { mut v =>
@@ -5168,7 +5302,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                             .text("reason", reason),
                     )
                     v.col("tile-export-failed-row", ui.Box {
-                        w: .Fixed { pt: TILE_META_W }
+                        w: .Fixed { pt: meta_w }
                         h: .Hug
                         align: .Center
                     }) { mut v =>
@@ -5192,8 +5326,8 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         let same_label = if s.upload_same_post { "$same_word · $on_word" } else { "$same_word · $off_word" }
         let credit_word = s.i18n.text(.SettingsCredit)
         let credit_label = if s.upload_credit { "$credit_word · $on_word" } else { "$credit_word · $off_word" }
-        v.row("tile-upload-options", ui.Box {
-            w: .Hug
+        v.col("tile-upload-options", ui.Box {
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
             gap: 6.0
@@ -5205,8 +5339,8 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         }
         // Enviar todos (issue #63): botão do lote com o modo (uma
         // publicação só ou uma por bloco), o progresso e o cancelar.
-        v.row("tile-upload-all-row", ui.Box {
-            w: .Hug
+        v.col("tile-upload-all-row", ui.Box {
+            w: .Fixed { pt: meta_w }
             h: .Hug
             align: .Center
             gap: 8.0
@@ -5235,8 +5369,8 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
         }
         match tile.up_block.state {
             .Queued | .Cancelled => {
-                v.row("tile-upload-row", ui.Box {
-                    w: .Hug
+                v.col("tile-upload-row", ui.Box {
+                    w: .Fixed { pt: meta_w }
                     h: .Hug
                     align: .Center
                     gap: 8.0
@@ -5252,31 +5386,31 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 } else {
                     s.i18n.text(.ExportUpload)
                 }
-                v.row("tile-upload-row", ui.Box {
-                    w: .Hug
+                v.col("tile-upload-row", ui.Box {
+                    w: .Fixed { pt: meta_w }
                     h: .Hug
                     align: .Center
                     gap: 8.0
                 }) { mut v =>
                     v.button_box("tile-upload-btn", send_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .UploadSend)
                 }
-                match tile.up_block.error {
-                    .Some(error) => {
-                        let reason = s.i18n.render(mudae_crop.i18n.upload_ref(error, tile.up_block.post_id.clone()))
-                        v.col("tile-upload-failed-row", ui.Box {
-                            w: .Fixed { pt: TILE_META_W }
-                            h: .Hug
-                            align: .Center
-                        }) { mut v =>
-                            v.text_box("tile-upload-failed", reason.clone(), .Fill, .Hug, error_style)
-                        }
-                    },
-                    .None => {}
+                // Causa traduzida + próximo passo sempre visíveis: o erro
+                // nomeado da máquina ou, sem ele, a frase padrão de falha.
+                let reason = match tile.up_block.error {
+                    .Some(error) => s.i18n.render(mudae_crop.i18n.upload_ref(error, tile.up_block.post_id.clone())),
+                    .None => s.i18n.text(.ImagechestUploadFailed),
+                }
+                v.col("tile-upload-failed-row", ui.Box {
+                    w: .Fixed { pt: meta_w }
+                    h: .Hug
+                    align: .Center
+                }) { mut v =>
+                    v.text_box("tile-upload-failed", reason.clone(), .Fill, .Hug, error_style)
                 }
             },
             .Preparing | .Sending => {
-                v.row("tile-upload-row", ui.Box {
-                    w: .Hug
+                v.col("tile-upload-row", ui.Box {
+                    w: .Fixed { pt: meta_w }
                     h: .Hug
                     align: .Center
                     gap: 8.0
@@ -5290,7 +5424,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 let link_text = if tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
                 let uploaded_text = "$badge_word · $link_text"
                 v.col("tile-upload-done-row", ui.Box {
-                    w: .Fixed { pt: TILE_META_W }
+                    w: .Fixed { pt: meta_w }
                     h: .Hug
                     align: .Center
                 }) { mut v =>
@@ -5299,7 +5433,7 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
             },
             .Unconfirmed => {
                 v.col("tile-upload-unconfirmed-row", ui.Box {
-                    w: .Fixed { pt: TILE_META_W }
+                    w: .Fixed { pt: meta_w }
                     h: .Hug
                     align: .Center
                     gap: 6.0
@@ -5374,7 +5508,11 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
     })
     let zw: f32 = (FRAME_W.to_f64() * zoom).to_f32()
     let zh: f32 = (FRAME_H.to_f64() * zoom).to_f32()
-    let meta_w: f32 = if is_active && tile.anim is .Some(_) { TILE_META_W } else if is_active { TILE_META_W } else { zw }
+    // O bloco ocupa exatamente o slot da vista (zw) quando inativo e a
+    // largura dos controles (TILE_META_W) quando ativo: a fileira deixa de
+    // encolher/estourar os vizinhos e o destaque fica centralizado na
+    // mesma caixa em qualquer número de blocos (issues #77/#80).
+    let meta_w: f32 = if is_active { TILE_META_W } else { zw }
     // Selo (P7) sobre o bloco, antes do palco, na cor do estado.
     let badge: Option<mudae_crop.board.Badge> = tile_badge(s, index)
     // A chave do bloco é o id estável e o estilo opta no FLIP do `pkg/ui`
@@ -5391,7 +5529,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
     let spotlight_on = is_spotlight_on(s, index)
     v.col("tile-${tile.id}", ui.Box {
         style: tile_style
-        w: .Hug
+        w: .Fixed { pt: meta_w }
         h: .Hug
         align: .Center
         gap: 12.0
@@ -5442,6 +5580,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
             }
             v.text_box("tile-name", shown, .Fill, .Hug, name_style)
         }
+        if spotlight_on {
+            v.text_box("tile-spotlight-hint", s.i18n.text(.BoardSpotlightHint), .Fixed { pt: meta_w }, .Hug, meta_style)
+        }
         match tile.phase {
             .Ready => {
                 let kind_label = match tile.kind {
@@ -5455,27 +5596,24 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                 }
                 v.text("tile-meta", meta, meta_style)
                 if is_active {
-                    let adjust_label = if tile.adjust {
-                        s.i18n.text(.RailFinishAdjust)
-                    } else {
-                        s.i18n.text(.RailAdjustFrame)
-                    }
+                    // Uma fileira compacta dentro de meta_w (issue #80): os
+                    // botões de rótulo longo (girar/eyedropper) mantêm o texto
+                    // e os demais usam glifo curto, cabendo nos 420 pt do
+                    // bloco ativo sem truncar em prancheta de 3+ blocos.
                     v.row("tile-actions", ui.Box {
-                        w: .Hug
+                        w: .Fixed { pt: meta_w }
                         h: .Hug
                         align: .Center
-                        gap: 8.0
+                        justify: .Center
+                        gap: 4.0
                     }) { mut v =>
-                        v.button_box("tile-adjust-btn", adjust_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleAdjust)
-                        v.button_box("tile-move-left-btn", "←", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileLeft)
-                        v.button_box("tile-move-right-btn", "→", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileRight)
+                        v.button_box("tile-adjust-btn", "⛶", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleAdjust)
+                        v.button_box("tile-move-left-btn", "←", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileLeft)
+                        v.button_box("tile-move-right-btn", "→", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileRight)
                         if spotlight_on {
-                            v.button_box("tile-spotlight-close-btn", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .CloseSpotlight)
+                            v.button_box("tile-spotlight-close-btn", "⤡", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .CloseSpotlight)
                         } else {
-                            let spot_label = s.i18n.render(
-                                mudae_crop.i18n.TextRef.new(.BoardSpotlightLabel).text("name", tile.name.clone()),
-                            )
-                            v.button_box("tile-spotlight-btn", spot_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
+                            v.button_box("tile-spotlight-btn", "⤢", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
                         }
                         v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
                         v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .EyedropperToggle)
@@ -5491,10 +5629,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     // Exportação PNG, waifu2x (#48/#64) e envio ao Image
                     // Chest (#62) só no bloco ativo: é o mundo multi-bloco
                     // da prancheta (#54) — os painéis operam sobre o ativo.
-                    draw_export_section(s, tile, mut v)
-                    if spotlight_on {
-                        v.text("tile-spotlight-hint", s.i18n.text(.BoardSpotlightHint), meta_style)
-                    }
+                    draw_export_section(s, tile, meta_w, mut v)
                     if tile.adjust {
                         v.text("tile-adjust-hint", s.i18n.text(.CropAdjustHint), meta_style)
                     }
@@ -5546,7 +5681,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
         match tile.anim {
             .Some(anim) => {
                 if is_active {
-                    draw_timeline(s, anim, mut v)
+                    draw_timeline(s, anim, meta_w, mut v)
                 }
             },
             .None => {}
@@ -5768,10 +5903,16 @@ priv fn draw_palette_entry(s: State, color: mudae_crop.pixels.PaletteColor, inde
 /// zoom nela (P3) — a roda sobre a imagem continua sendo a do recorte.
 priv fn attach_board_input(mut v: ui.View<Msg>) {
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
-        if ev.kind is ui.InputKind.Wheel { .. } || ev.kind is ui.InputKind.Down { .. } {
-            .Send(.BoardInput(ev))
-        } else {
-            .Pass
+        match ev.kind {
+            ui.InputKind.Wheel { .. } => {
+                // Roda simples rola a prancheta (Scroll nativo); com Ctrl
+                // ou Shift é gesto da vista (zoom / pan horizontal).
+                if ev.mods.cmd || ev.mods.ctrl || ev.mods.shift { .Send(.BoardInput(ev)) } else { .Pass }
+            },
+            ui.InputKind.Down { button, .. } => {
+                if button is .Left { .Send(.BoardInput(ev)) } else { .Pass }
+            },
+            _ => .Pass,
         }
     })
 }
@@ -5784,20 +5925,25 @@ priv fn draw_board(s: State, mut v: ui.View<Msg>) {
     let visible = mudae_crop.board.visible_indices(s.tiles.len(), s.board_view, vw.to_f64(), vh.to_f64())
     let zoom: f64 = s.board_view.zoom
     let active_idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
-    v.col("board", ui.Box {
+    // A área da prancheta rola na vertical (issue #80): em janelas de até
+    // 750 px a coluna do bloco ativo (palco + controles + waifu2x) é mais
+    // alta que a janela e era cortada sob a faixa Borda/paleta. Rolar aqui
+    // também a recorta para nunca sobrepor os painéis.
+    v.scroll("board", ui.Box {
         w: .Fill
         h: .Fill
         align: .Start
         gap: 0.0
         pad: ui.Insets.xy(0.0, 0.0)
     }) { mut v =>
-        attach_board_input(mut v)
         if visible.is_empty() {
             let _ = s
         } else {
             let first = visible[0u64]
             let spacer_raw: f64 = mudae_crop.board.tile_x(s.board_view, first)
-            let spacer_w: f32 = (if spacer_raw > 0.0 { spacer_raw } else { 0.0 }).to_f32()
+            // O gap da fileira entra entre o espaçador e o primeiro bloco:
+            // recua o espaçador em GAP para o bloco cair em tile_x.
+            let spacer_w: f32 = (if spacer_raw > 0.0 { spacer_raw - mudae_crop.board.GAP } else { 0.0 }).to_f32()
             let tile_h_pt: f32 = (FRAME_H.to_f64() * zoom).to_f32()
             v.row("board-row", ui.Box {
                 w: .Hug
@@ -5825,6 +5971,10 @@ priv fn draw_board(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            // O handler de roda/entrada fica na fileira (o Scroll recusa
+            // `on_input`): roda simples cai no Scroll nativo; Ctrl/Shift e
+            // clique fora do palco voltam para `BoardInput`.
+            attach_board_input(mut v)
         }
     }
 }
@@ -5865,7 +6015,9 @@ priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
         },
         .None => s.i18n.text(.RailAdjustFrame),
     }
-    v.col("left-panel", ui.Box {
+    // Também rola na vertical (issue #80): em 750 px a coluna de ações do
+    // bloco ativo não cabe inteira e ficava cortada sob a faixa de baixo.
+    v.scroll("left-panel", ui.Box {
         w: .Fixed { pt: mudae_crop.board.LEFT_W }
         h: .Fill
         align: .Start
@@ -7895,6 +8047,64 @@ priv fn upload_worker(
     }
 }
 
+/// Nome estável (sem token nem texto cru) de um erro do Image Chest para o
+/// diagnóstico e os testes; nunca carrega o segredo em si.
+pub fn chest_error_code(error: mudae_crop.chest.ChestError) -> str {
+    match error {
+        .NoToken => "NoToken",
+        .InvalidToken => "InvalidToken",
+        .Unauthorized => "Unauthorized",
+        .RateLimited { seconds } => "RateLimited:${seconds}s",
+        .ServerFailure { status } => "ServerFailure:${status}",
+        .MalformedAccount => "MalformedAccount",
+        .Offline => "Offline",
+        .Cancelled => "Cancelled",
+        .Failed => "Failed",
+        .TooLarge => "TooLarge",
+        .NoFiles => "NoFiles",
+        .MalformedPost => "MalformedPost",
+        .NotAccepted => "NotAccepted",
+        .PostInvalid => "PostInvalid",
+        .PostMissing => "PostMissing",
+        .PostNoImages => "PostNoImages",
+        .PostNotYours => "PostNotYours",
+        .InvalidInput => "InvalidInput",
+        .Unconfirmed => "Unconfirmed",
+    }
+}
+
+/// Linha de diag de uma falha de envio: geração do bloco e causa nomeada,
+/// sem token nem link. O laço grava quando o bloco falha na hora ou quando
+/// o resultado do trabalhador chega.
+pub fn upload_failure_diag(generation: u64, error: Option<mudae_crop.chest.ChestError>) -> str {
+    match error {
+        .Some(code) => "upload failed gen=$generation error=${chest_error_code(code)}",
+        .None => "upload failed gen=$generation error=Failed",
+    }
+}
+
+/// Marca o bloco ativo como falho na hora (caminho sem token e afins),
+/// passando pelas transições da máquina pura e guardando a causa nomeada
+/// para a mensagem traduzida e o diag. Devolve se o bloco estava pronto.
+pub fn fail_active_upload(mut s: State, error: mudae_crop.chest.ChestError) -> bool {
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let changed = false
+            if tile_ready(tile) {
+                let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+                let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+                let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, error)
+                changed = true
+            }
+            put_active(mut s, move tile)
+            changed
+        },
+        .None => false,
+    }
+}
+
 /// Aplica um resultado de envio/conferência ao bloco pela máquina pura.
 /// Bilhete vencido é descartado; o id da publicação entra nas configurações
 /// da sessão e o primeiro link pede cópia no laço.
@@ -8877,8 +9087,17 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 drain_u_i += 1u64
                 let gen_u = outcome_u.generation
                 let demoted_u = outcome_u.demoted
+                let ok_u = outcome_u.ok
+                let code_u: str = match outcome_u.error.clone() {
+                    .Some(error) => chest_error_code(error),
+                    .None => if ok_u { "" } else { "Failed" },
+                }
                 if apply_upload_outcome(mut state, move outcome_u) {
-                    diag_log(diag, "upload applied gen=$gen_u demoted=$demoted_u")
+                    if ok_u {
+                        diag_log(diag, "upload applied gen=$gen_u demoted=$demoted_u")
+                    } else {
+                        diag_log(diag, "upload failed gen=$gen_u error=$code_u")
+                    }
                 } else {
                     diag_log(diag, "upload discarded stale gen=$gen_u")
                 }
@@ -9811,18 +10030,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                         }
                     },
                     .None => {
-                        // Sem token no cofre: o bloco falha na hora, sem
-                        // trabalhador e sem pedido nenhum.
-                        let taken_u3: Option<Tile> = take_active(mut state)
-                        match taken_u3 {
-                            .Some(tile) => {
-                                let tile = tile
-                                let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
-                                let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
-                                let _ = mudae_crop.chest.UploadBlock.mark_failed(mut tile.up_block, .NoToken)
-                                put_active(mut state, move tile)
-                            },
-                            .None => {}
+                        // Sem token no cofre: o bloco falha na hora, com a
+                        // causa nomeada (mensagem + diag), sem trabalhador.
+                        if fail_active_upload(mut state, .NoToken) {
+                            diag_log(diag, upload_failure_diag(u_gen, .Some(.NoToken)))
                         }
                         ui.Scene.invalidate(mut w)
                     },
@@ -9926,6 +10137,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                                 },
                                                 .None => {}
                                             }
+                                            diag_log(diag, upload_failure_diag(batch_gen, .Some(.NoToken)))
                                             sync_sendall_outcome(mut state, batch_gen, false, "", [], false, false, .Some(.NoToken))
                                             let _ = finish_sendall_if_done(mut state)
                                         }

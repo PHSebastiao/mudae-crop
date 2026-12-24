@@ -556,6 +556,16 @@ pub fn Scene.focus_visible<Msg>(w: ui.Scene<Msg>) -> bool {
     else { ui.engine.focus_is_visible(w.slab.v.decl, w.eph) }
 }
 
+/// Id of the node that currently paints the focus ring in the last committed
+/// frame, or `None` when no ring is anchored.
+@budget(max_heap_allocs: 0)
+pub fn Scene.focus_anchor<Msg>(w: ui.Scene<Msg>) -> Option<ui.Id> {
+    let shown = w.slab.shown
+    let ix = shown.focus_anchor.to_u64()
+    if shown.focus_anchor == ui.NO_NODE || ix >= shown.id.len() { .None }
+    else { .Some(shown.id[ix]) }
+}
+
 /// Internal to `pkg/ui`: whether the last draw left a `View.spring` moving, so `draw` has to run
 /// again. No clock comes into it: a frame shown without drawing must not make the spring look done.
 @budget(max_heap_allocs: 0)
