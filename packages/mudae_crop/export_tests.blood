@@ -270,7 +270,7 @@ test "Ctrl+S e Ctrl+Enter são registrados na raiz junto de Ctrl+O e Ctrl+V" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
-    assert w.slab.v.decl.keys.len() == 19u64
+    assert w.slab.v.decl.keys.len() == 20u64
 }
 
 priv fn preview_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {

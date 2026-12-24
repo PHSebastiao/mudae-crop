@@ -77,6 +77,55 @@ pub fn persist_settings_file(path: str, settings: mudae_crop.core.Settings) -> b
     }
 }
 
+/// Caminho do `history.json`: ao lado do `settings.json`, no mesmo molde
+/// da pasta do token (issue #63).
+pub fn output_history_file_path() -> str needs { std.sys.Env } {
+    let home: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(value) => .Some(value),
+        .None => std.sys.Env.var("USERPROFILE"),
+    }
+    match home {
+        .Some(value) => {
+            if value.len() > 0u64 {
+                "$value/.config/mudae-crop/history.json"
+            } else {
+                "mudae-crop-history.json"
+            }
+        },
+        .None => "mudae-crop-history.json",
+    }
+}
+
+/// Grava o histórico de saídas: cria a pasta se faltar e escreve atômica
+/// pelo `Fs.write_atomic`, no mesmo molde das configurações.
+pub fn persist_output_history_file(path: str, history: mudae_crop.core.OutputHistory) -> bool needs { std.sys.Fs } {
+    let parent: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    match parent {
+        .Some(dir) => {
+            if dir.len() > 0u64 {
+                let _ = try {
+                    std.sys.Fs.make_dir_all(dir)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+            }
+        },
+        .None => {}
+    }
+    let text: str = mudae_crop.core.encode_output_history(history.clone())
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 /// Aplica as configurações carregadas na abertura: espelha no estado, liga o
 /// movimento reduzido e abre o tour no primeiro lançamento (`tour_seen`
 /// falso), como manda a S2.
@@ -117,12 +166,16 @@ pub fn toggle_reduced_motion(mut s: State) {
 pub fn open_settings(mut s: State) {
     s.settings_open = true
     s.shortcuts_open = false
+    s.history_open = false
+    s.history_clear_confirm = false
 }
 
 /// Abre a lista de atalhos (`?`), fechando as Configurações.
 pub fn open_shortcuts(mut s: State) {
     s.shortcuts_open = true
     s.settings_open = false
+    s.history_open = false
+    s.history_clear_confirm = false
 }
 
 /// Esc fecha o painel de cima: Configurações, depois atalhos, depois o tour
@@ -134,6 +187,9 @@ pub fn close_top_overlay(mut s: State) {
         s.settings_open = false
     } else if s.shortcuts_open {
         s.shortcuts_open = false
+    } else if s.history_open {
+        s.history_open = false
+        s.history_clear_confirm = false
     } else if s.tour_open {
         tour_skip(mut s)
     } else {
@@ -147,6 +203,8 @@ pub fn open_tour(mut s: State) {
     s.tour_step = 0u64
     s.settings_open = false
     s.shortcuts_open = false
+    s.history_open = false
+    s.history_clear_confirm = false
 }
 
 /// Avança um passo; no último, conclui o tour marcando o "já viu".
@@ -269,6 +327,87 @@ priv fn help_panel_styles(mut v: ui.View<Msg>) -> (ui.StyleId, ui.StyleId, ui.St
         transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
     })
     (section_style, body_style, meta_style, btn_style)
+}
+
+/// Painel do Histórico de saídas (issue #63, E7): os últimos 50 itens
+/// de envio e exportação, do mais recente ao mais antigo, com a prévia
+/// guardada (o caminho da miniatura/arquivo, ou o marcador de sem
+/// prévia), copiar, abrir, mostrar na pasta e limpar com confirmação.
+/// Sem janela nos testes: o desenho só lê o estado.
+pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
+    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let panel_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+    })
+    v.col("history-panel", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Start
+        gap: 6.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        style: panel_style
+    }) { mut v =>
+        v.row("history-head", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.text("history-title", s.i18n.text(.ExportHistory), section_style)
+            v.text("history-hint", s.i18n.text(.ExportHistoryHint), meta_style)
+            v.button_box("history-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseHistory)
+        }
+        let items: Vec<mudae_crop.core.OutputItem> = mudae_crop.core.OutputHistory.items(s.out_history.clone())
+        if items.is_empty() {
+            v.text("history-empty", s.i18n.text(.ExportHistoryNone), body_style)
+        } else {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item: mudae_crop.core.OutputItem = items[i].clone()
+                let tag: str = if item.kind is .Upload {
+                    s.i18n.text(.HistoryUploadTag).clone()
+                } else {
+                    s.i18n.text(.HistoryExportTag).clone()
+                }
+                let target: str = if item.link.len() > 0u64 { item.link.clone() } else { item.path.clone() }
+                let preview: str = if item.thumb_path.len() > 0u64 {
+                    item.thumb_path.clone()
+                } else {
+                    s.i18n.text(.HistoryNoPreview).clone()
+                }
+                let label: str = "$tag · ${item.title} · $target · $preview".clone()
+                v.row("history-row-$i", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.text("history-label-$i", label.clone(), body_style)
+                    v.button_box("history-copy-$i", s.i18n.text(.HistoryCopyLink), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryCopy(i))
+                    v.button_box("history-open-$i", s.i18n.text(.HistoryOpenLink), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryOpen(i))
+                    v.button_box("history-reveal-$i", s.i18n.text(.HistoryReveal), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryReveal(i))
+                }
+                i += 1u64
+            }
+            if s.history_clear_confirm {
+                let ask: str = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.HistoryClearConfirm).uint("count", items.len()),
+                )
+                v.row("history-clear-row", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0
+                }) { mut v =>
+                    v.text("history-clear-ask", ask.clone(), body_style)
+                    v.button_box("history-clear-yes", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearConfirm)
+                    v.button_box("history-clear-no", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearCancel)
+                }
+            } else {
+                v.button_box("history-clear", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearAsk)
+            }
+        }
+    }
 }
 
 /// Painel de Configurações (Ctrl+`,`): idioma (os seis, ao vivo), movimento

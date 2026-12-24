@@ -943,3 +943,410 @@ test "verificação de modelo sobre a máquina de envio com queda e cancelamento
         })
     proof.assert_ok()
 }
+
+// ---------------------------------------------------------------------------
+// Enviar todos (issue #63, spec §3 E6): motor do lote sobre camada gravada
+// ---------------------------------------------------------------------------
+
+/// Nome do primeiro arquivo do corpo multipart gravado.
+priv fn first_file_name(body: Vec<u8>) -> str {
+    let text: str = try {
+        std.text.from_utf8(body.clone())?
+    } catch {
+        std.Malformed { .. } => return ""
+    }
+    let marker: str = "filename=\""
+    let at: u64 = try {
+        text.find(marker)?
+    } catch {
+        std.NotFound { .. } => return ""
+    }
+    let start: u64 = at + marker.len()
+    let end: u64 = try {
+        text[start..text.len()].find("\"")?
+    } catch {
+        std.NotFound { .. } => return ""
+    }
+    text[start..start + end].clone()
+}
+
+priv fn strip_png(name: str) -> str {
+    if name.ends_with(".png") {
+        name[0..name.len() - 4u64].clone()
+    } else {
+        name.clone()
+    }
+}
+
+/// Camada gravada do lote: `boom.png` leva 503, `drop.png` cai no meio
+/// (não confirmado) e os demais sobem com link próprio do nome.
+priv layer RecordedSendAllHttp: mudae_crop.net.Http {
+    fn send(
+        req: mudae_crop.net.HttpRequest,
+        progress: mudae_crop.net.ProgressSlot,
+        stop: mudae_crop.net.CancelToken,
+    ) -> mudae_crop.net.HttpResponse fails { mudae_crop.net.HttpError } {
+        let _ = progress
+        if mudae_crop.net.CancelToken.is_cancelled(stop) {
+            fail mudae_crop.net.HttpError.Cancelled
+        }
+        if req.method == "PUT" {
+            return canned(200u32, "{}", .None)
+        }
+        let name: str = first_file_name(req.body.clone())
+        let base: str = strip_png(name.clone())
+        if name == "boom.png" {
+            return canned(503u32, "{\"error\":\"down\"}", .None)
+        }
+        if name == "drop.png" {
+            fail mudae_crop.net.HttpError.Failed { message: "transfer closed before reply" }
+        }
+        let img = UploadedImage { image_id: "IMG$base".clone(), link: "https://i.imgchest.com/$base.png".clone() }
+        canned(201u32, post_body_json("POST63$base".clone(), [img]), .None)
+    }
+}
+
+priv fn run_send_all_rec(
+    token: str,
+    files: Vec<UploadFile>,
+    generations: Vec<u64>,
+    mode: SendMode,
+    opts: UploadOptions,
+    gold: Option<bool>,
+    pre_cancelled: bool,
+) -> SendAllOutcome needs { mudae_crop.net.Http } {
+    let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+    let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+    if pre_cancelled { mudae_crop.net.CancelToken.cancel(stop) }
+    let done: SendAllOutcome = run_send_all(token, files, generations, mode, opts, gold, "/usr/bin/curl", "/tmp", slot, stop)
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    done
+}
+
+priv fn named_file(name: str) -> UploadFile {
+    UploadFile { name: name.clone(), content_type: "image/png", bytes: std.bytes.of_str("PNG63-$name") }
+}
+
+test "uma por bloco: falha e queda isolam no bloco, links unidos por $ na ordem" {
+    provide { RecordedSendAllHttp } {
+        let files: Vec<UploadFile> = [named_file("a.png"), named_file("boom.png"), named_file("drop.png"), named_file("d.png")]
+        let done: SendAllOutcome = run_send_all_rec("SEGREDO63", files, [11u64, 12u64, 13u64, 14u64], .PerBlock, bom_opts(), .None, false)
+        assert done.batch.blocks.len() == 4u64
+        assert done.batch.blocks[0u64].state is .Uploaded
+        assert done.batch.blocks[0u64].images[0u64].link == "https://i.imgchest.com/a.png"
+        assert done.batch.blocks[1u64].state is .Failed
+        match done.batch.blocks[1u64].error {
+            .Some(error) => assert error is .ServerFailure { status: 503u32 },
+            .None => assert false,
+        }
+        // Queda no meio: não confirmado neste bloco, sem reenviar nunca.
+        assert done.batch.blocks[2u64].state is .Unconfirmed
+        assert UploadBlock.needs_confirm(done.batch.blocks[2u64].clone())
+        assert !UploadBlock.can_retry(done.batch.blocks[2u64].clone())
+        // O vizinho seguinte subiu mesmo assim: falha não perde enviados.
+        assert done.batch.blocks[3u64].state is .Uploaded
+        assert done.batch.blocks[3u64].images[0u64].link == "https://i.imgchest.com/d.png"
+        let joined: str = sendall_joined_links(done.batch.clone())
+        assert joined == "https://i.imgchest.com/a.png$$https://i.imgchest.com/d.png"
+        let prog: SendAllProgress = sendall_progress(done.batch.clone())
+        assert prog.total == 4u64
+        assert prog.uploaded == 2u64
+        assert prog.failed == 1u64
+        assert prog.unconfirmed == 1u64
+        assert prog.percent == 100u64
+        assert done.post_ids.len() == 2u64
+    }
+}
+
+test "uma publicação só: POST com N imagens distribui uma a uma, na ordem" {
+    provide { RecordedUploadHttp } {
+        let files: Vec<UploadFile> = [tiny_file("f0.png"), tiny_file("f1.png"), tiny_file("f2.png")]
+        let done: SendAllOutcome = run_send_all_rec("SEGREDO62-GOLD", files, [21u64, 22u64, 23u64], .OnePost, bom_opts(), .Some(true), false)
+        assert done.batch.blocks.len() == 3u64
+        assert done.batch.blocks[0u64].state is .Uploaded
+        assert done.batch.blocks[0u64].post_id == "POST62G"
+        assert done.batch.blocks[0u64].images[0u64].link == "https://i.imgchest.com/IMG62-1.png"
+        assert done.batch.blocks[1u64].images[0u64].link == "https://i.imgchest.com/IMG62-2.png"
+        assert done.batch.blocks[2u64].images[0u64].link == "https://i.imgchest.com/IMG62-3.png"
+        assert sendall_joined_links(done.batch.clone()) == "https://i.imgchest.com/IMG62-1.png$$https://i.imgchest.com/IMG62-2.png$$https://i.imgchest.com/IMG62-3.png"
+        assert done.post_ids.len() == 1u64 && done.post_ids[0u64] == "POST62G"
+    }
+}
+
+test "uma publicação só: 25 arquivos Gold rebaixam 200→20→20+5 dentro do lote" {
+    provide { RecordedUploadHttp } {
+        let files: Vec<UploadFile> = many_files(25u64)
+        let gens: Vec<u64> = []
+        let i: u64 = 0u64
+        while i < 25u64 {
+            gens.push(100u64 + i)
+            i += 1u64
+        }
+        let done: SendAllOutcome = run_send_all_rec("SEGREDO62-GOLD", files, gens, .OnePost, bom_opts(), .Some(true), false)
+        assert done.demoted
+        let prog: SendAllProgress = sendall_progress(done.batch.clone())
+        assert prog.total == 25u64
+        assert prog.uploaded == 25u64
+        assert sendall_links(done.batch.clone()).len() == 25u64
+    }
+}
+
+test "uma publicação só: /add à publicação da sessão soma sem duplicar" {
+    provide { RecordedUploadHttp } {
+        let app_opts: UploadOptions = bom_opts()
+        app_opts.post_id = "POST62A"
+        app_opts.description = ""
+        let done: SendAllOutcome = run_send_all_rec("SEGREDO62-BOM", [tiny_file("carta.png")], [31u64], .OnePost, app_opts, .None, false)
+        assert done.batch.blocks[0u64].state is .Uploaded
+        assert done.batch.blocks[0u64].post_id == "POST62A"
+        assert done.batch.blocks[0u64].images.len() == 1u64
+        assert done.batch.blocks[0u64].images[0u64].link == "https://i.imgchest.com/img62a.png"
+        assert done.post_ids.len() == 1u64 && done.post_ids[0u64] == "POST62A"
+    }
+}
+
+test "cancelar mantém os enviados e cancela os que faltam; pré-cancelado não envia nada" {
+    let ok: UploadOutcome = UploadOutcome {
+        post_id: "POST63A",
+        images: [UploadedImage { image_id: "IMGa", link: "https://i.imgchest.com/a.png" }],
+        known_images: ["IMGa"],
+        described: false,
+        demoted: false,
+    }
+    let batch: SendAllBatch = SendAllBatch.new(.PerBlock, [41u64, 42u64, 43u64])
+    assert SendAllBatch.begin_at(mut batch, 0u64)
+    assert SendAllBatch.apply_at(mut batch, 0u64, .Ok(ok))
+    SendAllBatch.cancel(mut batch)
+    assert batch.cancelled
+    assert batch.blocks[0u64].state is .Uploaded
+    assert batch.blocks[0u64].images.len() == 1u64
+    assert batch.blocks[1u64].state is .Cancelled
+    assert batch.blocks[2u64].state is .Cancelled
+    assert !SendAllBatch.begin_at(mut batch, 1u64)
+    assert SendAllBatch.next_pending(batch.clone()) is .None
+    assert sendall_joined_links(batch.clone()) == "https://i.imgchest.com/a.png"
+    provide { RecordedSendAllHttp } {
+        let files: Vec<UploadFile> = [named_file("a.png"), named_file("d.png")]
+        let done: SendAllOutcome = run_send_all_rec("SEGREDO63", files, [51u64, 52u64], .PerBlock, bom_opts(), .None, true)
+        assert done.batch.blocks[0u64].state is .Cancelled
+        assert done.batch.blocks[1u64].state is .Cancelled
+        assert sendall_links(done.batch.clone()).len() == 0u64
+        let prog: SendAllProgress = sendall_progress(done.batch.clone())
+        assert prog.cancelled == 2u64 && prog.uploaded == 0u64
+    }
+}
+
+test "máquina do lote: não confirmado nunca volta a preparar/enviar" {
+    let batch: SendAllBatch = SendAllBatch.new(.OnePost, [61u64])
+    assert SendAllBatch.begin_at(mut batch, 0u64)
+    assert SendAllBatch.apply_at(mut batch, 0u64, .Err(.Unconfirmed))
+    assert batch.blocks[0u64].state is .Unconfirmed
+    assert !SendAllBatch.begin_at(mut batch, 0u64)
+    assert batch.blocks[0u64].state is .Unconfirmed
+    assert !UploadBlock.can_retry(batch.blocks[0u64].clone())
+}
+
+// --- Verificação de modelo sobre a máquina do lote --------------------------
+
+@derive(Copy, Eq, Show)
+pub enum SendAllAct {
+    BeginNext
+    SucceedNext
+    FailNext
+    DropNext
+    CancelAll
+}
+
+@derive(Eq)
+pub struct SendAllModelState {
+    pub batch: SendAllBatch
+    pub bad: bool
+}
+
+impl std.Hash for SendAllModelState {
+    fn hash(s: Self) -> u64 {
+        let h: u64 = std.hash.FNV_BASIS ^ s.batch.blocks.len()
+        let i: u64 = 0u64
+        while i < s.batch.blocks.len() {
+            h = (h ^ upload_state_code(s.batch.blocks[i].state)).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ s.batch.blocks[i].images.len()).wrapping_mul(std.hash.FNV_PRIME)
+            i += 1u64
+        }
+        if s.batch.cancelled { h = h ^ 1u64 }
+        if s.bad { h = h ^ 2u64 }
+        h
+    }
+}
+
+priv fn first_index_in_state(batch: SendAllBatch, want_sending: bool) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < batch.blocks.len() {
+        let sending: bool = batch.blocks[i].state is .Sending
+        if want_sending && sending {
+            return .Some(i)
+        }
+        if !want_sending && (batch.blocks[i].state is .Queued) {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+impl verify.Model<SendAllModelState, SendAllAct> for SendAllBatch {
+    fn init(m: Self, mut out: Vec<SendAllModelState>) {
+        out.push(SendAllModelState { batch: m.clone(), bad: false })
+    }
+
+    fn actions(m: Self, s: SendAllModelState, mut out: Vec<SendAllAct>) {
+        let _ = m
+        let _ = s
+        out.push(.BeginNext)
+        out.push(.SucceedNext)
+        out.push(.FailNext)
+        out.push(.DropNext)
+        out.push(.CancelAll)
+    }
+
+    fn step(m: Self, s: SendAllModelState, a: SendAllAct) -> Option<SendAllModelState> {
+        let _ = m
+        let batch: SendAllBatch = s.batch.clone()
+        let unconfirmed_before: Vec<u64> = []
+        let i: u64 = 0u64
+        while i < batch.blocks.len() {
+            if batch.blocks[i].state is .Unconfirmed {
+                unconfirmed_before.push(i)
+            }
+            i += 1u64
+        }
+        match a {
+            .BeginNext => {
+                match first_index_in_state(batch.clone(), false) {
+                    .Some(index) => { let _ = SendAllBatch.begin_at(mut batch, index); },
+                    .None => {}
+                }
+            },
+            .SucceedNext => {
+                match first_index_in_state(batch.clone(), true) {
+                    .Some(index) => {
+                        let ok: UploadOutcome = UploadOutcome {
+                            post_id: "POST63M",
+                            images: [UploadedImage { image_id: "IMG63M", link: "https://i.imgchest.com/m63.png" }],
+                            known_images: ["IMG63M"],
+                            described: false,
+                            demoted: false,
+                        }
+                        let _ = SendAllBatch.apply_at(mut batch, index, .Ok(ok));
+                    },
+                    .None => {}
+                }
+            },
+            .FailNext => {
+                match first_index_in_state(batch.clone(), true) {
+                    .Some(index) => { let _ = SendAllBatch.apply_at(mut batch, index, .Err(.Offline)); },
+                    .None => {}
+                }
+            },
+            .DropNext => {
+                match first_index_in_state(batch.clone(), true) {
+                    .Some(index) => { let _ = SendAllBatch.apply_at(mut batch, index, .Err(.Unconfirmed)); },
+                    .None => {}
+                }
+            },
+            .CancelAll => {
+                SendAllBatch.cancel(mut batch)
+            },
+        }
+        let bad_now: bool = s.bad
+        for index in unconfirmed_before.view_of() {
+            match batch.blocks[index].state {
+                .Preparing | .Sending => { bad_now = true },
+                _ => {}
+            }
+        }
+        .Some(SendAllModelState { batch, bad: bad_now })
+    }
+
+    fn check(_m: Self, s: SendAllModelState, mut broken: Vec<verify.FailureId>) {
+        if s.bad {
+            broken.push(verify.FailureId.invariant("golden", verify.FailureKind.Custom("resent_unconfirmed")))
+        }
+        for block in s.batch.blocks.view_of() {
+            match block.state {
+                .Uploaded => {
+                    if block.post_id.len() == 0u64 || block.images.len() == 0u64 {
+                        broken.push(verify.FailureId.invariant("uploaded", verify.FailureKind.Custom("uploaded_without_link")))
+                    }
+                },
+                .Unconfirmed => {
+                    if !UploadBlock.needs_confirm(block.clone()) || UploadBlock.can_retry(block.clone()) {
+                        broken.push(verify.FailureId.invariant("unconfirmed", verify.FailureKind.Custom("unconfirmed_retryable")))
+                    }
+                },
+                .Failed => {
+                    if block.error is .None {
+                        broken.push(verify.FailureId.invariant("failed", verify.FailureKind.Custom("failed_without_error")))
+                    }
+                },
+                _ => {}
+            }
+            if s.batch.cancelled {
+                match block.state {
+                    .Queued | .Preparing => {
+                        broken.push(verify.FailureId.invariant("cancelled", verify.FailureKind.Custom("pending_after_cancel")))
+                    },
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+impl verify.Named<SendAllAct> for SendAllBatch {
+    fn action_name(_m: Self, a: SendAllAct) -> str {
+        match a {
+            .BeginNext => "begin_next",
+            .SucceedNext => "succeed_next",
+            .FailNext => "fail_next",
+            .DropNext => "drop_next",
+            .CancelAll => "cancel_all",
+        }
+    }
+}
+
+test "verificação de modelo sobre a máquina do lote com cancelamento e queda" {
+    let small = verify.spec<SendAllBatch, SendAllModelState, SendAllAct>(SendAllBatch.new(.PerBlock, [71u64, 72u64]))
+        .try_explore(.{ name: "sendall_small", max_states: .Some(20_000u64), max_depth: .Some(8u64) })
+    assert small.verdict is .Proved { .. }
+    let saw_unconfirmed: bool = false
+    let saw_uploaded: bool = false
+    let saw_cancelled: bool = false
+    let i: u64 = 0u64
+    while i < small.space.states_len() {
+        match small.space.get_cloned(i) {
+            .Some(st) => {
+                for block in st.batch.blocks.view_of() {
+                    match block.state {
+                        .Unconfirmed => { saw_unconfirmed = true },
+                        .Uploaded => { saw_uploaded = true },
+                        .Cancelled => { saw_cancelled = true },
+                        _ => {}
+                    }
+                }
+            },
+            .None => (),
+        }
+        i += 1u64
+    }
+    assert saw_unconfirmed && saw_uploaded && saw_cancelled
+    let proof = verify.spec<SendAllBatch, SendAllModelState, SendAllAct>(SendAllBatch.new(.OnePost, [71u64, 72u64, 73u64]))
+        .try_campaign(.{
+            name: "sendall_campaign",
+            seed: 63u64,
+            trials: 96u64,
+            max_steps: 40u64,
+            shrink_replays: 96u64,
+        })
+    proof.assert_ok()
+}

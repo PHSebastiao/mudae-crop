@@ -744,6 +744,18 @@ pub enum Key {
     ShortcutsResize,
     ShortcutsGridKey,
     ShortcutsGrid,
+    // --- enviar todos e histórico (issue #63) ---
+    SendAllProgress,
+    SendAllOnePost,
+    SendAllPerBlock,
+    HistoryCopyLink,
+    HistoryOpenLink,
+    HistoryReveal,
+    HistoryClear,
+    HistoryClearConfirm,
+    HistoryUploadTag,
+    HistoryExportTag,
+    HistoryNoPreview,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1487,5 +1499,17 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ShortcutsResize)
     keys.push(Key.ShortcutsGridKey)
     keys.push(Key.ShortcutsGrid)
+    // --- enviar todos e histórico (issue #63) ---
+    keys.push(Key.SendAllProgress)
+    keys.push(Key.SendAllOnePost)
+    keys.push(Key.SendAllPerBlock)
+    keys.push(Key.HistoryCopyLink)
+    keys.push(Key.HistoryOpenLink)
+    keys.push(Key.HistoryReveal)
+    keys.push(Key.HistoryClear)
+    keys.push(Key.HistoryClearConfirm)
+    keys.push(Key.HistoryUploadTag)
+    keys.push(Key.HistoryExportTag)
+    keys.push(Key.HistoryNoPreview)
     keys
 }

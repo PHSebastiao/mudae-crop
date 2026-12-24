@@ -740,5 +740,17 @@ priv fn pt_br(key: Key) -> str {
         .ShortcutsResize => "Redimensionar o recorte (no Ajustar)",
         .ShortcutsGridKey => "←/→/↑/↓",
         .ShortcutsGrid => "Mover a seleção de quadros (Shift estende)",
+        // --- enviar todos e histórico (issue #63) ---
+        .SendAllProgress => "{done} de {total} enviados ({percent}%)",
+        .SendAllOnePost => "Uma publicação só",
+        .SendAllPerBlock => "Uma por bloco",
+        .HistoryCopyLink => "Copiar link",
+        .HistoryOpenLink => "Abrir link",
+        .HistoryReveal => "Mostrar na pasta",
+        .HistoryClear => "Limpar histórico",
+        .HistoryClearConfirm => "Limpar mesmo? Os {count} itens somem.",
+        .HistoryUploadTag => "Envio",
+        .HistoryExportTag => "Exportação",
+        .HistoryNoPreview => "sem prévia",
     }
 }

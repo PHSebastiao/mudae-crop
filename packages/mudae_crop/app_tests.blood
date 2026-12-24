@@ -137,7 +137,7 @@ test "clique no botão Abrir pede o diálogo; Ctrl+O também" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
 
     // Doze atalhos na tela vazia: Ctrl+O/V, espaço (issue #49), Ctrl+S (#48),
-    assert w.slab.v.decl.keys.len() == 19u64
+    assert w.slab.v.decl.keys.len() == 20u64
     w.input_with(
         mut state,
         .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } },

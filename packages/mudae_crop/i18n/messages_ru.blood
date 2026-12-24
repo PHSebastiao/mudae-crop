@@ -740,5 +740,17 @@ priv fn ru(key: Key) -> str {
         .ShortcutsResize => "Изменить размер кадра",
         .ShortcutsGridKey => "←/→/↑/↓",
         .ShortcutsGrid => "Двигать выбор кадров (Shift расширяет)",
+        // --- enviar todos e histórico (issue #63) ---
+        .SendAllProgress => "Отправлено {done} из {total} ({percent}%)",
+        .SendAllOnePost => "Одна публикация",
+        .SendAllPerBlock => "По одной на плитку",
+        .HistoryCopyLink => "Копировать ссылку",
+        .HistoryOpenLink => "Открыть ссылку",
+        .HistoryReveal => "Показать в папке",
+        .HistoryClear => "Очистить историю",
+        .HistoryClearConfirm => "Очистить? Будут удалены элементы: {count}.",
+        .HistoryUploadTag => "Отправка",
+        .HistoryExportTag => "Экспорт",
+        .HistoryNoPreview => "без превью",
     }
 }

@@ -740,5 +740,17 @@ priv fn zh_hans(key: Key) -> str {
         .ShortcutsResize => "调整裁剪大小（调整模式）",
         .ShortcutsGridKey => "←/→/↑/↓",
         .ShortcutsGrid => "移动帧选择（Shift 扩展）",
+        // --- enviar todos e histórico (issue #63) ---
+        .SendAllProgress => "已发送 {done}/{total}（{percent}%）",
+        .SendAllOnePost => "仅一个帖子",
+        .SendAllPerBlock => "每块一个",
+        .HistoryCopyLink => "复制链接",
+        .HistoryOpenLink => "打开链接",
+        .HistoryReveal => "在文件夹中显示",
+        .HistoryClear => "清除历史",
+        .HistoryClearConfirm => "确定清除？{count} 个条目将被删除。",
+        .HistoryUploadTag => "发送",
+        .HistoryExportTag => "导出",
+        .HistoryNoPreview => "无预览",
     }
 }
