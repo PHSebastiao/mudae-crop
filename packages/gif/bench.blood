@@ -1,0 +1,92 @@
+/// Benchmark do codificador de GIF (issue #51, spec §15).
+///
+/// Meta formal: 100 quadros de 450×700 sem alvo em ≤ 1,0 s com 8 threads
+/// (medida no CI; o acer da issue é um i3-4005U, reporta-se o relativo).
+/// O padrão sintético rola um degradê por quadro (todos os pixels mudam),
+/// para o bench não se beneficiar de retângulos vazios. REGRA DO PROJETO:
+/// o laço consome via `black_box` e o retorno é o hash dos bytes finais —
+/// nunca depende do número de iterações calibradas.
+namespace mudae_crop.gif
+
+priv const BENCH_W: u32 = 450u32
+priv const BENCH_H: u32 = 700u32
+priv const BENCH_FRAMES: u64 = 100u64
+
+priv fn bench_frames() -> Vec<InputFrame> {
+    let frames: Vec<InputFrame> = []
+    let f: u64 = 0u64
+    while f < BENCH_FRAMES {
+        let npix = BENCH_W.to_u64() * BENCH_H.to_u64()
+        let data: Vec<u8> = Vec.with_capacity(npix * 4u64)
+        let y: u64 = 0u64
+        while y < BENCH_H.to_u64() {
+            let x: u64 = 0u64
+            while x < BENCH_W.to_u64() {
+                data.push(((x + f * 3u64) % 256u64).to_u8())
+                data.push(((y + f * 2u64) % 256u64).to_u8())
+                let blue = (((x + y) / 2u64) + f) % 256u64
+                data.push(blue.to_u8())
+                data.push(255u8)
+                x += 1u64
+            }
+            y += 1u64
+        }
+        frames.push(InputFrame { pixels: data, delay_ms: 20u32 })
+        f += 1u64
+    }
+    frames
+}
+
+/// FNV-1a amostrado dos bytes finais: determinístico entre execuções.
+priv fn bench_bytes_hash(bytes: [u8]) -> u64 {
+    let acc: u64 = 0xcbf2_9ce4_8422_2325u64
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        acc = (acc ^ bytes[i].to_u64()).wrapping_mul(0x0000_0100_0000_01b3u64)
+        i += 4096u64
+    }
+    acc ^ bytes.len()
+}
+
+priv fn bench_encode_or_empty(frames: [InputFrame]) -> Vec<u8> {
+    let out: Vec<u8> = try {
+        gif_encode(BENCH_W, BENCH_H, frames, EncodeOptions.default())?
+    } catch {
+        EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => []
+    }
+    out
+}
+
+priv fn bench_encode_parallel_or_empty(frames: [InputFrame]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out: Vec<u8> = try {
+        gif_encode_parallel(BENCH_W, BENCH_H, frames, EncodeOptions.default())?
+    } catch {
+        EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => []
+    }
+    out
+}
+
+/// 100 quadros 450×700 em sequência (o miolo sem `Tasks`).
+pub fn bench_gif_encode_100f_450x700(mut b: std.perf.Bencher) -> u64 {
+    let frames = bench_frames()
+    let view: [InputFrame] = frames.view_of()
+    let last: Vec<u8> = []
+    while b.step() {
+        last = bench_encode_or_empty(view)
+        let _ = last.len().black_box()
+    }
+    bench_bytes_hash(last.view_of())
+}
+
+/// 100 quadros 450×700 com mapeamento e LZW em paralelo por faixas — é
+/// este o caminho da meta de 1,0 s com 8 threads.
+pub fn bench_gif_encode_100f_450x700_parallel(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let frames = bench_frames()
+    let view: [InputFrame] = frames.view_of()
+    let last: Vec<u8> = []
+    while b.step() {
+        last = bench_encode_parallel_or_empty(view)
+        let _ = last.len().black_box()
+    }
+    bench_bytes_hash(last.view_of())
+}

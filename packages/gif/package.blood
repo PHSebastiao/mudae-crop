@@ -1,15 +1,23 @@
 /// `mudae_crop.gif`: codificador de GIF próprio — redução de cores, diferença
 /// entre quadros, LZW e busca pelo alvo de tamanho (spec §4 e §8).
 ///
-/// Esqueleto da issue #29. A Etapa 3 implementa a escada de busca, paleta
-/// global em Oklab, pontilhado ordenado/difusão, diferença entre quadros, LZW
-/// com perda controlada e a releitura de verificação. `.Scheduler` é o único
-/// poder concedido, para desenhar/comprimir em paralelo.
+/// Issue #51: quantização para paleta global em Oklab (mediana por caixas
+/// sobre bins 5 bits/canal, com paleta própria por quadro quando o erro
+/// amostrado passa do limite), índices de um byte, menor retângulo mudado
+/// com transparência no resto, LZW e extensão de loop. Pontilhado e a
+/// escada de busca com perda são o ticket #52. `.Scheduler` é o único
+/// poder concedido, para mapear e comprimir quadros em paralelo.
 Package {
     name: "mudae_crop.gif"
     version: "0.1.0"
     caps: [.Scheduler]
-    test_caps: [.Scheduler]
+    test_caps: [.Scheduler, .Fs]
+    deps: [
+        Dep { name: "mudae_crop.core", caps: [] },
+        Dep { name: "mudae_crop.pixels", caps: [.Scheduler] },
+        Dep { name: "mudae_crop.anim", caps: [.Scheduler] },
+        Dep { name: "image", source: .Blood, caps: [] },
+    ]
     batches: [
         Batch {
             name: "mudae_crop.gif"
