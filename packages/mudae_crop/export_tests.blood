@@ -106,6 +106,13 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 exp_error: .None,
                 custom_w_text: "",
                 custom_h_text: "",
+                waifu_prev_status: 0u8,
+                waifu_prev_w: 0u32,
+                waifu_prev_h: 0u32,
+                waifu_prev_pixels: [],
+                waifu_prev_error: .None,
+                waifu_prev_seq: 0u64,
+                waifu_prev_applied_seq: 0u64,
             }
         },
     }
@@ -157,6 +164,8 @@ priv fn estimate_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         est_kind: 1u8,
         est_bytes: 12345u64,
         error: .None,
+        is_preview: false,
+        preview_pixels: [],
     }
 }
 
@@ -204,6 +213,8 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         est_kind: 0u8,
         est_bytes: 0u64,
         error: .None,
+        is_preview: false,
+        preview_pixels: [],
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move saved)
     let tile = tile_of(mut s)
@@ -223,6 +234,8 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         est_kind: 0u8,
         est_bytes: 0u64,
         error: .Some(.WriteFailed),
+        is_preview: false,
+        preview_pixels: [],
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move failed)
     let tile2 = tile_of(mut s)
@@ -258,4 +271,119 @@ test "Ctrl+S é registrado na raiz junto de Ctrl+O e Ctrl+V" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     assert w.slab.v.decl.keys.len() == 4u64
+}
+
+priv fn preview_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
+    mudae_crop.app.ExportOutcome {
+        generation: gen,
+        seq,
+        is_file: false,
+        ok: true,
+        path: "",
+        width: 20u32,
+        height: 16u32,
+        est_kind: 0u8,
+        est_bytes: 0u64,
+        error: .None,
+        is_preview: true,
+        preview_pixels: [10u8, 20u8, 30u8, 255u8].to_vec(),
+    }
+}
+
+priv fn set_tile_fields(mut s: mudae_crop.app.State, status: u8, seq: u64) {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.waifu_prev_status = status
+            tile.waifu_prev_seq = seq
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+test "ver o resultado: aplica o quadro processado no bloco" {
+    let (s, gen) = ready_state()
+    set_tile_fields(mut s, 1u8, 1u64)
+    assert mudae_crop.app.apply_export_outcome(mut s, preview_outcome(gen, 1u64))
+    let tile = tile_of(mut s)
+    assert tile.waifu_prev_status == 2u8
+    assert tile.waifu_prev_w == 20u32 && tile.waifu_prev_h == 16u32
+    assert tile.waifu_prev_pixels.len() == 4u64
+    // O palco recebe o resultado para mostrar na textura seguinte.
+    assert tile.preview_pixels.len() == 4u64
+    assert tile.preview_w == 20u32
+}
+
+test "cancelar o ver-o-resultado devolve o estado e descarta o tardio" {
+    let (s, gen) = ready_state()
+    send(mut s, .WaifuPreview)
+    let pedindo = tile_of(mut s)
+    assert pedindo.waifu_prev_status == 1u8
+    assert s.waifu_preview_requested
+    send(mut s, .WaifuPreviewCancel)
+    let cancelado = tile_of(mut s)
+    assert cancelado.waifu_prev_status == 0u8
+    assert !s.waifu_preview_requested
+    // O resultado tardio (sequência do pedido cancelado) não toca o bloco.
+    assert mudae_crop.app.apply_export_outcome(mut s, preview_outcome(gen, cancelado.waifu_prev_seq))
+    let depois = tile_of(mut s)
+    assert depois.waifu_prev_status == 0u8
+    assert depois.waifu_prev_pixels.len() == 0u64
+}
+
+test "waifu2x pela mensagem: trava tamanhos em 2x, sonda pede uma vez" {
+    let (s, _) = ready_state()
+    assert !s.waifu_probe_requested
+    send(mut s, .WaifuToggle)
+    assert s.waifu_probe_requested
+    // Segunda vez: o pedido em voo não se repete.
+    assert !mudae_crop.app.ensure_waifu_probe_requested(mut s)
+    let tile = tile_of(mut s)
+    assert tile.doc.upscale.enabled
+    assert tile.est_dirty
+
+    send(mut s, .WaifuScale2)
+    let travado = tile_of(mut s)
+    assert travado.doc.upscale.scale == 2u8
+    assert mudae_crop.export_waifu.waifu_size_locked(travado.doc)
+    // Carta e personalizado ficam desabilitados com a trava ligada.
+    send(mut s, .SetOutCard1)
+    send(mut s, .SetOutCustom)
+    send(mut s, .CustomWidthChanged("300"))
+    let ainda = tile_of(mut s)
+    assert ainda.doc.out == mudae_crop.core.OutSize.Native
+
+    // Soltando para 1x, a escolha de tamanho volta a valer.
+    send(mut s, .WaifuScale1)
+    send(mut s, .SetOutCard1)
+    let liberado = tile_of(mut s)
+    assert liberado.doc.out == mudae_crop.core.OutSize.Card { scale: 1u8 }
+
+    // Ruído anda nos degraus e para nas bordas.
+    send(mut s, .WaifuDenoiseDown)
+    send(mut s, .WaifuDenoiseDown)
+    let ru = tile_of(mut s)
+    assert ru.doc.upscale.denoise == 0u8
+}
+
+test "sonda cacheada não é pedida de novo na sessão" {
+    let (s, _) = ready_state()
+    s.waifu_probe = mudae_crop.os.ProbeCache { state: .Some(.Available) }
+    assert !mudae_crop.app.ensure_waifu_probe_requested(mut s)
+    assert !s.waifu_probe_requested
+}
+
+test "bloco com waifu2x 2x desenha a trava e o botão Ver o resultado" {
+    let (s, _) = ready_state()
+    send(mut s, .WaifuToggle)
+    send(mut s, .WaifuScale2)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text: str = w.slab.v.decl.bytes.view_of().to_str()?
+    assert text.contains("Ver o resultado")
+    assert text.contains("define o tamanho final")
 }

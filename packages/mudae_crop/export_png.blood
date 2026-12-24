@@ -44,6 +44,12 @@ pub enum ExportError {
     InvalidSource
     /// A pasta de destino não pôde ser escolhida/listada.
     FolderUnavailable
+    /// O auxiliar waifu2x não foi encontrado (pasta do app nem PATH).
+    WaifuUnavailable
+    /// O waifu2x falhou ou devolveu um quadro inesperado.
+    WaifuFailed
+    /// A saída do waifu2x introduziu transparência numa entrada opaca.
+    WaifuOpacityLost
 }
 
 /// Resultado de uma codificação: bytes PNG e tamanho final.

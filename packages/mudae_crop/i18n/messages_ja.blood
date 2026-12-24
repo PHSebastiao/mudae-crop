@@ -670,5 +670,11 @@ priv fn ja(key: Key) -> str {
         .OptimizePanelNoTarget => "目標なし",
         .OptimizePanelShowBefore => "変更前を表示",
         .OptimizePanelShowAfter => "変更後を表示",
+        // --- waifu2x と結果のプレビュー (issue #64) ---
+        .WaifuPreviewButton => "結果を見る",
+        .WaifuPreviewRunning => "waifu2x で結果を生成中…",
+        .WaifuPreviewDone => "waifu2x の結果: {width}×{height}",
+        .WaifuOpacityLost => "waifu2x の出力が不透明な画像に透明度を加えました。もう一度エクスポートしてください。",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan がアプリのフォルダにも PATH にも見つかりません。このシステム用の waifu2x をインストールするか、オフにしてください。エディターの他の機能は動作し続けます。",
     }
 }

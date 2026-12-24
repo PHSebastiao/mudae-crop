@@ -100,6 +100,13 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 exp_error: .None,
                 custom_w_text: "",
                 custom_h_text: "",
+                waifu_prev_status: 0u8,
+                waifu_prev_w: 0u32,
+                waifu_prev_h: 0u32,
+                waifu_prev_pixels: [],
+                waifu_prev_error: .None,
+                waifu_prev_seq: 0u64,
+                waifu_prev_applied_seq: 0u64,
             }
         },
     }

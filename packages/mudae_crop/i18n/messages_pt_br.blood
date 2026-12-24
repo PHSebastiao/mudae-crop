@@ -670,5 +670,11 @@ priv fn pt_br(key: Key) -> str {
         .OptimizePanelNoTarget => "sem alvo",
         .OptimizePanelShowBefore => "Mostrar antes",
         .OptimizePanelShowAfter => "Mostrar depois",
+        // --- waifu2x e ver o resultado (issue #64) ---
+        .WaifuPreviewButton => "Ver o resultado",
+        .WaifuPreviewRunning => "Gerando o resultado com waifu2x…",
+        .WaifuPreviewDone => "Resultado waifu2x: {width}×{height}",
+        .WaifuOpacityLost => "A saída do waifu2x introduziu transparência numa imagem opaca. Tente exportar de novo.",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan não foi encontrado na pasta do app nem no PATH. Instale o waifu2x para este sistema ou desligue-o; o resto do editor continua funcionando.",
     }
 }

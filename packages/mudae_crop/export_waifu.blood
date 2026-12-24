@@ -1,0 +1,402 @@
+/// Estágio waifu2x da exportação e do "ver o resultado" (spec §6/§11,
+/// issue #64), entre a amostragem e a nitidez:
+///
+/// `amostra (sem borda, sem nitidez, no tamanho base) → waifu2x → nitidez →
+/// borda`, sempre por último para a cor sair exata.
+///
+/// Em 2×/4× o tamanho final é base × escala (Carta e personalizado
+/// desabilitados, ver `Doc.waifu_sizes` no núcleo) e o teto de 4096 px
+/// continua valendo sobre a saída final. Em 1× o tamanho escolhido vale e
+/// o waifu2x só reduz ruído. Sem o auxiliar ligado, o caminho é o da #48
+/// intacto (`render_export_png`), para a prévia continuar igual à
+/// exportação pixel a pixel.
+///
+/// A costura é uma trait (`FrameUpscaler`), no molde do `ExportIo`: a
+/// camada de teste amplia por vizinho mais próximo (`NearestFrameUpscaler`)
+/// e a viva (`render_export_png_waifu_live`) chama o serviço
+/// `mudae_crop.os.Upscaler`. Entrada opaca com saída transparente é
+/// `ExportError.WaifuOpacityLost` — falha nomeada, nunca card em branco.
+namespace mudae_crop.export_waifu
+
+/// Costura do estágio: recebe o quadro amostrado no tamanho base e devolve
+/// o quadro processado (mesmo tamanho em 1×, multiplicado em 2×/4×).
+pub trait FrameUpscaler {
+    fn waifu_apply(mut up: Self, move frame: mudae_crop.os.UpscaledFrame, denoise: u8, scale: u8) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError }
+}
+
+/// Camada de teste: vizinho mais próximo do serviço `os`, com a mesma
+/// guarda de opacidade — é o que os testes sem GPU exercitam.
+pub struct NearestFrameUpscaler {
+}
+
+pub fn NearestFrameUpscaler.new() -> NearestFrameUpscaler {
+    NearestFrameUpscaler {}
+}
+
+/// Erro do serviço `os` vira código de exportação do app (a ponte para a
+/// chave de i18n mora em `mudae_crop.i18n.export_error_key`).
+pub fn waifu_error_of(error: mudae_crop.os.UpscaleError) -> mudae_crop.export_png.ExportError {
+    match error {
+        .Missing => .WaifuUnavailable,
+        .OpacityLost => .WaifuOpacityLost,
+        .Failed { .. } | .Invalid => .WaifuFailed,
+    }
+}
+
+impl FrameUpscaler for NearestFrameUpscaler {
+    fn waifu_apply(mut up: Self, move frame: mudae_crop.os.UpscaledFrame, denoise: u8, scale: u8) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError } {
+        let _ = denoise
+        let _ = up
+        let scaled: Option<mudae_crop.os.UpscaledFrame> = try {
+            .Some(mudae_crop.os.upscale_frame_test(move frame, scale)?)
+        } catch {
+            mudae_crop.os.UpscaleError.Missing => fail .WaifuUnavailable,
+            mudae_crop.os.UpscaleError.OpacityLost => fail .WaifuOpacityLost,
+            mudae_crop.os.UpscaleError.Failed { .. } | mudae_crop.os.UpscaleError.Invalid => fail .WaifuFailed,
+        }
+        match scaled {
+            .Some(done) => done,
+            .None => fail .WaifuFailed,
+        }
+    }
+}
+
+/// Tamanhos (base, final) de uma exportação com os campos do `Doc` já
+/// normalizados para a origem real: delega ao núcleo (`Doc.waifu_sizes`),
+/// que é quem conhece a regra do teto de 4096 sobre a saída final.
+pub fn waifu_export_sizes(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> (u32, u32, u32, u32) {
+    let clean = doc.normalize(source)
+    clean.waifu_sizes()
+}
+
+/// `true` quando Carta/personalizado estão desabilitados pelo waifu2x
+/// ligado em 2×/4× (a tela mostra a dica e os botões não têm efeito).
+pub fn waifu_size_locked(doc: mudae_crop.core.Doc) -> bool {
+    doc.waifu_locks_size()
+}
+
+/// Amostra o recorte no tamanho base, sem nitidez nem borda: a entrada do
+/// waifu2x é o recorte renderizado limpo, como manda a issue #64.
+pub fn render_base_frame(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    base_w: u32,
+    base_h: u32,
+) -> mudae_crop.os.UpscaledFrame {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let no_sharp = doc.normalize(info)
+    no_sharp.sharpness = 0u8
+    let rendered = mudae_crop.import.render_pixels_preview_bordered(
+        move pixels, width, height, no_sharp, base_w, base_h, .Final, false,
+    )
+    mudae_crop.os.UpscaledFrame { w: rendered.width, h: rendered.height, pixels: rendered.pixels }
+}
+
+/// Nitidez + borda sobre o quadro já processado, no tamanho final: o plano
+/// é o da exportação normal (mesma origem, mesmo `Doc`), só que aplicado
+/// sobre os pixels que saíram do waifu2x — a ordem da spec §6.
+pub fn finish_waifu_frame(
+    move frame: mudae_crop.os.UpscaledFrame,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.os.UpscaledFrame {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let plan = mudae_crop.pixels.plan(clean.clone(), info, frame.w, frame.h)
+    let px = mudae_crop.pixels.Pixels.new(frame.w, frame.h, move frame.pixels)
+    mudae_crop.pixels.sharpen_stage(plan.clone(), mut px)
+    mudae_crop.pixels.paint_border(plan, mut px)
+    mudae_crop.os.UpscaledFrame { w: px.w, h: px.h, pixels: px.pixels }
+}
+
+/// Confere a saída do auxiliar antes de ela virar arquivo: dimensões
+/// exatas do tamanho final e a guarda de opacidade da spec §11.
+pub fn check_waifu_output(
+    input_opaque: bool,
+    frame: mudae_crop.os.UpscaledFrame,
+    expect_w: u32,
+    expect_h: u32,
+) -> () fails { mudae_crop.export_png.ExportError } {
+    if frame.w != expect_w || frame.h != expect_h
+        || frame.pixels.len() != expect_w.to_u64() * expect_h.to_u64() * 4u64 {
+        fail .WaifuFailed
+    }
+    if mudae_crop.os.opacity_lost(input_opaque, frame.pixels.view_of()) {
+        fail .WaifuOpacityLost
+    }
+}
+
+priv fn waifu_encode_frame(move frame: mudae_crop.os.UpscaledFrame) -> mudae_crop.export_png.EncodedPng fails { mudae_crop.export_png.ExportError } {
+    if frame.w == 0u32 || frame.h == 0u32
+        || frame.pixels.len() != frame.w.to_u64() * frame.h.to_u64() * 4u64 {
+        fail .InvalidSource
+    }
+    let bytes: Vec<u8> = try {
+        image.png_encode(image.Image { w: frame.w, h: frame.h, pixels: frame.pixels })?
+    } catch {
+        image.Error.Unsupported | image.Error.Malformed | image.Error.PixelLimit { .. } => fail .Encode,
+    }
+    mudae_crop.export_png.EncodedPng { bytes, width: frame.w, height: frame.h }
+}
+
+/// O quadro final do caminho waifu2x sobre uma costura qualquer: base sem
+/// borda/nitidez → auxiliar → guardas → nitidez → borda. É o miolo comum
+/// da exportação e do "ver o resultado" (que é este quadro, antes de
+/// codificar).
+pub fn waifu_pipeline_frame<D: FrameUpscaler>(
+    mut up: D,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError } {
+    if width == 0u32 || height == 0u32 || pixels.len() != width.to_u64() * height.to_u64() * 4u64 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let (base_w, base_h, final_w, final_h) = clean.waifu_sizes()
+    match mudae_crop.export_png.check_export_dimensions(final_w, final_h) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    let base = render_base_frame(move pixels, width, height, clean.clone(), base_w, base_h)
+    let input_opaque = mudae_crop.os.frame_is_opaque(base.pixels.view_of())
+    let processed = up.waifu_apply(move base, clean.upscale.denoise, clean.upscale.scale)?
+    check_waifu_output(input_opaque, processed.clone(), final_w, final_h)?
+    finish_waifu_frame(move processed, width, height, clean)
+}
+
+/// Exportação PNG com o estágio waifu2x sobre uma costura: desligado, é o
+/// caminho da #48 intacto; ligado, é o pipeline acima codificado.
+pub fn render_export_png_waifu<D: FrameUpscaler>(
+    mut up: D,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.export_png.EncodedPng fails { mudae_crop.export_png.ExportError } {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    if !doc.normalize(info).upscale.enabled {
+        return mudae_crop.export_png.render_export_png(move pixels, width, height, doc)?
+    }
+    let frame = waifu_pipeline_frame(mut up, move pixels, width, height, doc)?
+    waifu_encode_frame(move frame)?
+}
+
+/// "Ver o resultado" (issue #64): o quadro do bloco ativo com o waifu2x
+/// aplicado, antes de exportar — o mesmo pipeline, sem codificar. Quem
+/// chama mostra o quadro devolvido (ou o erro nomeado).
+pub fn render_waifu_preview<D: FrameUpscaler>(
+    mut up: D,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.export_png.ExportError } {
+    waifu_pipeline_frame(mut up, move pixels, width, height, doc)?
+}
+
+/// O quadro final do caminho vivo: o mesmo pipeline, com o serviço
+/// `mudae_crop.os.Upscaler` no lugar da costura.
+pub fn waifu_pipeline_frame_live(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    programs: [str],
+    work_dir: str,
+) -> mudae_crop.os.UpscaledFrame needs { mudae_crop.os.Upscaler } fails { mudae_crop.export_png.ExportError } {
+    if width == 0u32 || height == 0u32 || pixels.len() != width.to_u64() * height.to_u64() * 4u64 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let (base_w, base_h, final_w, final_h) = clean.waifu_sizes()
+    match mudae_crop.export_png.check_export_dimensions(final_w, final_h) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    let base = render_base_frame(move pixels, width, height, clean.clone(), base_w, base_h)
+    let input_opaque = mudae_crop.os.frame_is_opaque(base.pixels.view_of())
+    let processed: mudae_crop.os.UpscaledFrame = try {
+        mudae_crop.os.Upscaler.upscale_frame(move base, clean.upscale.denoise, clean.upscale.scale, programs, work_dir)?
+    } catch {
+        e => fail waifu_error_of(e),
+    }
+    check_waifu_output(input_opaque, processed.clone(), final_w, final_h)?
+    finish_waifu_frame(move processed, width, height, clean)
+}
+
+/// Exportação viva com waifu2x (o trabalhador do app): desligado, o caminho
+/// da #48; ligado, o pipeline vivo codificado.
+pub fn render_export_png_waifu_live(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    programs: [str],
+    work_dir: str,
+) -> mudae_crop.export_png.EncodedPng needs { mudae_crop.os.Upscaler } fails { mudae_crop.export_png.ExportError } {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    if !doc.normalize(info).upscale.enabled {
+        return mudae_crop.export_png.render_export_png(move pixels, width, height, doc)?
+    }
+    let frame = waifu_pipeline_frame_live(move pixels, width, height, doc, programs, work_dir)?
+    waifu_encode_frame(move frame)?
+}
+
+/// Quadros de uma animação pela costura, um a um (a camada de teste). A
+/// camada viva manda a pasta inteira numa execução só (`waifu_animation_folder_live`):
+/// a remontagem é da linha do tempo de quem chamou, que recebe os quadros
+/// processados na mesma ordem em que os deu.
+pub fn waifu_animation_frames<D: FrameUpscaler>(
+    mut up: D,
+    frames: Vec<mudae_crop.os.UpscaledFrame>,
+    denoise: u8,
+    scale: u8,
+) -> Vec<mudae_crop.os.UpscaledFrame> fails { mudae_crop.export_png.ExportError } {
+    let out: Vec<mudae_crop.os.UpscaledFrame> = []
+    for frame in frames {
+        out.push(up.waifu_apply(frame.clone(), denoise, scale)?)
+    }
+    out
+}
+
+/// "Ver o resultado" vivo: o mesmo pipeline do `waifu_pipeline_frame_live`,
+/// sem codificar (o trabalhador do app devolve os pixels para a textura).
+pub fn render_waifu_preview_live(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    programs: [str],
+    work_dir: str,
+) -> mudae_crop.os.UpscaledFrame needs { mudae_crop.os.Upscaler } fails { mudae_crop.export_png.ExportError } {
+    waifu_pipeline_frame_live(move pixels, width, height, doc, programs, work_dir)?
+}
+
+/// Exportação viva completa (trabalhador do app): renderiza com o estágio
+/// waifu2x e grava pelo temporário irmão da #48, sem sobrescrever.
+pub fn export_png_to_folder_waifu_live(
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    source_name: str,
+    stamp: mudae_crop.core.DateParts,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    programs: [str],
+    work_dir: str,
+) -> mudae_crop.core.ExportTarget needs { mudae_crop.os.Upscaler, std.sys.Fs } fails { mudae_crop.export_png.ExportError } {
+    if width == 0u32 || height == 0u32 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let encoded = render_export_png_waifu_live(move pixels, width, height, clean.clone(), programs, work_dir)?
+    let card = mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: clean.ratio.normalized(),
+        stamp,
+        format: .Png,
+    }
+    mudae_crop.export_png.save_export_bytes_fs(folder, existing, card, source_path, encoded.bytes)?
+}
+
+/// Estimativa viva com waifu2x ligado: codifica de verdade pelo pipeline
+/// com o auxiliar e mede os bytes (exata). Desligado, a estimativa da #48.
+pub fn estimate_png_size_waifu_live(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    programs: [str],
+    work_dir: str,
+) -> mudae_crop.export_png.PngEstimate needs { mudae_crop.os.Upscaler } fails { mudae_crop.export_png.ExportError } {
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    if !doc.normalize(info).upscale.enabled {
+        return mudae_crop.export_png.estimate_png_size(move pixels, width, height, doc)?
+    }
+    let encoded = render_export_png_waifu_live(move pixels, width, height, doc.clone(), programs, work_dir)?
+    mudae_crop.export_png.PngEstimate {
+        kind: .Exact,
+        bytes: encoded.bytes.len(),
+        width: encoded.width,
+        height: encoded.height,
+    }
+}
+
+/// Animação viva: a pasta de quadros numa execução só do auxiliar, pelo
+/// serviço `os` (que monta os argumentos de pasta uma única vez).
+pub fn waifu_animation_folder_live(
+    in_dir: str,
+    out_dir: str,
+    denoise: u8,
+    scale: u8,
+    programs: [str],
+) -> () needs { mudae_crop.os.Upscaler } fails { mudae_crop.export_png.ExportError } {
+    try {
+        mudae_crop.os.Upscaler.upscale_folder(in_dir, out_dir, denoise, scale, programs)?
+    } catch {
+        e => fail waifu_error_of(e),
+    }
+    ()
+}
+
+/// Parte de um `Doc` com outro `Upscale`, sempre pela normalização do
+/// núcleo (ruído e escala voltam aos degraus válidos na entrada).
+pub fn with_upscale(
+    doc: mudae_crop.core.Doc,
+    source: mudae_crop.core.SourceInfo,
+    upscale: mudae_crop.core.Upscale,
+) -> mudae_crop.core.Doc {
+    let rebuilt = mudae_crop.core.Doc {
+        ratio: doc.ratio,
+        crop: doc.crop,
+        pad_color: doc.pad_color,
+        border: doc.border,
+        sharpness: doc.sharpness,
+        upscale,
+        trim: doc.trim,
+        speed: doc.speed,
+        frame_edits: doc.frame_edits.clone(),
+        out: doc.out,
+    }
+    rebuilt.normalize(source)
+}
+
+/// Liga/desliga o waifu2x mantendo ruído e escala correntes.
+pub fn toggle_waifu(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> mudae_crop.core.Doc {
+    let clean = doc.normalize(source)
+    with_upscale(clean, source, mudae_crop.core.Upscale {
+        enabled: !clean.upscale.enabled,
+        denoise: clean.upscale.denoise,
+        scale: clean.upscale.scale,
+    })
+}
+
+/// Troca a escala do waifu2x (1, 2 ou 4 após a normalização do núcleo).
+pub fn with_waifu_scale(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, scale: u8) -> mudae_crop.core.Doc {
+    let clean = doc.normalize(source)
+    with_upscale(clean, source, mudae_crop.core.Upscale {
+        enabled: clean.upscale.enabled,
+        denoise: clean.upscale.denoise,
+        scale,
+    })
+}
+
+/// Troca o nível de ruído do waifu2x (0..=3 após a normalização).
+pub fn with_waifu_denoise(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, denoise: u8) -> mudae_crop.core.Doc {
+    let clean = doc.normalize(source)
+    with_upscale(clean, source, mudae_crop.core.Upscale {
+        enabled: clean.upscale.enabled,
+        denoise,
+        scale: clean.upscale.scale,
+    })
+}
