@@ -656,5 +656,11 @@ priv fn en(key: Key) -> str {
         .SecretsTokenSaved => "Token saved on this device.",
         .ImagechestInvalidToken => "This token is not valid: it cannot be empty or contain a newline or quotes.",
         .ImagechestAccountConfirmed => "Account confirmed: {name}.",
+        // --- border and palette on screen (issue #47) ---
+        .PanelsPadHexLabel => "Pad HEX",
+        .PanelsWidthValue => "{width} px",
+        .PanelsSwatchShare => "{hex} · {percent} %",
+        .PanelsSwatchShareWhite => "{hex} · —",
+        .PanelsUnavailable => "With a ready image, border and palette live here.",
     }
 }

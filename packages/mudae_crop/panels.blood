@@ -1,0 +1,224 @@
+/// Painéis de borda e paleta (spec §12, B1–B3, issue #47): decisões puras.
+///
+/// Largura em pixels do card 1× (escala com a exportação no `plan` do
+/// `pixels`), HEX da borda e do preenchimento e o agendamento da paleta:
+/// 150 ms depois de parar de mexer no `Doc` (`palette_refresh_due` do módulo
+/// `pixels`), um despacho por vez, resultado com sequência — o laço da janela
+/// só traduz eventos, despacha para o trabalhador permanente e desenha.
+namespace mudae_crop.panels
+
+/// Largura mínima da borda na tela: `[` nunca desce abaixo de zero.
+pub const BORDER_WIDTH_MIN: u32 = 0u32
+
+/// Estado da paleta mostrada e do recálculo agendado. `colors` vazia é
+/// "ainda sem paleta"; o branco fixo vem primeiro quando ela chega.
+pub struct PalettePanel {
+    pub colors: Vec<mudae_crop.pixels.PaletteColor>
+    pub pad_color: mudae_crop.core.Rgb
+    pub req_seq: u64
+    pub applied_seq: u64
+    pub in_flight_seq: u64
+    pub dirty: bool
+    pub has_change: bool
+    pub force: bool
+    pub last_change_ms: u64
+}
+
+pub fn PalettePanel.new() -> PalettePanel {
+    PalettePanel {
+        colors: [],
+        pad_color: mudae_crop.core.Rgb.white(),
+        req_seq: 0u64,
+        applied_seq: 0u64,
+        in_flight_seq: 0u64,
+        dirty: false,
+        has_change: false,
+        force: false,
+        last_change_ms: 0u64,
+    }
+}
+
+/// Origem nova ou cancelada: paleta e agendamento zeram; o resultado em voo
+/// chega com bilhete vencido e é descartado na aplicação (no `app`).
+pub fn PalettePanel.reset(mut p: PalettePanel) {
+    p.colors = []
+    p.pad_color = mudae_crop.core.Rgb.white()
+    p.req_seq = 0u64
+    p.applied_seq = 0u64
+    p.in_flight_seq = 0u64
+    p.dirty = false
+    p.has_change = false
+    p.force = false
+    p.last_change_ms = 0u64
+}
+
+/// O `Doc` mudou em `now_ms`: o debounce recomeça do zero a cada mudança.
+pub fn PalettePanel.note_change(mut p: PalettePanel, now_ms: u64) {
+    p.dirty = true
+    p.has_change = true
+    p.force = false
+    p.last_change_ms = now_ms
+}
+
+/// Botão Recalcular: dispensa os 150 ms, mas não atropela um cálculo em voo.
+pub fn PalettePanel.force_recalc(mut p: PalettePanel) {
+    p.dirty = true
+    p.has_change = true
+    p.force = true
+}
+
+/// Já passou da hora de recalcular? Um voo só por vez.
+pub fn PalettePanel.due(p: PalettePanel, now_ms: u64) -> bool {
+    if !p.dirty || p.in_flight_seq != 0u64 { return false }
+    if p.force { return true }
+    p.has_change && mudae_crop.pixels.palette_refresh_due(p.last_change_ms, now_ms)
+}
+
+/// Espera até o próximo despacho poder sair, em ms; `None` quando não há
+/// recálculo agendado ou ele já venceu (o laço acorda a janela nesse prazo).
+pub fn PalettePanel.wait_ms(p: PalettePanel, now_ms: u64) -> Option<u64> {
+    if !p.dirty || p.in_flight_seq != 0u64 || p.force || !p.has_change { return .None }
+    if mudae_crop.pixels.palette_refresh_due(p.last_change_ms, now_ms) { return .Some(1u64) }
+    if now_ms < p.last_change_ms {
+        .Some(mudae_crop.pixels.PALETTE_DEBOUNCE_MS.to_u64())
+    } else {
+        .Some(mudae_crop.pixels.PALETTE_DEBOUNCE_MS.to_u64() - (now_ms - p.last_change_ms))
+    }
+}
+
+/// Marca o despacho da sequência nova e devolve o número dela. Mudança
+/// durante o voo volta a sujar o painel (novo debounce ao chegar o resultado).
+pub fn PalettePanel.begin_dispatch(mut p: PalettePanel) -> Option<u64> {
+    if !p.dirty || p.in_flight_seq != 0u64 { return .None }
+    p.req_seq += 1u64
+    p.in_flight_seq = p.req_seq
+    p.dirty = false
+    p.force = false
+    .Some(p.req_seq)
+}
+
+/// Aplica a paleta da sequência `seq`. Sequência vencida (anterior à já
+/// aplicada, ou que não é a do voo corrente) é descartada sem tocar no painel.
+pub fn PalettePanel.apply_outcome(
+    mut p: PalettePanel,
+    seq: u64,
+    move palette: mudae_crop.pixels.Palette,
+) {
+    if seq == 0u64 || seq < p.applied_seq {
+        return
+    }
+    if p.in_flight_seq != 0u64 && seq != p.in_flight_seq {
+        return
+    }
+    p.colors = palette.colors
+    p.pad_color = palette.pad_color
+    p.applied_seq = seq
+    p.in_flight_seq = 0u64
+}
+
+/// Um passo de borda (`[`/`]`, botões −/+): piso em zero, teto em `u32::MAX`.
+/// Devolve `true` quando a largura mudou de fato.
+pub fn adjust_border_width(mut doc: mudae_crop.core.Doc, delta: i64) -> bool {
+    let old = doc.border.width
+    let next: u32 = if delta >= 0i64 {
+        let add = if delta > std.u32.MAX.to_i64() { std.u32.MAX } else { delta.to_u32() }
+        let sum = old.to_u64() + add.to_u64()
+        if sum > std.u32.MAX.to_u64() { std.u32.MAX } else { sum.to_u32() }
+    } else {
+        let drop = if delta < -std.u32.MAX.to_i64() {
+            std.u32.MAX
+        } else { (-delta).to_u32() }
+        if old <= drop { BORDER_WIDTH_MIN } else { old - drop }
+    }
+    doc.border.width = next
+    next != old
+}
+
+/// Largura digitada no campo: número sem sinal que caiba em `u32`.
+pub fn parse_border_width(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let v: u64 = try { std.text.parse_u64(s)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    if v > std.u32.MAX.to_u64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Aplica a largura digitada; inválida não toca no `Doc`.
+pub fn set_border_width(mut doc: mudae_crop.core.Doc, raw: str) -> bool {
+    match parse_border_width(raw) {
+        .Some(w) => {
+            doc.border.width = w
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Aplica o HEX da borda (`#RRGGBB` ou `RRGGBB`); inválido não toca no `Doc`.
+pub fn apply_border_hex(mut doc: mudae_crop.core.Doc, raw: str) -> bool {
+    match mudae_crop.core.Rgb.from_hex(raw) {
+        .Some(color) => {
+            doc.border.color = color
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Aplica o HEX do preenchimento; inválido não toca no `Doc`.
+pub fn apply_pad_hex(mut doc: mudae_crop.core.Doc, raw: str) -> bool {
+    match mudae_crop.core.Rgb.from_hex(raw) {
+        .Some(color) => {
+            doc.pad_color = color
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Participação de uma cor em percentos inteiros (0..=100), arredondada.
+pub fn participation_percent(share: f64) -> u64 {
+    if !std.f64.is_finite(share) || share <= 0.0 { return 0u64 }
+    if share >= 1.0 { return 100u64 }
+    std.f64.round(share * 100.0).to_u64()
+}
+
+/// HEX maiúsculo `#RRGGBB` de uma cor da paleta (o texto copiado no clique).
+pub fn swatch_hex(color: mudae_crop.pixels.PaletteColor) -> str {
+    color.hex()
+}
+
+/// Paleta de um conjunto de pixels já decodificados (a origem guardada no
+/// bloco), pelo `extract_palette` do `pixels` — recorte sem borda, amostra
+/// reduzida, branco primeiro. Animação amostra o quadro guardado no bloco.
+pub fn extract_palette_pixels(
+    move pixels: Vec<u8>,
+    src_w: u32,
+    src_h: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.pixels.Palette {
+    let info = mudae_crop.core.SourceInfo.still(src_w, src_h)
+    let src = mudae_crop.pixels.Pixels.new(src_w, src_h, move pixels)
+    let pyramid = mudae_crop.pixels.Pyramid.new(src)
+    mudae_crop.pixels.extract_palette(doc, info, mut pyramid)
+}
+
+/// Pacote de um cálculo de paleta, transferido ao trabalhador permanente
+/// pela caixa do canal, no mesmo molde do render do gesto (issue #46).
+pub struct PaletteJob {
+    pub generation: u64
+    pub seq: u64
+    pub doc: mudae_crop.core.Doc
+    pub pixels: Vec<u8>
+    pub src_w: u32
+    pub src_h: u32
+}
+
+/// Resultado de um cálculo de paleta, entregue pelo canal à thread da janela.
+pub struct PaletteOutcome {
+    pub generation: u64
+    pub seq: u64
+    pub palette: mudae_crop.pixels.Palette
+}

@@ -660,6 +660,12 @@ pub enum Key {
     SecretsTokenSaved,
     ImagechestInvalidToken,
     ImagechestAccountConfirmed,
+    // --- borda e paleta na tela (issue #47) ---
+    PanelsPadHexLabel,
+    PanelsWidthValue,
+    PanelsSwatchShare,
+    PanelsSwatchShareWhite,
+    PanelsUnavailable,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1319,5 +1325,11 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.SecretsTokenSaved)
     keys.push(Key.ImagechestInvalidToken)
     keys.push(Key.ImagechestAccountConfirmed)
+    // --- borda e paleta na tela (issue #47) ---
+    keys.push(Key.PanelsPadHexLabel)
+    keys.push(Key.PanelsWidthValue)
+    keys.push(Key.PanelsSwatchShare)
+    keys.push(Key.PanelsSwatchShareWhite)
+    keys.push(Key.PanelsUnavailable)
     keys
 }

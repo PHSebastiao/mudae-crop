@@ -54,6 +54,16 @@ pub enum Msg {
     ZoomIn
     ZoomOut
     EyedropperToggle
+    /// Borda e paleta (issue #47): −/+ da barra, campos de largura e HEX.
+    BorderWidthDown
+    BorderWidthUp
+    BorderWidthChanged(str)
+    BorderHexChanged(str)
+    PadHexChanged(str)
+    /// Clique numa cor da paleta: copia o HEX (o laço executa pela Clip).
+    PaletteSwatchClicked(str)
+    /// Botão Recalcular da paleta.
+    PaletteRecalc
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -272,6 +282,21 @@ pub struct State {
     /// Mostrar as limitações de plataforma do Linux na tela vazia. O
     /// `run()` liga quando está no Linux sob Wayland (issue #44).
     pub show_limitations: bool
+    /// Painéis de borda e paleta (issue #47): paleta aplicada, agendamento do
+    /// debounce e textos vivos dos campos (largura, HEX da borda e do
+    /// preenchimento). O `Doc` guardado em `pal_snapshot` é a referência para
+    /// perceber qualquer mudança do documento no laço e remarcar os 150 ms.
+    pub pal: mudae_crop.panels.PalettePanel
+    pub pal_snapshot: Option<mudae_crop.core.Doc>
+    pub border_width_text: str
+    pub border_hex_text: str
+    pub pad_hex_text: str
+    pub hex_invalid: bool
+    /// HEX pedindo cópia pela Clip no laço (clique na paleta, issue #47) e o
+    /// último HEX copiado com sucesso, mostrado ao lado da paleta.
+    pub copy_pending_hex: str
+    pub copy_pending: bool
+    pub copied_hex: str
 }
 
 pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
@@ -294,6 +319,15 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         tile: .None,
         drop_supported: true,
         show_limitations: false,
+        pal: mudae_crop.panels.PalettePanel.new(),
+        pal_snapshot: .None,
+        border_width_text: "1",
+        border_hex_text: "#FFFFFF",
+        pad_hex_text: "#FFFFFF",
+        hex_invalid: false,
+        copy_pending_hex: "",
+        copy_pending: false,
+        copied_hex: "",
     }
 }
 
@@ -366,6 +400,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ZoomIn => zoom_tile(mut s, mudae_crop.crop.ZOOM_STEP),
         .ZoomOut => zoom_tile(mut s, 1.0 / mudae_crop.crop.ZOOM_STEP),
         .EyedropperToggle => toggle_eyedropper(mut s),
+        .BorderWidthDown => step_border_tile(mut s, -1i64),
+        .BorderWidthUp => step_border_tile(mut s, 1i64),
+        .BorderWidthChanged(text) => set_border_width_from_field(mut s, text),
+        .BorderHexChanged(text) => set_border_hex_from_field(mut s, text),
+        .PadHexChanged(text) => set_pad_hex_from_field(mut s, text),
+        .PaletteSwatchClicked(hex) => {
+            // Copiar é efeito colateral: quem tem a Clip executa no laço.
+            if hex.len() > 0u64 && panels_live(s) {
+                s.copy_pending_hex = hex
+                s.copy_pending = true
+            }
+        },
+        .PaletteRecalc => {
+            if panels_live(s) {
+                s.pal.force_recalc()
+            }
+        },
     }
     cmds
 }
@@ -421,6 +472,11 @@ priv fn attach_tile_input(mut v: ui.View<Msg>) {
     v.on_key(ui.KeyIn.Char { ch: 99u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 99u32 }, plain))
     v.on_key(ui.KeyIn.Char { ch: 67u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 67u32 }, shifted))
     v.on_key(ui.KeyIn.Char { ch: 99u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 99u32 }, shifted))
+    // `[`/`]` (e `{`/`}` com Shift em teclado US): borda fina/grossa (issue #47).
+    v.on_key(ui.KeyIn.Char { ch: 91u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 91u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 93u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 93u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 123u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 123u32 }, shifted))
+    v.on_key(ui.KeyIn.Char { ch: 125u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 125u32 }, shifted))
     v.on_key(ui.KeyIn.Escape, plain, .CropKey(ui.KeyIn.Escape, plain))
 }
 
@@ -654,6 +710,8 @@ priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         .Char { ch: 43u32 } | .Char { ch: 61u32 } => zoom_tile(mut s, mudae_crop.crop.ZOOM_STEP),
         .Char { ch: 45u32 } => zoom_tile(mut s, 1.0 / mudae_crop.crop.ZOOM_STEP),
         .Char { ch: 114u32 } | .Char { ch: 82u32 } => rotate_tile(mut s),
+        .Char { ch: 91u32 } | .Char { ch: 123u32 } => step_border_tile(mut s, -1i64),
+        .Char { ch: 93u32 } | .Char { ch: 125u32 } => step_border_tile(mut s, 1i64),
         .Char { ch: 99u32 } | .Char { ch: 67u32 } => toggle_adjust(mut s),
         .Escape => escape_tile(mut s),
         _ => {}
@@ -767,6 +825,199 @@ priv fn toggle_eyedropper(mut s: State) {
     }
 }
 
+/// Os painéis de borda e paleta só vivem com bloco pronto (issue #47): sem
+/// bloco, importando ou em erro ficam discretos e sem campos.
+pub fn panels_live(s: State) -> bool {
+    match s.tile {
+        .Some(tile) => tile_ready(tile),
+        .None => false,
+    }
+}
+
+priv fn reset_panels(mut s: State) {
+    s.pal.reset()
+    s.pal_snapshot = .None
+    s.border_width_text = "1"
+    s.border_hex_text = "#FFFFFF"
+    s.pad_hex_text = "#FFFFFF"
+    s.hex_invalid = false
+    s.copy_pending_hex = ""
+    s.copy_pending = false
+    s.copied_hex = ""
+}
+
+/// `[`/`]` e os botões −/+ da barra: um degrau de borda, com a prévia pedida
+/// ao sair do gesto (a borda é pintada por último no render).
+priv fn step_border_tile(mut s: State, delta: i64) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                if mudae_crop.panels.adjust_border_width(mut tile.doc, delta) {
+                    tile_after_gesture(mut tile, true)
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn set_border_width_from_field(mut s: State, move text: str) {
+    s.border_width_text = text.clone()
+    if !panels_live(s) { return }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if mudae_crop.panels.set_border_width(mut tile.doc, text) {
+                tile_after_gesture(mut tile, true)
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn set_border_hex_from_field(mut s: State, move text: str) {
+    s.border_hex_text = text.clone()
+    if !panels_live(s) { return }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if mudae_crop.panels.apply_border_hex(mut tile.doc, text) {
+                s.hex_invalid = false
+                tile_after_gesture(mut tile, true)
+            } else {
+                s.hex_invalid = true
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn set_pad_hex_from_field(mut s: State, move text: str) {
+    s.pad_hex_text = text.clone()
+    if !panels_live(s) { return }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if mudae_crop.panels.apply_pad_hex(mut tile.doc, text) {
+                s.hex_invalid = false
+                tile_after_gesture(mut tile, true)
+            } else {
+                s.hex_invalid = true
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+/// Percebe qualquer mudança do `Doc` do bloco pronto (gesto, tecla,
+/// conta-gotas, campos): remarca o debounce de 150 ms da paleta e acerta os
+/// textos dos campos — sem atropelar o que está sendo digitado quando o
+/// texto já é o valor corrente. Devolve `true` quando o painel mudou.
+pub fn sync_panels_with_doc(mut s: State, now_ms: u64) -> bool {
+    if !panels_live(s) {
+        s.pal_snapshot = .None
+        return false
+    }
+    let doc_now: mudae_crop.core.Doc = match s.tile {
+        .Some(tile) => tile.doc.clone(),
+        .None => return false,
+    }
+    let changed: bool = match s.pal_snapshot.clone() {
+        .Some(prev) => !(prev == doc_now),
+        .None => true,
+    }
+    if !changed { return false }
+    s.pal.note_change(now_ms)
+    s.pal_snapshot = .Some(doc_now.clone())
+    let keep_width: bool = match mudae_crop.panels.parse_border_width(s.border_width_text) {
+        .Some(w) => w == doc_now.border.width,
+        .None => false,
+    }
+    if !keep_width {
+        s.border_width_text = "${doc_now.border.width}"
+    }
+    let keep_border: bool = match mudae_crop.core.Rgb.from_hex(s.border_hex_text) {
+        .Some(c) => c == doc_now.border.color,
+        .None => false,
+    }
+    if !keep_border {
+        s.border_hex_text = mudae_crop.crop.hex_of(doc_now.border.color)
+    }
+    let keep_pad: bool = match mudae_crop.core.Rgb.from_hex(s.pad_hex_text) {
+        .Some(c) => c == doc_now.pad_color,
+        .None => false,
+    }
+    if !keep_pad {
+        s.pad_hex_text = mudae_crop.crop.hex_of(doc_now.pad_color)
+    }
+    true
+}
+
+/// Aplica uma paleta recém-calculada. Bilhete vencido ou sequência velha é
+/// descartado; o chamador libera a vaga da fila nos dois casos.
+pub fn apply_palette_outcome(mut s: State, move outcome: mudae_crop.panels.PaletteOutcome) -> bool {
+    let generation = outcome.generation
+    let seq = outcome.seq
+    let palette = outcome.palette
+    if !s.queue.is_current(generation) {
+        s.queue.finish(generation)
+        return false
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let same = tile.generation == generation
+            let accepted = same
+                && seq != 0u64
+                && seq >= s.pal.applied_seq
+                && (s.pal.in_flight_seq == 0u64 || seq == s.pal.in_flight_seq)
+            if same {
+                s.pal.apply_outcome(seq, move palette)
+            }
+            s.tile = .Some(tile)
+            s.queue.finish(generation)
+            accepted
+        },
+        .None => {
+            s.queue.finish(generation)
+            false
+        },
+    }
+}
+
+/// Executa a cópia pedida pelo clique na paleta (issue #47): escreve o HEX
+/// na área de transferência pela Clip e guarda o texto para o aviso na tela.
+pub fn execute_pending_copy(mut s: State) -> bool needs { mudae_crop.os.Clip } {
+    if !s.copy_pending { return false }
+    s.copy_pending = false
+    let hex = s.copy_pending_hex.clone()
+    s.copy_pending_hex = ""
+    if hex.is_empty() { return false }
+    let ok = false
+    try {
+        mudae_crop.os.Clip.write_text(hex.clone())?
+        ok = true
+    } catch {
+        mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => {
+            ok = false
+        },
+    }
+    if ok {
+        s.copied_hex = hex
+    }
+    ok
+}
+
 /// Resultado de uma tarefa de render da fila (prévia do recorte ou origem
 /// inteira do Ajustar). `generation` é o bilhete do bloco e `seq`, o da
 /// prévia: vencido qualquer um dos dois, o resultado é descartado.
@@ -833,6 +1084,7 @@ pub fn begin_import_path(mut s: State, move path: str) -> u64 {
     tile.source_path = path.clone()
     s.picked_path = path
     s.tile = .Some(tile)
+    reset_panels(mut s)
     ticket.generation
 }
 
@@ -843,6 +1095,7 @@ pub fn begin_import_bytes(mut s: State, move name: str, move bytes: Vec<u8>) -> 
     tile.source_bytes = bytes
     tile.has_bytes = true
     s.tile = .Some(tile)
+    reset_panels(mut s)
     ticket.generation
 }
 
@@ -855,6 +1108,7 @@ pub fn begin_import_link(mut s: State, move url: str) -> u64 {
     tile.source_url = url.clone()
     s.picked_path = url
     s.tile = .Some(tile)
+    reset_panels(mut s)
     ticket.generation
 }
 
@@ -897,6 +1151,7 @@ priv fn begin_failed_tile(mut s: State, move name: str, error: mudae_crop.import
     tile.phase = .Failed
     tile.error = .Some(error)
     s.tile = .Some(tile)
+    reset_panels(mut s)
     ticket.generation
 }
 
@@ -925,6 +1180,7 @@ pub fn submit_path_text(mut s: State) {
 pub fn cancel_import(mut s: State) {
     let _ = s.queue.invalidate()
     s.tile = .None
+    reset_panels(mut s)
 }
 
 /// Texto traduzido de um erro do bloco, com o nome da origem e o detalhe
@@ -995,6 +1251,9 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.error_detail = ""
                     tile.net_error = .None
                     tile.progress = 100u64
+                    // Painéis (issue #47): o `Doc` novo ainda não tem marco —
+                    // o próximo `sync_panels_with_doc` agenda a paleta.
+                    s.pal_snapshot = .None
                 },
                 .Failed { error, detail, link_error, .. } => {
                     tile.phase = .Failed
@@ -1855,6 +2114,207 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
     }
 }
 
+/// Barra de borda e paleta embaixo do palco (spec §12, issue #47): largura
+/// em px do card 1×, HEX da borda e do preenchimento, as cores da paleta com
+/// a participação de cada uma (clique copia o HEX) e Recalcular. Sem bloco
+/// pronto a barra fica discreta, só com o aviso — nenhum campo nem botão.
+priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
+    let panel_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+    })
+    let label_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let faint_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text_faint())
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let field_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let btn_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let live = panels_live(s)
+    v.col("panels", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Start
+        gap: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        style: panel_style
+    }) { mut v =>
+        if !live {
+            v.row("border-bar", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                gap: 8.0
+            }) { mut v =>
+                v.text("border-label", s.i18n.text(.BorderLabel), faint_style)
+                v.text("palette-unavailable", s.i18n.text(.PanelsUnavailable), faint_style)
+            }
+        } else {
+            let doc_now: mudae_crop.core.Doc = match s.tile {
+                .Some(tile) => tile.doc.clone(),
+                .None => mudae_crop.core.Doc.default(),
+            }
+            v.row("border-bar", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                gap: 8.0
+            }) { mut v =>
+                v.text("border-label", s.i18n.text(.BorderLabel), label_style)
+                v.button_box("border-width-down", "-", .Hug, .Fixed { pt: 28.0 }, btn_style, .BorderWidthDown)
+                v.field(
+                    "border-width",
+                    s.i18n.text(.BorderWidthLabel),
+                    s.border_width_text.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 28.0 }, style: field_style },
+                    |move text: str| -> Msg { .BorderWidthChanged(text) },
+                )
+                let width_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.PanelsWidthValue).uint("width", doc_now.border.width.to_u64()),
+                )
+                v.text("border-width-value", width_text, meta_style)
+                v.button_box("border-width-up", "+", .Hug, .Fixed { pt: 28.0 }, btn_style, .BorderWidthUp)
+                v.field(
+                    "border-hex",
+                    s.i18n.text(.BorderHexLabel),
+                    s.border_hex_text.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: 110.0 }, h: .Fixed { pt: 28.0 }, style: field_style },
+                    |move text: str| -> Msg { .BorderHexChanged(text) },
+                )
+                v.field(
+                    "pad-hex",
+                    s.i18n.text(.PanelsPadHexLabel),
+                    s.pad_hex_text.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: 110.0 }, h: .Fixed { pt: 28.0 }, style: field_style },
+                    |move text: str| -> Msg { .PadHexChanged(text) },
+                )
+                if s.hex_invalid {
+                    let danger_style = v.style(ui.Style {
+                        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+                        color: .Some(mudae_crop.theme.danger())
+                    })
+                    v.text("panels-hex-error", s.i18n.text(.HexInvalid), danger_style)
+                }
+                if s.copied_hex.len() > 0u64 {
+                    let ok_style = v.style(ui.Style {
+                        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+                        color: .Some(mudae_crop.theme.ok())
+                    })
+                    let notice = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.AppCopied).text("value", s.copied_hex.clone()),
+                    )
+                    v.text("panels-copied", notice, ok_style)
+                }
+            }
+            v.row("palette-row", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                gap: 8.0
+            }) { mut v =>
+                v.text("palette-label", s.i18n.text(.BorderPalette), label_style)
+                if s.pal.colors.is_empty() {
+                    v.text("palette-empty", s.i18n.text(.BorderEmpty), meta_style)
+                } else {
+                    v.col("palette-swatches", ui.Box {
+                        w: .Hug
+                        h: .Hug
+                        align: .Start
+                        gap: 4.0
+                    }) { mut v =>
+                        v.row("palette-swatches-1", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            gap: 8.0
+                        }) { mut v =>
+                            let first_n = std.num.min<u64>(5u64, s.pal.colors.len())
+                            for i in 0..first_n {
+                                draw_palette_entry(s, s.pal.colors[i], i, mut v)
+                            }
+                        }
+                        if s.pal.colors.len() > 5u64 {
+                            v.row("palette-swatches-2", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                align: .Center
+                                gap: 8.0
+                            }) { mut v =>
+                                for i in 5..s.pal.colors.len() {
+                                    draw_palette_entry(s, s.pal.colors[i], i, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+                v.button_box("palette-recalc", s.i18n.text(.BorderRecalc), .Hug, .Fixed { pt: 28.0 }, btn_style, .PaletteRecalc)
+            }
+        }
+    }
+}
+
+/// Uma cor da paleta: bolinha na cor exata (branco primeiro, do módulo
+/// `pixels`) e, ao lado, HEX com a participação. O clique copia o HEX.
+priv fn draw_palette_entry(s: State, color: mudae_crop.pixels.PaletteColor, index: u64, mut v: ui.View<Msg>) {
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let packed: u32 = (color.rgb.r.to_u32() << 16u32) | (color.rgb.g.to_u32() << 8u32) | color.rgb.b.to_u32()
+    let ink = ui.Color.from_rgb(packed, 1.0)
+    let swatch_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        bg: .Some(ink)
+        hover_bg: .Some(ink)
+        pressed_bg: .Some(ink)
+        color: .Some(ink)
+        hover_color: .Some(ink)
+        pressed_color: .Some(ink)
+        radius: 14.0
+        pad: ui.Insets.xy(0.0, 0.0)
+    })
+    let hex = mudae_crop.panels.swatch_hex(color)
+    let share_text = if color.role is mudae_crop.pixels.PaletteRole.White {
+        s.i18n.render(
+            mudae_crop.i18n.TextRef.new(.PanelsSwatchShareWhite).text("hex", hex),
+        )
+    } else {
+        s.i18n.render(
+            mudae_crop.i18n.TextRef.new(.PanelsSwatchShare)
+                .text("hex", hex)
+                .uint("percent", mudae_crop.panels.participation_percent(color.share)),
+        )
+    }
+    v.row("palette-entry-$index", ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        gap: 4.0
+    }) { mut v =>
+        v.button_box("palette-swatch-$index", "", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, swatch_style, .PaletteSwatchClicked(hex.clone()))
+        v.text("palette-share-$index", share_text, meta_style)
+    }
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root_style = v.style(ui.Style {
         bg: .Some(mudae_crop.theme.bg())
@@ -1919,6 +2379,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .None => draw_empty(s, mut v),
             }
         }
+        draw_panels(s, mut v)
     }
 }
 
@@ -2531,6 +2992,53 @@ priv fn render_worker(
     }
 }
 
+/// Tarefa pesada da paleta (issue #47): trabalhador permanente no mesmo
+/// molde do render do gesto — um fork só por janela aberta, pedidos pelo
+/// canal, resultado pelo canal com o acorde. Bilhete vencido antes ou
+/// depois aborta sem entregar; o cálculo é o `extract_palette` do `pixels`
+/// sobre a origem decodificada (sem borda, branco primeiro).
+priv fn palette_worker(
+    jobs: std.sync.Channel<mudae_crop.panels.PaletteJob>,
+    move sink: std.sync.Sink<mudae_crop.panels.PaletteOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        let job: mudae_crop.panels.PaletteJob = match got_job {
+            .Ok(value) => value,
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move live_gen)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+        }
+        let generation = job.generation
+        let seq = job.seq
+        let doc = job.doc
+        let pixels = job.pixels
+        let src_w = job.src_w
+        let src_h = job.src_h
+        if !gen_is_current(live_gen, generation) {
+            continue
+        }
+        let palette = mudae_crop.panels.extract_palette_pixels(move pixels, src_w, src_h, doc)
+        if !gen_is_current(live_gen, generation) {
+            continue
+        }
+        let sent = std.sync.Sink.send(sink, mudae_crop.panels.PaletteOutcome { generation, seq, palette })
+        match sent {
+            .Ok(()) => wake_window(host),
+            .Err(_) => {}
+        }
+    }
+}
+
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
 pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, mudae_crop.net.Http } {
@@ -2570,6 +3078,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
     let render_outcomes = std.sync.Channel.unbounded<RenderOutcome>()
     let render_jobs = std.sync.Channel.unbounded<RenderJob>()
+    let palette_outcomes = std.sync.Channel.unbounded<mudae_crop.panels.PaletteOutcome>()
+    let palette_jobs = std.sync.Channel.unbounded<mudae_crop.panels.PaletteJob>()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)
     let curl_program: str = match mudae_crop.os.resolve_curl_program() {
@@ -2600,6 +3110,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             render_worker(render_jobs, render_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
         tasks.push(render_task)
+        let palette_task = fork {
+            palette_worker(palette_jobs, palette_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+        }
+        tasks.push(palette_task)
         let anim_task = fork {
             anim_worker(anim_jobs, outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
@@ -2630,6 +3144,12 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                     .None => IDLE_WAIT_MS,
                 },
                 .None => IDLE_WAIT_MS,
+            }
+            // Paleta agendada (issue #47): acordar no vencimento dos 150 ms,
+            // não na espera longa — sem isso ela só sairia no próximo evento.
+            let wait_ms: u64 = match state.pal.wait_ms(now_poll_ms) {
+                .Some(until_pal) => if until_pal < wait_ms { until_pal } else { wait_ms },
+                .None => wait_ms,
             }
             let n = sh.poll_window(wait_ms, mut into, mut w, poll_text)
             // n == 0 (espera esgotada) também drena e despacha: o estado pode
@@ -2713,6 +3233,22 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 ui.Scene.invalidate(mut w)
             }
 
+            // Clique na paleta (issue #47): a cópia do HEX sai pela Clip aqui,
+            // e o aviso entra no painel quando termina.
+            if state.copy_pending {
+                if execute_pending_copy(mut state) {
+                    diag_log(diag, "palette hex copied")
+                    ui.Scene.invalidate(mut w)
+                }
+            }
+            // Mudança de Doc (gesto, tecla, conta-gotas, campos) remarca o
+            // debounce da paleta e acerta os textos dos painéis.
+            let pal_sync_now_ms = ui.WindowHost.now_ns() / 1000000u64
+            if sync_panels_with_doc(mut state, pal_sync_now_ms) {
+                diag_log(diag, "palette noted at=$pal_sync_now_ms")
+                ui.Scene.invalidate(mut w)
+            }
+
             // Drena resultados das tarefas (mdash; o acorde pode ter vindo de
             // qualquer evento, então drenar sempre é o caminho simples).
             let drained: Vec<ImportOutcome> = []
@@ -2765,6 +3301,37 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 ui.Scene.invalidate(mut w)
             }
 
+            // Drena as paletas calculadas (bilhete vencido é descartado na
+            // aplicação, sem apagar a paleta mais nova já mostrada).
+            let drained_p: Vec<mudae_crop.panels.PaletteOutcome> = []
+            let got_p = std.sync.Channel.drain(palette_outcomes, mut drained_p)
+            let drain_p_i: u64 = 0u64
+            while drain_p_i < drained_p.len() {
+                let outcome_p: mudae_crop.panels.PaletteOutcome = std.mem.replace(
+                    mut drained_p[drain_p_i],
+                    mudae_crop.panels.PaletteOutcome {
+                        generation: 0u64,
+                        seq: 0u64,
+                        palette: mudae_crop.pixels.Palette {
+                            colors: [],
+                            pad_color: mudae_crop.core.Rgb.white(),
+                            sampled: 0u64,
+                            considered: 0u64,
+                        },
+                    },
+                )
+                drain_p_i += 1u64
+                let gen_p = outcome_p.generation
+                let seq_p = outcome_p.seq
+                if apply_palette_outcome(mut state, move outcome_p) {
+                    diag_log(diag, "palette applied gen=$gen_p seq=$seq_p")
+                } else {
+                    diag_log(diag, "palette discarded stale gen=$gen_p seq=$seq_p")
+                }
+            }
+            if got_p > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
 
             // Reprodução pelo relógio (issue #49): resolve o quadro dono do
             // instante, aponta a prévia para ele se estiver no cache e pede
@@ -3089,6 +3656,57 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
 
+            // Despacha a paleta vencida (issue #47): 150 ms depois da última
+            // mudança do Doc, pela fila (prioridade abaixo da prévia) e pelo
+            // trabalhador permanente — nunca na thread do ponteiro.
+            let pal_now_ms = ui.WindowHost.now_ns() / 1000000u64
+            if panels_live(state) && state.queue.can_dispatch() {
+                let pal_panel = state.pal
+                if pal_panel.due(pal_now_ms) {
+                    let p_gen: u64 = match state.tile {
+                        .Some(tile) => tile.generation,
+                        .None => 0u64,
+                    }
+                    let ticket_p = mudae_crop.queue.Ticket { generation: p_gen, priority: 2u32 }
+                    if state.queue.mark_started(ticket_p) {
+                        match state.pal.begin_dispatch() {
+                            .Some(p_seq) => {
+                                let p_doc: mudae_crop.core.Doc = match state.tile {
+                                    .Some(tile) => tile.doc.clone(),
+                                    .None => mudae_crop.core.Doc.default(),
+                                }
+                                let p_pixels: Vec<u8> = match state.tile {
+                                    .Some(tile) => tile.source_pixels.clone(),
+                                    .None => [],
+                                }
+                                let (p_w, p_h): (u32, u32) = match state.tile {
+                                    .Some(tile) => (tile.src_w, tile.src_h),
+                                    .None => (0u32, 0u32),
+                                }
+                                diag_log(diag, "palette dispatched gen=$p_gen seq=$p_seq")
+                                let job_p = mudae_crop.panels.PaletteJob {
+                                    generation: p_gen,
+                                    seq: p_seq,
+                                    doc: p_doc,
+                                    pixels: p_pixels,
+                                    src_w: p_w,
+                                    src_h: p_h,
+                                }
+                                let queued_p = std.sync.Channel.send(palette_jobs, move job_p)
+                                match queued_p {
+                                    .Ok(()) => {}
+                                    .Err(_) => {}
+                                }
+                                ui.Scene.invalidate(mut w)
+                            },
+                            .None => {
+                                state.queue.finish(p_gen)
+                            },
+                        }
+                    }
+                }
+            }
+
             let _ = applied_any
             let kind = w.step_host_with(state, mut sh, draw)
             if !(kind is ui.engine.FrameKind.Idle) {
@@ -3114,6 +3732,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(outcomes)
     std.sync.Channel.release(render_jobs)
     std.sync.Channel.release(render_outcomes)
+    std.sync.Channel.release(palette_jobs)
+    std.sync.Channel.release(palette_outcomes)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())

@@ -656,5 +656,11 @@ priv fn es(key: Key) -> str {
         .SecretsTokenSaved => "Token guardado en este dispositivo.",
         .ImagechestInvalidToken => "Este token no es válido: no puede estar vacío ni contener saltos de línea o comillas.",
         .ImagechestAccountConfirmed => "Cuenta confirmada: {name}.",
+        // --- borde y paleta en pantalla (issue #47) ---
+        .PanelsPadHexLabel => "HEX del relleno",
+        .PanelsWidthValue => "{width} px",
+        .PanelsSwatchShare => "{hex} · {percent} %",
+        .PanelsSwatchShareWhite => "{hex} · —",
+        .PanelsUnavailable => "Con una imagen lista, el borde y la paleta estarán aquí.",
     }
 }
