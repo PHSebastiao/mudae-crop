@@ -1,0 +1,223 @@
+/// Aviso de versão nova (spec §14/S4, issue #68): lógica pura + a busca.
+///
+/// Decisão registrada (spec §14): a v1 **só avisa e abre a página da
+/// release** — nunca baixa nem instala nada sozinha. Motivo da spec: um
+/// atualizador é onde um erro de criptografia vira execução de código, e
+/// a criptografia do Blood não foi auditada. Instalar sozinho volta
+/// quando a verificação puder ser pelo sistema (Authenticode) ou por
+/// biblioteca auditada.
+///
+/// De onde vem a versão: o endpoint público de releases do GitHub do
+/// projeto (`releases/latest`, sem servidor próprio — a spec não exige
+/// servidor). A busca é 100% manual: só roda quando a pessoa aperta o
+/// botão nas Configurações (a rede, na spec §14, só entra "se a pessoa
+/// permitir"). O corpo é lido com teto pequeno pela `net` (redirects e
+/// limites dela) e o `tag_name` é extraído daqui; a página aberta no
+/// navegador é sempre a da release no GitHub, montada de `html_url`-
+/// equivalente (`/releases/tag/v<versão>`), nunca uma URL vinda do corpo
+/// da resposta.
+///
+/// `Idle` é também o destino de "pular esta versão": a versão pulada fica
+/// em `core.Settings.skipped_update_version` e uma checagem
+/// não-manual a respeitaria; o botão manual ignora o pulo de propósito
+/// (molde do texto de `SettingsUpdateHint`: "só volta pelo botão").
+namespace mudae_crop.update
+
+/// Endpoint da última release (JSON) do projeto.
+pub const LATEST_API_URL: str = "https://api.github.com/repos/PHSebastiao/mudae-crop/releases/latest"
+
+/// Página de releases do projeto (a que o navegador abre quando não há
+/// versão nova nomeada para apontar).
+pub const RELEASES_PAGE_URL: str = "https://github.com/PHSebastiao/mudae-crop/releases"
+
+/// Teto do corpo da resposta da busca de versão (o JSON da API tem
+/// poucos KB; 1 MiB é folga de sobra e corta resposta hostil cedo).
+pub const UPDATE_CHECK_MAX_BYTES: u64 = 1024u64 * 1024u64
+
+/// Estado do aviso, espelhado na tela de Configurações.
+@derive(Eq, Show)
+pub enum UpdateStatus {
+    /// Nada checado nesta sessão.
+    Idle
+    /// Busca em voo (o trabalhador de rede ainda não voltou).
+    Checking
+    /// A última release não é mais nova que a corrente.
+    Current
+    /// Há release mais nova: só o aviso e o link, nada baixado.
+    Available { version: str }
+    /// A busca falhou (rede, 404 sem release, corpo ilegível).
+    Failed
+}
+
+/// Normaliza um rótulo de versão: tira espaços e um `v`/`V` inicial
+/// (`v0.4.1` e `0.4.1` são a mesma versão para comparar e para pular).
+pub fn normalize_version(raw: str) -> str {
+    let trimmed: str = raw.trim().clone()
+    if trimmed.len() > 0u64 {
+        let first: u8 = trimmed.byte(0u64)
+        if first == 118u8 || first == 86u8 {
+            return trimmed[1u64..trimmed.len()].clone()
+        }
+    }
+    trimmed
+}
+
+/// Extrai o `tag_name` do JSON de `releases/latest`. Busca simples e
+/// tolerante a espaços: acha `"tag_name"`, depois a primeira string
+/// depois dos dois-pontos. Sem `tag_name` legível, `None` (a tela mostra
+/// "não foi possível verificar", nunca um chute).
+pub fn parse_latest_version(body: str) -> Option<str> {
+    let at: u64 = try {
+        body.find("\"tag_name\"")?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let rest: str = body[at..body.len()].clone()
+    let colon: u64 = try {
+        rest.find(":")?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let after: str = rest[colon + 1u64..rest.len()].clone()
+    let open: u64 = try {
+        after.find("\"")?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let tail: str = after[open + 1u64..after.len()].clone()
+    let close: u64 = try {
+        tail.find("\"")?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let version: str = normalize_version(tail[0..close].clone())
+    if version.len() == 0u64 { return .None }
+    .Some(version)
+}
+
+priv fn version_segment(seg: str) -> u64 {
+    let digits: str = ""
+    for ch in seg.trim().chars() {
+        if ch >= 48u32 && ch <= 57u32 {
+            digits.push(std.text.from_scalar(ch))
+        } else {
+            break
+        }
+    }
+    if digits.len() == 0u64 { return 0u64 }
+    let parsed: u64 = try {
+        std.text.parse_u64(digits)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return 0u64,
+    }
+    parsed
+}
+
+/// Compara versões numéricas por pontos: -1 se `a < b`, 0 se iguais,
+/// 1 se `a > b`. Segmento ausente vale 0 (`1.2` == `1.2.0`); sufixo não
+/// numérico do segmento é ignorado (`1.2.3-beta` compara como `1.2.3` —
+/// sem semver completo, porque o que o projeto publica é `vX.Y.Z`).
+pub fn compare_versions(a: str, b: str) -> i64 {
+    let pa = normalize_version(a).split(".")
+    let pb = normalize_version(b).split(".")
+    let n: u64 = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    let i: u64 = 0u64
+    while i < n {
+        let va: u64 = if i < pa.len() { version_segment(pa[i].clone()) } else { 0u64 }
+        let vb: u64 = if i < pb.len() { version_segment(pb[i].clone()) } else { 0u64 }
+        if va < vb { return -1i64 }
+        if va > vb { return 1i64 }
+        i += 1u64
+    }
+    0i64
+}
+
+/// `true` quando `latest` é estritamente mais nova que `current`.
+pub fn is_newer_version(latest: str, current: str) -> bool {
+    compare_versions(latest, current) > 0i64
+}
+
+/// A decisão pura do aviso: sem latest legível é `Failed`; mais nova e
+/// não pulada é `Available`; o resto é `Current`. `respect_skip` liga a
+/// regra da versão pulada (checagem de abertura, se um dia existir); a
+/// manual passa `false` para o botão poder reavisar o que foi pulado.
+pub fn decide_update_status(latest: Option<str>, current: str, skipped: str, respect_skip: bool) -> UpdateStatus {
+    match latest {
+        .Some(version) => {
+            let v: str = normalize_version(version.clone())
+            if !is_newer_version(v.clone(), current) {
+                .Current
+            } else if respect_skip && normalize_version(skipped.clone()) == v {
+                .Current
+            } else {
+                .Available { version: v }
+            }
+        },
+        .None => .Failed,
+    }
+}
+
+/// A página que o navegador abre: a da release nomeada quando há versão
+/// (`/releases/tag/vX.Y.Z`), senão a página de releases do projeto.
+/// Montada só da nossa constante + versão validada como dígitos/pontos
+/// na comparação — nada do corpo da resposta vira URL.
+pub fn release_page_for(version: str) -> str {
+    let v: str = normalize_version(version.clone())
+    if v.len() == 0u64 { return RELEASES_PAGE_URL.clone() }
+    "$RELEASES_PAGE_URL/tag/v$v".clone()
+}
+
+/// Página de releases (fallback quando não há `Available`).
+pub fn releases_page() -> str {
+    RELEASES_PAGE_URL.clone()
+}
+
+/// Busca a versão mais nova: GET único ao endpoint da API pela `net`
+/// (teto de 1 MiB, redirects conferidos lá), corpo parseado por
+/// `parse_latest_version`. Qualquer falha vira `None` — quem chama
+/// traduz para `Failed`. Nada é gravado em disco além dos temporários
+/// do transporte, e nenhum artefato da release é baixado: o corpo lido
+/// é só o JSON de metadados (± poucos KB), nunca o instalador.
+pub fn fetch_latest_version(curl_program: str, temp_dir: str) -> Option<str> needs { mudae_crop.net.Http } {
+    let req = mudae_crop.net.Request.get(LATEST_API_URL.clone())
+    req.curl_program = curl_program.clone()
+    req.temp_dir = temp_dir.clone()
+    req = mudae_crop.net.Request.with_header(req, "Accept", "application/vnd.github+json")
+    req = mudae_crop.net.Request.with_header(req, "User-Agent", "mudae-crop/${mudae_crop.VERSION}")
+    let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+    let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+    let resp_slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.share(slot)
+    let resp_stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.share(stop)
+    let outcome: Option<mudae_crop.net.Response> = try {
+        .Some(mudae_crop.net.download(move req, UPDATE_CHECK_MAX_BYTES, resp_slot, resp_stop)?)
+    } catch {
+        mudae_crop.net.NetError.InvalidUrl
+        | mudae_crop.net.NetError.TooManyRedirects { .. }
+        | mudae_crop.net.NetError.NotFound { .. }
+        | mudae_crop.net.NetError.Forbidden { .. }
+        | mudae_crop.net.NetError.HttpStatus { .. }
+        | mudae_crop.net.NetError.TooLarge
+        | mudae_crop.net.NetError.Cancelled
+        | mudae_crop.net.NetError.Truncated { .. }
+        | mudae_crop.net.NetError.Unreachable { .. }
+        | mudae_crop.net.NetError.Failed { .. } => .None,
+    }
+    mudae_crop.net.ProgressSlot.release(move resp_slot)
+    mudae_crop.net.CancelToken.release(move resp_stop)
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    match outcome {
+        .Some(resp) => {
+            let text: Option<str> = try {
+                .Some(std.text.from_utf8(resp.body)?)
+            } catch {
+                std.Malformed { .. } => .None,
+            }
+            match text {
+                .Some(body) => parse_latest_version(body),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}

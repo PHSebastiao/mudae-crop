@@ -176,6 +176,11 @@ pub enum Msg {
     CloseTopOverlay
     SetLanguage(mudae_crop.i18n.Locale)
     ReducedMotionToggle
+    /// Aviso de versão nova (issue #68): checar agora, abrir a página da
+    /// release no navegador e pular a versão anunciada.
+    CheckUpdate
+    OpenReleasePage
+    SkipUpdateVersion
     OpenTour
     TourNext
     TourBack
@@ -654,6 +659,14 @@ pub struct State {
     pub core_settings: mudae_crop.core.Settings
     pub settings_path: str
     pub settings_save_requested: bool
+    /// Aviso de versão nova (issue #68, spec §14/S4): estado da checagem
+    /// manual, bilhete do voo e o pedido de abrir a página da release —
+    /// a `Shelf` executa no laço, como as ações do histórico. Nada aqui
+    /// baixa ou instala: a busca lê só o JSON de metadados da release.
+    pub update_status: mudae_crop.update.UpdateStatus
+    pub update_pending_seq: u64
+    pub update_check_requested: bool
+    pub update_open_link: str
 
 }
 
@@ -758,6 +771,10 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         core_settings: mudae_crop.core.Settings.default(),
         settings_path: "",
         settings_save_requested: false,
+        update_status: .Idle,
+        update_pending_seq: 0u64,
+        update_check_requested: false,
+        update_open_link: "",
 
     }
 }
@@ -1166,6 +1183,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CloseTopOverlay => close_top_overlay(mut s),
         .SetLanguage(locale) => set_language(mut s, locale),
         .ReducedMotionToggle => toggle_reduced_motion(mut s),
+        .CheckUpdate => request_update_check(mut s),
+        .OpenReleasePage => open_release_page(mut s),
+        .SkipUpdateVersion => skip_update_version(mut s),
         .OpenTour => open_tour(mut s),
         .TourNext => tour_next(mut s),
         .TourBack => tour_back(mut s),
@@ -7698,6 +7718,80 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
 }
 
 
+/// Pedido de checagem de versão (issue #68, spec §14/S4): montado na
+/// thread da janela (curl e temporário resolvidos nela, como os demais
+/// envios) e executado pelo trabalhador de atualização — a rede nunca
+/// roda no laço. `seq` é o bilhete: só o outcome pendente é aplicado.
+pub struct UpdateJob {
+    pub seq: u64
+    pub curl_program: str
+    pub temp_dir: str
+}
+
+/// Resultado da checagem: a versão mais nova legível, se houve alguma.
+/// `None` é falha de busca — o estado vira `Failed`, sem chute de versão.
+pub struct UpdateOutcome {
+    pub seq: u64
+    pub latest: Option<str>
+}
+
+/// Corpo do trabalhador de atualização: uma busca só, fora da janela.
+/// É o ponto que os testes sem rede exercitam com a camada `Http` falsa.
+pub fn run_update_job(move job: UpdateJob) -> UpdateOutcome needs { mudae_crop.net.Http } {
+    let seq = job.seq
+    let latest: Option<str> = mudae_crop.update.fetch_latest_version(job.curl_program.clone(), job.temp_dir.clone())
+    UpdateOutcome { seq, latest }
+}
+
+/// Trabalhador permanente da checagem de versão (molde do de diálogos):
+/// um fork só por sessão, parada pela flag `worker_stop`.
+priv fn update_worker(
+    jobs: std.sync.Channel<UpdateJob>,
+    move sink: std.sync.Sink<UpdateOutcome>,
+    host: u64,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { mudae_crop.net.Http, HostPostSys } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        match got_job {
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+            .Ok(job) => {
+                let outcome = run_update_job(move job)
+                let sent = std.sync.Sink.send(sink, move outcome)
+                match sent {
+                    .Ok(()) => wake_window(host),
+                    .Err(_) => {}
+                }
+            },
+        }
+    }
+}
+
+/// Aplica o resultado da checagem manual: bilhete vencido é descartado;
+/// a decisão é a pura de `mudae_crop.update` com `respect_skip = false`
+/// (o botão reavisa até o que foi pulado). Só o aviso muda aqui — abrir
+/// a página é outro pedido, executado pela `Shelf` no laço.
+pub fn apply_update_outcome(mut s: State, move outcome: UpdateOutcome) -> bool {
+    if outcome.seq == 0u64 || s.update_pending_seq != outcome.seq {
+        return false
+    }
+    s.update_pending_seq = 0u64
+    s.update_status = mudae_crop.update.decide_update_status(
+        outcome.latest,
+        mudae_crop.VERSION,
+        s.core_settings.skipped_update_version,
+        false,
+    )
+    true
+}
+
 /// Pacote de um pedido ao trabalhador permanente de envio (issue #62):
 /// token já lido do cofre na thread da janela (nunca via argv), opções da
 /// sessão e a origem decodificada para renderizar o PNG no trabalhador.
@@ -8369,6 +8463,9 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     // permanente e o outcome volta por este canal, acordando o laço.
     let dialog_jobs = std.sync.Channel.unbounded<DialogJob>()
     let dialog_outcomes = std.sync.Channel.unbounded<DialogOutcome>()
+    // Checagem de versão (issue #68): o mesmo molde de canal do envio.
+    let update_jobs = std.sync.Channel.unbounded<UpdateJob>()
+    let update_outcomes = std.sync.Channel.unbounded<UpdateOutcome>()
     let token_path: str = match std.sys.Env.var("HOME") {
         .Some(home) => if home.len() > 0u64 { "$home/.config/mudae-crop/imagechest-token".clone() } else { "mudae-crop-imagechest-token" },
         .None => "mudae-crop-imagechest-token",
@@ -8434,6 +8531,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             dialog_worker(dialog_jobs, dialog_outcomes.sink(), host_handle, worker_stop.share())
         }
         tasks.push(dialog_task)
+        let update_task = fork {
+            update_worker(update_jobs, update_outcomes.sink(), host_handle, worker_stop.share())
+        }
+        tasks.push(update_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -8608,6 +8709,28 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 state.settings_save_requested = false
                 if state.settings_path.len() > 0u64 {
                     let _ = persist_settings_file(state.settings_path.clone(), state.core_settings.clone())
+                }
+                changed = true
+            }
+            // Checagem de versão manual (issue #68): o pedido da tela só
+            // marca a sequência e despacha o job; a rede roda no
+            // trabalhador e o resultado volta pelo canal drenado abaixo.
+            if state.update_check_requested {
+                state.update_check_requested = false
+                if state.update_pending_seq == 0u64 {
+                    state.update_pending_seq = 1u64
+                    let queued_u = std.sync.Channel.send(update_jobs, UpdateJob {
+                        seq: state.update_pending_seq,
+                        curl_program: curl_program.clone(),
+                        temp_dir: temp_dir.clone(),
+                    })
+                    match queued_u {
+                        .Ok(()) => {}
+                        .Err(_) => {
+                            state.update_pending_seq = 0u64
+                            state.update_status = .Failed
+                        }
+                    }
                 }
                 changed = true
             }
@@ -8909,6 +9032,27 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             if got_d > 0u64 {
                 ui.Scene.invalidate(mut w)
             }
+            // Drena checagens de versão (issue #68): o bilhete confere na
+            // aplicação; vencido é descartado sem tocar no estado.
+            let drained_upd: Vec<UpdateOutcome> = []
+            let got_upd = std.sync.Channel.drain(update_outcomes, mut drained_upd)
+            let drain_upd_i: u64 = 0u64
+            while drain_upd_i < drained_upd.len() {
+                let outcome_upd: UpdateOutcome = std.mem.replace(
+                    mut drained_upd[drain_upd_i],
+                    UpdateOutcome { seq: 0u64, latest: .None },
+                )
+                drain_upd_i += 1u64
+                let seq_upd = outcome_upd.seq
+                if apply_update_outcome(mut state, move outcome_upd) {
+                    diag_log(diag, "update applied seq=$seq_upd")
+                } else {
+                    diag_log(diag, "update discarded stale seq=$seq_upd")
+                }
+            }
+            if got_upd > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
             if state.upload_copy_link.len() > 0u64 {
                 let link_now: str = state.upload_copy_link.clone()
                 state.upload_copy_link = ""
@@ -8949,6 +9093,19 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 state.history_reveal_path = ""
                 let _ = try {
                     mudae_crop.os.Shelf.reveal(reveal_now)?
+                    true
+                } catch {
+                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
+                }
+                ui.Scene.invalidate(mut w)
+            }
+            // Página da release (issue #68): abrir no navegador pela
+            // Shelf — e só isso. Nenhum download, nenhuma instalação.
+            if state.update_open_link.len() > 0u64 {
+                let open_now: str = state.update_open_link.clone()
+                state.update_open_link = ""
+                let _ = try {
+                    mudae_crop.os.Shelf.open_link(open_now)?
                     true
                 } catch {
                     mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
@@ -9944,6 +10101,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
         std.sync.Channel.close(anim_jobs)
         std.sync.Channel.close(dialog_jobs)
         std.sync.Channel.close(dialog_outcomes)
+        std.sync.Channel.close(update_jobs)
+        std.sync.Channel.close(update_outcomes)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
         }
@@ -9968,6 +10127,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(upload_jobs)
     std.sync.Channel.release(upload_outcomes)
     std.sync.Channel.release(dialog_jobs)
+    std.sync.Channel.release(update_jobs)
+    std.sync.Channel.release(update_outcomes)
     std.sync.Channel.release(dialog_outcomes)
     std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
     std.sync.Shared.release_atomic<u64>(move live_gen)

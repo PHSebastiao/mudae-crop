@@ -1,0 +1,93 @@
+; Instalador Windows do Mudae Crop (issue #68, spec §3 S5).
+;
+; Por usuário, sem pedir administrador: instala em
+; %LOCALAPPDATA%\Programs\Mudae Crop, com atalhos e desinstalador
+; registrados em HKCU. Os defines vêm do package-windows.ps1:
+;   /DSTAGE_DIR=<pasta preparada> /DOUTFILE=<setup.exe>
+;   /DVERSION=0.1.0 /DVARIANT=basic|full
+; A página de licença mostra os avisos do pacote (THIRD-PARTY-NOTICES).
+
+Unicode true
+SetCompressor /SOLID lzma
+
+!ifndef STAGE_DIR
+  !error "STAGE_DIR define required"
+!endif
+!ifndef OUTFILE
+  !error "OUTFILE define required"
+!endif
+!ifndef VERSION
+  !define VERSION "0.1.0"
+!endif
+
+!define PRODUCT_NAME "Mudae Crop"
+!define PRODUCT_PUBLISHER "Mudae Crop"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MudaeCrop"
+
+Name "${PRODUCT_NAME} ${VERSION}"
+OutFile "${OUTFILE}"
+InstallDir "$LOCALAPPDATA\Programs\Mudae Crop"
+InstallDirRegKey HKCU "Software\Mudae Crop" "InstallDir"
+RequestExecutionLevel user
+ShowInstDetails show
+ShowUninstDetails show
+
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} installer"
+VIAddVersionKey "FileVersion" "${VERSION}"
+
+!include "MUI2.nsh"
+!include "LogicLib.nsh"
+
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\mudae_crop.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Abrir o Mudae Crop"
+!define MUI_FINISHPAGE_TITLE "Instalação concluída"
+!define MUI_FINISHPAGE_TEXT "O Mudae Crop foi instalado. Os avisos de licença dos componentes estão na pasta licenses em $INSTDIR$\r$\n$\r$\nNada é instalado automaticamente pelo aplicativo depois: uma versão nova é apenas avisada e abre a página da release (Configurações)."
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "${STAGE_DIR}\licenses\THIRD-PARTY-NOTICES.txt"
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "PortugueseBR"
+!insertmacro MUI_LANGUAGE "English"
+
+Section "Mudae Crop"
+  SetOutPath "$INSTDIR"
+  ; A pasta preparada já traz executável, auxiliares (waifu2x sempre;
+  ; ffmpeg só na variante full), licenses/, README.txt e BUILD-INFO.json
+  ; no layout que o aplicativo procura na própria pasta.
+  File /r "${STAGE_DIR}\*.*"
+
+  CreateDirectory "$SMPROGRAMS\Mudae Crop"
+  ; O modelo padrão do waifu2x (models-cunet) é relativo à pasta de
+  ; trabalho; atalho sem StartIn herda a pasta do destino no Windows.
+  CreateShortCut "$SMPROGRAMS\Mudae Crop\Mudae Crop.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae_crop.exe" 0 SW_SHOWNORMAL "" "Mudae Crop"
+  CreateShortCut "$DESKTOP\Mudae Crop.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae_crop.exe" 0 SW_SHOWNORMAL "" "Mudae Crop"
+
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "Software\Mudae Crop" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+SectionEnd
+
+Section "Uninstall"
+  Delete "$DESKTOP\Mudae Crop.lnk"
+  Delete "$SMPROGRAMS\Mudae Crop\Mudae Crop.lnk"
+  RMDir "$SMPROGRAMS\Mudae Crop"
+  RMDir /r "$INSTDIR"
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "Software\Mudae Crop"
+SectionEnd

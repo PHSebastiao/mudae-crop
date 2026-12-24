@@ -1,0 +1,21 @@
+{
+  "comment": "Pinos dos programas auxiliares do pacote Windows (issue #68, spec §14). O SHA-256 do zip é conferido no empacotamento; o do executável extraído é o mesmo valor compilado em packages/os/auxiliary.blood e conferido em execução. Trocar de versão = trocar este arquivo, auxiliary.blood e as menções em packaging/README.md na mesma mudança.",
+  "waifu2x": {
+    "version": "20250915",
+    "name": "waifu2x-ncnn-vulkan",
+    "url": "https://github.com/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/waifu2x-ncnn-vulkan-20250915-windows.zip",
+    "zip_sha256": "7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87",
+    "exe_sha256": "7ef2efc4c54e1a963046b3a9b0aee6bca5b1487a7c907373035a10f4187a733d",
+    "exe": "waifu2x-ncnn-vulkan.exe",
+    "license": "MIT (arquivo LICENSE da distribuição, copiado para licenses/)"
+  },
+  "ffmpeg": {
+    "version": "n8.1.4-43-gfc652537fd",
+    "name": "FFmpeg (build LGPL do FFmpeg-Builds, autobuild-2026-12-23-12-40)",
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n8.1.4-43-gfc652537fd-win64-lgpl-8.1.zip",
+    "zip_sha256": "9669430b586a37f44e5f112645f287a01ce668e64b8c20daeb0b64fcbcad1bcb",
+    "ffmpeg_exe_sha256": "83198913f5044a395d981170ab47fe3300357be0fa7595a7be22cbc276f6c174",
+    "ffprobe_exe_sha256": "d5295fbfb2826a8abb2333a02c14bb7f77e08d6f886002fe11402be624fc9975",
+    "license": "GNU LGPLv3 (arquivo LICENSE.txt do build, copiado para licenses/); build sem partes GPL"
+  }
+}

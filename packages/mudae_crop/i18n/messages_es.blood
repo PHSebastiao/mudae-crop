@@ -74,7 +74,7 @@ priv fn es(key: Key) -> str {
         .SettingsUpdates => "Actualizaciones",
         .SettingsCheckUpdateAria => "Buscar actualizaciones",
         .SettingsCheckUpdateTitle => "Buscar actualizaciones",
-        .SettingsUpdateHint => "La comprobación se hace al abrir la app; una versión omitida solo vuelve a aparecer con el botón de al lado.",
+        .SettingsUpdateHint => "La comprobación solo se ejecuta cuando pulsas el botón. No se descarga ni se instala nada: una versión nueva solo abre su página de release en el navegador.",
         .SettingsEscCloses => "Esc cierra",
         .PrivacyHidden => "Oculta",
         .PrivacyPublic => "Pública",
@@ -752,5 +752,8 @@ priv fn es(key: Key) -> str {
         .HistoryUploadTag => "Envío",
         .HistoryExportTag => "Exportación",
         .HistoryNoPreview => "sin vista previa",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "Abrir página de release",
+        .UpdateSkipVersion => "Omitir esta versión",
     }
 }

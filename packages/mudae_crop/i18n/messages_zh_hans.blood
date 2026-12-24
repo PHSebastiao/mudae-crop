@@ -74,7 +74,7 @@ priv fn zh_hans(key: Key) -> str {
         .SettingsUpdates => "更新",
         .SettingsCheckUpdateAria => "检查更新",
         .SettingsCheckUpdateTitle => "检查更新",
-        .SettingsUpdateHint => "每次打开应用时会检查一次；跳过的版本只会通过旁边的按钮再次出现。",
+        .SettingsUpdateHint => "只有点击按钮时才检查。不会下载或安装任何内容：新版本只会在浏览器中打开其发布页面。",
         .SettingsEscCloses => "Esc 关闭",
         .PrivacyHidden => "隐藏",
         .PrivacyPublic => "公开",
@@ -752,5 +752,8 @@ priv fn zh_hans(key: Key) -> str {
         .HistoryUploadTag => "发送",
         .HistoryExportTag => "导出",
         .HistoryNoPreview => "无预览",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "打开发布页面",
+        .UpdateSkipVersion => "跳过此版本",
     }
 }

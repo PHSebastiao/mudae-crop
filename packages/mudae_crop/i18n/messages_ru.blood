@@ -74,7 +74,7 @@ priv fn ru(key: Key) -> str {
         .SettingsUpdates => "Обновления",
         .SettingsCheckUpdateAria => "Проверить обновления",
         .SettingsCheckUpdateTitle => "Проверить обновления",
-        .SettingsUpdateHint => "Проверка выполняется при запуске; пропущенная версия появится снова только по кнопке рядом.",
+        .SettingsUpdateHint => "Проверка выполняется только по кнопке. Ничего не скачивается и не устанавливается: новая версия только открывает страницу релиза в браузере.",
         .SettingsEscCloses => "Esc закрывает",
         .PrivacyHidden => "Скрытая",
         .PrivacyPublic => "Публичная",
@@ -752,5 +752,8 @@ priv fn ru(key: Key) -> str {
         .HistoryUploadTag => "Отправка",
         .HistoryExportTag => "Экспорт",
         .HistoryNoPreview => "без превью",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "Открыть страницу релиза",
+        .UpdateSkipVersion => "Пропустить эту версию",
     }
 }

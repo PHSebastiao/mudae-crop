@@ -74,7 +74,7 @@ priv fn pt_br(key: Key) -> str {
         .SettingsUpdates => "Atualizações",
         .SettingsCheckUpdateAria => "Verificar atualizações",
         .SettingsCheckUpdateTitle => "Verificar atualizações",
-        .SettingsUpdateHint => "A checagem roda ao abrir o app; uma versão pulada só volta a aparecer pelo botão ao lado.",
+        .SettingsUpdateHint => "A checagem só roda quando você aperta o botão. Nada é baixado nem instalado: uma versão nova só abre a página da release no navegador.",
         .SettingsEscCloses => "Esc fecha",
         .PrivacyHidden => "Oculta",
         .PrivacyPublic => "Pública",
@@ -752,5 +752,8 @@ priv fn pt_br(key: Key) -> str {
         .HistoryUploadTag => "Envio",
         .HistoryExportTag => "Exportação",
         .HistoryNoPreview => "sem prévia",
+        // --- aviso de versão nova (issue #68) ---
+        .UpdateOpenReleasePage => "Abrir página da release",
+        .UpdateSkipVersion => "Pular esta versão",
     }
 }

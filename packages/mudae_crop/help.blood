@@ -154,6 +154,57 @@ pub fn set_language(mut s: State, locale: mudae_crop.i18n.Locale) {
     }
 }
 
+/// Aviso de versão nova (issue #68, spec §14/S4): o botão das
+/// Configurações é a permissão para a rede — apertou, checa uma vez;
+/// sem apertar, nenhuma requisição sai. Só avisa: nada baixa nem instala.
+pub fn request_update_check(mut s: State) {
+    if s.update_status is .Checking { return }
+    if s.update_pending_seq != 0u64 { return }
+    s.update_status = .Checking
+    s.update_check_requested = true
+}
+
+/// Abre a página da release no navegador (a `Shelf` executa no laço):
+/// só com versão anunciada; sem ela, o clique não faz nada. Nunca baixa
+/// o instalador — quem decide instalar é a pessoa, na página.
+pub fn open_release_page(mut s: State) {
+    match s.update_status {
+        .Available { version } => {
+            s.update_open_link = mudae_crop.update.release_page_for(version)
+        },
+        .Idle | .Checking | .Current | .Failed => {}
+    }
+}
+
+/// Pula a versão anunciada: grava em `skipped_update_version` (o core já
+/// persiste o campo) e volta ao `Idle`. O botão de checar continua
+/// reavisando quando apertado — pular é silenciar o aviso automático,
+/// nunca esconder a checagem manual.
+pub fn skip_update_version(mut s: State) {
+    match s.update_status {
+        .Available { version } => {
+            s.core_settings.skipped_update_version = mudae_crop.update.normalize_version(version.clone())
+            s.settings_save_requested = true
+            s.update_status = .Idle
+        },
+        .Idle | .Checking | .Current | .Failed => {}
+    }
+}
+
+/// O texto do estado da checagem, por chave de i18n (a versão anunciada
+/// entra no `UpdateStatusAvailableVersion` quando existe).
+pub fn update_status_text(s: State) -> str {
+    match s.update_status {
+        .Idle => s.i18n.text(.UpdateStatusIdle),
+        .Checking => s.i18n.text(.UpdateStatusChecking),
+        .Current => s.i18n.text(.UpdateStatusCurrent),
+        .Available { version } => s.i18n.render(
+            mudae_crop.i18n.TextRef.new(.UpdateStatusAvailableVersion).text("version", version.clone()),
+        ),
+        .Failed => s.i18n.text(.UpdateStatusCheckFailed),
+    }
+}
+
 /// Liga/desliga o movimento reduzido, aplicando na hora (o laço chama
 /// `Scene.prefer`) e pedindo a gravação.
 pub fn toggle_reduced_motion(mut s: State) {
@@ -413,7 +464,7 @@ pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
 /// Painel de Configurações (Ctrl+`,`): idioma (os seis, ao vivo), movimento
 /// reduzido e o reabrir do tour. Fica abaixo do palco, como os painéis.
 pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
-    let (section_style, _body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
     let panel_style = v.style(ui.Style {
         bg: .Some(mudae_crop.theme.panel())
     })
@@ -462,6 +513,28 @@ pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
         v.button_box("settings-motion-toggle", motion_button, .Hug, .Fixed { pt: 28.0 }, btn_style, .ReducedMotionToggle)
         v.text_box("settings-motion-hint", s.i18n.text(.SettingsReducedMotionHint), .Fill, .Hug, meta_style)
         v.button_box("settings-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
+        v.text("settings-updates-title", s.i18n.text(.SettingsUpdates), section_style)
+        v.text("settings-update-status", update_status_text(s), body_style)
+        v.row("settings-update-actions", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            let check_label = s.i18n.text(.SettingsCheckUpdateTitle)
+            v.button_box("settings-check-update", check_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .CheckUpdate)
+            match s.update_status {
+                .Available { version } => {
+                    let _ = version
+                    let open_label = s.i18n.text(.UpdateOpenReleasePage)
+                    v.button_box("settings-open-release", open_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenReleasePage)
+                    let skip_label = s.i18n.text(.UpdateSkipVersion)
+                    v.button_box("settings-skip-update", skip_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .SkipUpdateVersion)
+                },
+                .Idle | .Checking | .Current | .Failed => {}
+            }
+        }
+        v.text_box("settings-update-hint", s.i18n.text(.SettingsUpdateHint), .Fill, .Hug, meta_style)
     }
 }
 

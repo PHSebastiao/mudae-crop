@@ -1,0 +1,87 @@
+/// Pinos SHA-256 dos programas auxiliares do pacote (spec §14, issue #68).
+///
+/// O hash fica fixado aqui, na compilação do app — não no instalador nem
+/// num arquivo ao lado do executável, que seriam trocáveis junto com o
+/// binário. Em execução, só a cópia empacotada (caminho dentro da pasta
+/// do app) é conferida: um `waifu2x`/`ffmpeg` instalado pela pessoa no
+/// PATH é dela, e outro hash não diz nada sobre ele. Cópia empacotada com
+/// hash diferente não roda: o chamador cai para o PATH ou desliga só
+/// aquela função, como manda a spec §13 para auxiliar ausente.
+///
+/// Os valores abaixo são os dos arquivos extraídos dos zips pinados em
+/// `packaging/auxiliaries.json` (conferidos no empacotamento contra o
+/// SHA-256 do zip). Trocar de versão de auxiliar = trocar os dois lugares
+/// na mesma mudança e rodar `blood test` (o molde de atualização está em
+/// `packaging/README.md`).
+namespace mudae_crop.os
+
+/// `waifu2x-ncnn-vulkan.exe` 20250915 (windows) do pacote.
+pub const WAIFU2X_EXE_SHA256: str = "7ef2efc4c54e1a963046b3a9b0aee6bca5b1487a7c907373035a10f4187a733d"
+
+/// `ffmpeg.exe` do build LGPL pinado (n8.1.4, autobuild 2026-12-23).
+pub const FFMPEG_EXE_SHA256: str = "83198913f5044a395d981170ab47fe3300357be0fa7595a7be22cbc276f6c174"
+
+/// `ffprobe.exe` do mesmo build LGPL.
+pub const FFPROBE_EXE_SHA256: str = "d5295fbfb2826a8abb2333a02c14bb7f77e08d6f886002fe11402be624fc9975"
+
+/// Versões empacotadas, para avisos e diagnóstico (o texto voltado à
+/// pessoa sai por chave de i18n no app; isto é registro interno).
+pub const WAIFU2X_PINNED_VERSION: str = "20250915"
+pub const FFMPEG_PINNED_VERSION: str = "n8.1.4-43-gfc652537fd (autobuild-2026-12-23-12-40, LGPL)"
+
+/// `true` quando os bytes conferem com o pino. Pino vazio é "sem pino"
+/// (não empacotado nesta compilação) e aprova qualquer coisa — existe para
+/// o molde de teste e para uma compilação sem auxiliares não fingir
+/// conferência que não fez.
+pub fn sha256_matches(data: [u8], expected: str) -> bool {
+    if expected.len() == 0u64 { return true }
+    sha256_hex(data) == expected
+}
+
+/// Lê o arquivo e confere o SHA-256 com o pino. Arquivo ilegível é
+/// `false` quando há pino: um auxiliar que não dá para ler não deve ser
+/// executado como se tivesse conferido.
+pub fn file_sha256_ok(path: str, expected: str) -> bool needs { std.sys.Fs } {
+    if expected.len() == 0u64 { return true }
+    let bytes: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match bytes {
+        .Some(data) => sha256_matches(data.view_of(), expected),
+        .None => false,
+    }
+}
+
+/// `true` quando `program` é caminho (tem separador) em vez de nome puro
+/// de PATH: só caminho é candidato a cópia empacotada.
+pub fn is_path_program(program: str) -> bool {
+    program.contains("/") || program.contains("\\")
+}
+
+/// Confere uma candidata a auxiliar do pacote: nome puro (PATH da pessoa)
+/// sempre passa; caminho só passa existindo e conferindo o SHA-256 do
+/// pino dele. `role` é `"waifu2x"`, `"ffmpeg"` ou `"ffprobe"`; papel
+/// desconhecido não tem pino e passa como nome puro (guarda para o
+/// chamador não travar por papel novo antes do pino existir).
+pub fn auxiliary_candidate_ok(program: str, role: str) -> bool needs { std.sys.Fs } {
+    if !is_path_program(program) { return true }
+    let expected: str = if role == "waifu2x" {
+        WAIFU2X_EXE_SHA256.clone()
+    } else if role == "ffmpeg" {
+        FFMPEG_EXE_SHA256.clone()
+    } else if role == "ffprobe" {
+        FFPROBE_EXE_SHA256.clone()
+    } else {
+        ""
+    }
+    if expected.len() == 0u64 { return true }
+    let there: bool = try {
+        std.sys.Fs.exists(program.clone())?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !there { return true }
+    file_sha256_ok(program, expected)
+}

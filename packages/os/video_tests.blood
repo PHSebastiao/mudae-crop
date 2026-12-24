@@ -94,12 +94,12 @@ test "ferramenta: nome puro quando nada foi resolvido; pasta do app primeiro" {
     assert tool_path_in_app_dir("/app/", "ffmpeg") == "/app/ffmpeg"
 }
 
-test "resolução prefere o ffmpeg da pasta do app e cai para o PATH" {
+test "resolução: cópia da pasta do app sem o SHA-256 pinado cai para o PATH (issue #68)" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         std.sys.Env.Test.set("MUDAE_CROP_APP_DIR", "/")
         std.sys.Fs.write("/ffmpeg", [])?
         let tools = resolve_video_tools()
-        assert tools.ffmpeg == "/ffmpeg"
+        assert tools.ffmpeg == "ffmpeg"
         assert tools.ffprobe == "ffprobe"
     }
 }

@@ -405,6 +405,20 @@ priv fn waifu_outcome_message(program: str, outcome: CmdOutcome) -> str {
     }
 }
 
+/// Cópia empacotada do waifu2x que existe mas não confere o SHA-256
+/// pinado (issue #68): não executa. Arquivo ausente não é bloqueio — a
+/// candidata simplesmente não começa, como antes.
+priv fn waifu_candidate_blocked(program: str) -> bool needs { std.sys.Fs } {
+    if !is_path_program(program) { return false }
+    let there: bool = try {
+        std.sys.Fs.exists(program.clone())?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !there { return false }
+    !file_sha256_ok(program, WAIFU2X_EXE_SHA256)
+}
+
 /// Camada viva do `Upscaler`: PNGs temporários + o auxiliar pelo `Runner`.
 /// A primeira candidata que de fato começa e termina bem vence; todas sem
 /// começar são `Missing`, término ruim é `Failed` com a saída do programa.
@@ -429,10 +443,15 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
             return .Failed { message: "could not write the waifu2x probe image" }
         }
         let any_spawned = false
+        let hash_blocked = false
         let last_message: str = ""
         let state: ProbeState = .Missing
         let program_list: Vec<str> = programs.to_vec()
         for program in program_list.view_of() {
+            if waifu_candidate_blocked(program.clone()) {
+                hash_blocked = true
+                continue
+            }
             let args = waifu2x_args(in_path, out_path, 0u8, 1u8, "")
             let outcome = Runner.run(program, args.view_of())
             if outcome.spawn_failed { continue }
@@ -460,6 +479,8 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
         if state is .Available { return state }
         if any_spawned {
             .Failed { message: last_message }
+        } else if hash_blocked {
+            .Failed { message: "bundled waifu2x failed its SHA-256 check" }
         } else {
             .Missing
         }
@@ -479,10 +500,15 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
             fail .Failed { message: "could not write the image for waifu2x" }
         }
         let any_spawned = false
+        let hash_blocked = false
         let last_message: str = ""
         let result: Option<UpscaledFrame> = .None
         let program_list: Vec<str> = programs.to_vec()
         for program in program_list.view_of() {
+            if waifu_candidate_blocked(program.clone()) {
+                hash_blocked = true
+                continue
+            }
             let args = waifu2x_args(in_path, out_path, denoise, scale, "")
             let outcome = Runner.run(program, args.view_of())
             if outcome.spawn_failed { continue }
@@ -517,6 +543,8 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
             .None => {
                 if any_spawned {
                     fail .Failed { message: last_message }
+                } else if hash_blocked {
+                    fail .Failed { message: "bundled waifu2x failed its SHA-256 check" }
                 } else {
                     fail .Missing
                 }
@@ -535,9 +563,14 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
             fail .Failed { message: "could not create output folder: $out_dir" }
         }
         let any_spawned = false
+        let hash_blocked = false
         let last_message: str = ""
         let program_list: Vec<str> = programs.to_vec()
         for program in program_list.view_of() {
+            if waifu_candidate_blocked(program.clone()) {
+                hash_blocked = true
+                continue
+            }
             let args = waifu2x_folder_args(in_dir, out_dir, denoise, scale, "")
             let outcome = Runner.run(program, args.view_of())
             if outcome.spawn_failed { continue }
@@ -547,6 +580,8 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
         }
         if any_spawned {
             fail .Failed { message: last_message }
+        } else if hash_blocked {
+            fail .Failed { message: "bundled waifu2x failed its SHA-256 check" }
         } else {
             fail .Missing
         }
