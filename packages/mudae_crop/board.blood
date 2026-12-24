@@ -174,7 +174,25 @@ pub fn badge_for(failed: bool, queued: bool, uploaded: bool, source_pixels: u64)
     .None
 }
 
-/// Próximo ativo com `delta` (±1 no Ctrl+Tab), preso nas pontas; sem
+/// Próximo ativo com `delta` (±1 no Ctrl+Tab), ciclando nas pontas
+/// (issue #83): depois do último volta ao primeiro e vice-versa; sem
+/// blocos, fica em 0. O reordenar continua preso (`next_active`).
+pub fn cycle_active(active: u64, count: u64, delta: i64) -> u64 {
+    if count == 0u64 {
+        return 0u64
+    }
+    let last = count - 1u64
+    let cur = if active > last { last } else { active }
+    if delta < 0i64 {
+        if cur == 0u64 { last } else { cur - 1u64 }
+    } else if cur >= last {
+        0u64
+    } else {
+        cur + 1u64
+    }
+}
+
+/// Próximo ativo com `delta` (±1 no reordenar), preso nas pontas; sem
 /// blocos, fica em 0.
 pub fn next_active(active: u64, count: u64, delta: i64) -> u64 {
     if count == 0u64 {
@@ -325,4 +343,20 @@ pub fn spotlight_layout(src_w: f64, src_h: f64, crop: mudae_crop.core.RectF, fit
         origin: AnimRect { x: ox, y: oy, w: ow, h: oh },
         crop: AnimRect { x: ox + crop.x * scale, y: oy + crop.y * scale, w: cw * scale, h: ch * scale },
     }
+}
+
+/// O recorte do destaque em coordenadas relativas à origem desenhada
+/// (issue #82/F1): a caixa do palco mede exatamente a origem, então o
+/// contorno tem de sair da origem — usar o retângulo absoluto da caixa de
+/// encaixe deslocava o contorno pelo respiro de centralização (ox/oy) e
+/// ele estourava a imagem viva (o teste sem janela via o palco no lugar
+/// certo, mas ninguém conferia o contorno). Preso dentro da origem.
+pub fn spotlight_crop_in_origin(layout: SpotlightLayout) -> AnimRect {
+    let ow = if layout.origin.w > 0.0 { layout.origin.w } else { 0.0 }
+    let oh = if layout.origin.h > 0.0 { layout.origin.h } else { 0.0 }
+    let rx = std.num.clamp<f64>(layout.crop.x - layout.origin.x, 0.0, ow)
+    let ry = std.num.clamp<f64>(layout.crop.y - layout.origin.y, 0.0, oh)
+    let rw = std.num.max<f64>(0.0, std.num.min<f64>(layout.crop.w, ow - rx))
+    let rh = std.num.max<f64>(0.0, std.num.min<f64>(layout.crop.h, oh - ry))
+    AnimRect { x: rx, y: ry, w: rw, h: rh }
 }

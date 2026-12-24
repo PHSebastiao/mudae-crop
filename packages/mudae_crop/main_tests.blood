@@ -238,6 +238,17 @@ test "geometria da janela: caminho, conversão e ida e volta pelo disco (S3, iss
     let broken = mudae_crop.app.geometry_from_viewport(0.0, -10.0, .None)
     assert broken.width == 1200u32 && broken.height == 800u32
 
+    // Escala física sobre o viewport CORRENTE, não a janela padrão
+    // (issue #82/F3): 1200x800 px num viewport 960x640 é 1.25x.
+    let (sx1, sy1) = mudae_crop.app.pixel_scale_for(1200u32, 800u32, 960.0, 640.0)
+    assert sx1 == 1.25 && sy1 == 1.25
+    let (sx2, sy2) = mudae_crop.app.pixel_scale_for(1500u32, 1000u32, 1200.0, 800.0)
+    assert sx2 == 1.25 && sy2 == 1.25
+    let (sx3, sy3) = mudae_crop.app.pixel_scale_for(0u32, 0u32, 1200.0, 800.0)
+    assert sx3 == 1.0 && sy3 == 1.0
+    let (sx4, _sy4) = mudae_crop.app.pixel_scale_for(1200u32, 800u32, 0.0, 640.0)
+    assert sx4 == 1.0
+
     provide { std.sys.SystemFs } {
         let path = "mudae-crop-test-settings-66.json"
         // Arquivo ausente: padrão.

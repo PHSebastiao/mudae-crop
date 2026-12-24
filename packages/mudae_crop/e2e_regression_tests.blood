@@ -481,9 +481,7 @@ test "R6: falha de envio sem token mostra causa+próximo passo e registra diag" 
     assert text.contains("Salve o token do Image Chest")
     assert text.contains("Configurações")
     let failed_id = e2e_tile_key(1u64)
-        .child("tile-export")
-        .child("tile-upload-failed-row")
-        .child("tile-upload-failed")
+        .child("tile-upload-failed-note-row")
     assert ui.Scene.rect_of(w2, failed_id) is .Some(_)
 }
 
@@ -534,4 +532,219 @@ test "R6: falha genérica e não-confirmado também trazem causa e próximo pass
     assert text2.contains("Confira a publicação")
     let diag2 = mudae_crop.app.upload_failure_diag(gen2, .Some(.Unconfirmed))
     assert diag2.contains("Unconfirmed")
+}
+
+// --- Rodada 2 (#82): F1 spotlight em janela mínima, F2 render/Enter,
+// --- F4 nota de falha no lote, F5 Ctrl+Tab, #80 waifu por Tab ---
+
+/// Origem 200×400 metade vermelha (topo) / metade azul (base), como o
+/// exif6.jpg do E2E vivo.
+priv fn e2e2_red_blue() -> mudae_crop.pixels.Pixels {
+    let data: Vec<u8> = Vec.with_capacity(200u64 * 400u64 * 4u64)
+    let y: u32 = 0u32
+    while y < 400u32 {
+        let x: u32 = 0u32
+        while x < 200u32 {
+            if y < 200u32 {
+                data.push(254u8)
+                data.push(0u8)
+                data.push(0u8)
+            } else {
+                data.push(0u8)
+                data.push(0u8)
+                data.push(254u8)
+            }
+            data.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    mudae_crop.pixels.Pixels.new(200u32, 400u32, move data)
+}
+
+priv fn e2e2_px(p: mudae_crop.pixels.Pixels, x: u32, y: u32) -> (u8, u8, u8) {
+    let at = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4u64
+    (p.pixels[at], p.pixels[at + 1u64], p.pixels[at + 2u64])
+}
+
+test "E2E2 F2: render Preview/Final de 1 giro mostra faixas verticais (não 180 graus)" {
+    let src = mudae_crop.core.SourceInfo.still(200u32, 400u32)
+    let base = mudae_crop.core.Doc.default()
+    base.ratio = mudae_crop.core.Ratio.Mudae
+    base.border.width = 0u32
+    let doc0 = base.normalize(src)
+    // Um giro pela mesma via do botão/tecla R.
+    let turned = mudae_crop.core.rotate90(src, doc0.ratio, doc0.crop)
+    let doc1 = doc0.clone()
+    doc1.crop = turned
+    assert doc1.crop.quarter_turns == 1u8
+    let clean = doc1.normalize(src)
+    let px = e2e2_red_blue()
+    let qualities: [mudae_crop.pixels.RenderQuality; 2] = [.Preview, .Final]
+    let qi: u64 = 0u64
+    while qi < 2u64 {
+        let pl = mudae_crop.pixels.plan_quality(clean, src, 270u32, 420u32, qualities[qi])
+        let pyr = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.new(px.w, px.h, px.pixels.clone()))
+        pyr.ensure(pl.lod)
+        let out = mudae_crop.pixels.Pixels.empty(270u32, 420u32)
+        mudae_crop.pixels.render_frame_serial(pl, pyr.view_at(pl.lod), mut out)
+        // 90 graus horários: vermelho (topo) vai para a direita, azul para a esquerda.
+        let (r_tl, g_tl, b_tl) = e2e2_px(out, 20u32, 20u32)
+        let (r_tr, _g_tr, b_tr) = e2e2_px(out, 249u32, 20u32)
+        let (r_bl, _g_bl, b_bl) = e2e2_px(out, 20u32, 399u32)
+        let (r_br, _g_br, b_br) = e2e2_px(out, 249u32, 399u32)
+        assert b_tl > 200u8 && r_tl < 60u8
+        assert r_tr > 200u8 && b_tr < 60u8
+        assert b_bl > 200u8 && r_bl < 60u8
+        assert r_br > 200u8 && b_br < 60u8
+        qi += 1u64
+    }
+}
+
+test "E2E2 F2: importação alinha req/applied para o primeiro gesto subir textura nova" {
+    let s = e2e_ready(1u64)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => {
+            // Depois do upload da importação, tex_seq == applied; o
+            // próximo request tem de nascer com seq diferente senão o
+            // laço pula o upload e a tela fica uma rotação atrasada.
+            assert tile.crop_applied_seq == 1u64
+            assert tile.crop_req_seq == 1u64
+        },
+        .None => assert false,
+    }
+    let s2 = e2e_ready(1u64)
+    e2e_send(mut s2, .RotateCrop)
+    match mudae_crop.app.active_tile(s2) {
+        .Some(tile) => assert tile.crop_req_seq == 2u64,
+        .None => assert false,
+    }
+}
+
+test "E2E2 F2: Enter no botão Rotate focado gira um passo só e Ctrl+Z desfaz esse passo" {
+    let s = e2e_ready(2u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    // Tab até o foco cair no botão de girar (painel esquerdo, mesma msg).
+    let target = ui.key("root").child("stage").child("left-panel").child("left-rotate-btn")
+    let tries: u64 = 0u64
+    while tries < 400u64 {
+        e2e_key(mut w, mut s, .Tab, ui.Mods {})
+        e2e_step(mut w, s)
+        if ui.Scene.focused(w) == target { break }
+        tries += 1u64
+    }
+    assert ui.Scene.focused(w) == target
+    let before_len = s.history.undo_len()
+    e2e_key(mut w, mut s, .Enter, ui.Mods {})
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.crop.quarter_turns == 1u8,
+        .None => assert false,
+    }
+    assert s.history.undo_len() == before_len + 1u64
+    e2e_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.crop.quarter_turns == 0u8,
+        .None => assert false,
+    }
+}
+
+test "E2E2 F5: Ctrl+Tab troca o tile ativo sem foco" {
+    let s = e2e_ready(3u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    assert s.active == 2u64
+    e2e_key(mut w, mut s, .Tab, ui.Mods { cmd: true })
+    assert s.active == 0u64
+    e2e_key(mut w, mut s, .Tab, ui.Mods { cmd: true, shift: true })
+    assert s.active == 2u64
+}
+
+test "E2E2 F5: Ctrl+Tab troca o tile ativo com palco focado" {
+    let s = e2e_ready(3u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    // Foco de mouse no palco do tile ativo (via de input focada).
+    let stage = e2e_rect(w, e2e_tile_key(3u64).child("tile-stage"))
+    e2e_click(mut w, mut s, stage.x + stage.w * 0.5, stage.y + stage.h * 0.5)
+    assert s.active == 2u64
+    e2e_key(mut w, mut s, .Tab, ui.Mods { cmd: true })
+    assert s.active == 0u64
+    e2e_key(mut w, mut s, .Tab, ui.Mods { cmd: true, shift: true })
+    assert s.active == 2u64
+    // Ctrl+Z com palco focado também é atalho global (controle do caminho).
+    e2e_send(mut s, .RotateCrop)
+    e2e_key(mut w, mut s, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert tile.doc.crop.quarter_turns == 0u8,
+        .None => assert false,
+    }
+}
+
+test "E2E2 F5: Ctrl+Tab troca o tile ativo com botão focado por Tab" {
+    let s = e2e_ready(3u64)
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    e2e_key(mut w, mut s, .Tab, ui.Mods {})
+    e2e_step(mut w, s)
+    assert !ui.Scene.focused(w).is_none()
+    assert s.active == 2u64
+    e2e_key(mut w, mut s, .Tab, ui.Mods { cmd: true })
+    assert s.active == 0u64
+}
+
+test "E2E2 F1: destaque em janela mínima 960x640 com 3 blocos fica dentro da janela" {
+    let s = e2e_ready(3u64)
+    s.viewport_w = 960.0
+    s.viewport_h = 640.0
+    s.reduced_motion = true
+    assert mudae_crop.app.enter_spotlight(mut s, 2u64, 1000u64)
+    let w = e2e_scene(s, 960.0, 640.0)
+    let stage = e2e_rect(w, e2e_tile_key(3u64).child("tile-spotlight-stage"))
+    assert e2e_rect_inside(stage, 960.0, 640.0)
+    let hint = e2e_rect(w, e2e_tile_key(3u64).child("tile-spotlight-hint"))
+    assert e2e_rect_inside(hint, 960.0, 640.0)
+    let tile = e2e_rect(w, e2e_tile_key(3u64))
+    assert stage.x >= tile.x - 0.5 && stage.x + stage.w <= tile.x + tile.w + 0.5
+}
+
+test "E2E2 F4: tile inativo falho no lote mostra causa e próximo passo no bloco" {
+    let s = e2e_ready(3u64)
+    // Lote sem token via fail nos três blocos (molde do caminho do lote).
+    let i: u64 = 0u64
+    while i < 3u64 {
+        s.tiles[i].up_seq = 1u64
+        assert mudae_crop.chest.UploadBlock.begin_prepare(mut s.tiles[i].up_block)
+        assert mudae_crop.chest.UploadBlock.begin_send(mut s.tiles[i].up_block)
+        assert mudae_crop.chest.UploadBlock.mark_failed(mut s.tiles[i].up_block, .NoToken)
+        i += 1u64
+    }
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let id1: u64 = s.tiles[0u64].id
+    let id2: u64 = s.tiles[1u64].id
+    let id3: u64 = s.tiles[2u64].id
+    let text = e2e_decl_text(w)?
+    assert text.contains("Salve o token do Image Chest")
+    assert text.contains("Configurações")
+    // Os dois inativos (e o ativo) ganham a nota no bloco: o row tem
+    // rect apresentada e o texto da causa está no decl.
+    assert ui.Scene.rect_of(w, e2e_tile_key(id1).child("tile-upload-failed-note-row")) is .Some(_)
+    assert ui.Scene.rect_of(w, e2e_tile_key(id2).child("tile-upload-failed-note-row")) is .Some(_)
+    assert ui.Scene.rect_of(w, e2e_tile_key(id3).child("tile-upload-failed-note-row")) is .Some(_)
+}
+
+test "E2E2 #80: Tab revela a linha waifu2x dentro da prancheta rolável" {
+    let s = e2e_ready(1u64)
+    s.viewport_w = E2E_W
+    s.viewport_h = E2E_H
+    let w = e2e_scene(s, E2E_W, E2E_H)
+    let board = e2e_rect(w, ui.key("root").child("stage").child("board"))
+    let target = e2e_tile_key(1u64).child("tile-export").child("tile-export-waifu-row").child("tile-export-waifu-toggle")
+    let tries: u64 = 0u64
+    while tries < 120u64 {
+        e2e_key(mut w, mut s, .Tab, ui.Mods {})
+        e2e_step(mut w, s)
+        if ui.Scene.focused(w) == target { break }
+        tries += 1u64
+    }
+    assert ui.Scene.focused(w) == target
+    let r = e2e_rect(w, target)
+    assert r.y >= board.y - 0.5 && r.y + r.h <= board.y + board.h + 0.5
+    assert r.x >= board.x - 0.5 && r.x + r.w <= board.x + board.w + 0.5
 }

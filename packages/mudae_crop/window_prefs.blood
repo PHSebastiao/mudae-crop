@@ -116,6 +116,24 @@ pub fn geometry_from_viewport(viewport_w: f32, viewport_h: f32, origin: Option<(
     })
 }
 
+/// Escala física px/pt da janela: pixels físicos do suporte divididos
+/// pelo tamanho CORRENTE em pontos (issue #82/F3). Antes o divisor era a
+/// constante da janela padrão (1200×800), então numa janela restaurada
+/// ou redimensionada a escala saía errada (960 pt a 1.25x lia como 1.0).
+pub fn pixel_scale_for(px_w: u32, px_h: u32, view_w: f32, view_h: f32) -> (f64, f64) {
+    let scale_x: f64 = if px_w > 0u32 && view_w > 0.0 && std.f32.is_finite(view_w) {
+        px_w.to_f64() / view_w.to_f64()
+    } else {
+        1.0
+    }
+    let scale_y: f64 = if px_h > 0u32 && view_h > 0.0 && std.f32.is_finite(view_h) {
+        px_h.to_f64() / view_h.to_f64()
+    } else {
+        1.0
+    }
+    (scale_x, scale_y)
+}
+
 /// Lote inicial da linha de comando (O10, issue #66): cada caminho não
 /// vazio começa um bloco importando, na ordem dos argumentos — o mesmo
 /// `begin_import_path` do Abrir/diálogo, com bilhete próprio por arquivo.

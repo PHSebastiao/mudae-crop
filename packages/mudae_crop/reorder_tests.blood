@@ -129,6 +129,14 @@ test "caixa do destaque: origem encaixada e recorte marcado dentro dela" {
         0.0, 0.0, mudae_crop.core.RectF.zero(), 640.0, 540.0,
     )
     assert zero.origin.w == 0.0 && zero.crop.w == 0.0
+    // Relativo à origem (issue #82/F1): sem o respiro ox/oy, dentro do palco.
+    let rel = mudae_crop.board.spotlight_crop_in_origin(layout)
+    assert approx(rel.x, 225.0 * scale)
+    assert approx(rel.y, 150.0 * scale)
+    assert approx(rel.w, 450.0 * scale)
+    assert approx(rel.h, 300.0 * scale)
+    assert rel.x + rel.w <= layout.origin.w + 0.01
+    assert rel.y + rel.h <= layout.origin.h + 0.01
 }
 
 test "Alt+setas: um passo só no histórico, preso nas pontas, com desfazer/refazer" {

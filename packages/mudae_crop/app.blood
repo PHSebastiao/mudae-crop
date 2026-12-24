@@ -935,11 +935,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             redo_board(mut s)
         },
         .NextTile => {
-            activate_tile(mut s, mudae_crop.board.next_active(s.active, s.tiles.len(), 1i64))
+            activate_tile(mut s, mudae_crop.board.cycle_active(s.active, s.tiles.len(), 1i64))
             cmds.focus(tile_stage_id(s))
         },
         .PrevTile => {
-            activate_tile(mut s, mudae_crop.board.next_active(s.active, s.tiles.len(), -1i64))
+            activate_tile(mut s, mudae_crop.board.cycle_active(s.active, s.tiles.len(), -1i64))
             cmds.focus(tile_stage_id(s))
         },
         .MoveActiveLeft => {
@@ -3481,7 +3481,12 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     tile.est_dirty = true
                     tile.est_kind = 0u8
                     // A prévia da importação é a primeira a subir: seq 1.
+                    // O req sobe junto (issue #82/F2): sem isto o primeiro
+                    // render de gesto nascia com seq 1 == tex_seq da
+                    // importação e o upload era pulado — a tela seguia
+                    // com a textura pré-giro mesmo com o Doc girado.
                     tile.crop_applied_seq += 1u64
+                    tile.crop_req_seq += 1u64
                     // Animado (GIF/WebP/APNG): os bytes ficam para
                     // decodificar os próximos quadros (issues #49/#50);
                     // parada é liberada.
@@ -4949,15 +4954,21 @@ priv fn draw_adjust_stage(s: State, tile: Tile, index: u64, mut v: ui.View<Msg>)
 /// origem encaixada em no máximo 200 ms (`board.tween_rect` com o relógio
 /// do quadro); com movimento reduzido aparece já no tamanho final. O
 /// recorte em si nunca anima — só a caixa do destaque se move.
-priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms: u64, mut v: ui.View<Msg>) {
+priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms: u64, avail_w: f64, mut v: ui.View<Msg>) -> f32 {
     let source = tile_source(tile)
     let bounds = mudae_crop.crop.bounds_of(tile.doc, source)
+    // A caixa de encaixe respeita a janela corrente (issue #82/F1): a
+    // largura é o que sobra na fileira para este bloco e a altura é a
+    // janela menos a reserva de barra/painéis/legenda — em janela mínima
+    // o palco 640×540 fixo estourava à direita e cortava a legenda.
+    let fit_w: f64 = std.num.min<f64>(mudae_crop.crop.ADJUST_MAX_W_PT, if avail_w > 120.0 { avail_w } else { 120.0 })
+    let fit_h: f64 = std.num.min<f64>(mudae_crop.crop.ADJUST_MAX_H_PT, if s.viewport_h > 410.0 { s.viewport_h.to_f64() - 250.0 } else { 160.0 })
     let layout = mudae_crop.board.spotlight_layout(
         bounds.w,
         bounds.h,
         tile.doc.crop.rect,
-        mudae_crop.crop.ADJUST_MAX_W_PT,
-        mudae_crop.crop.ADJUST_MAX_H_PT,
+        fit_w,
+        fit_h,
     )
     let tile_rect = mudae_crop.board.AnimRect {
         x: 0.0,
@@ -4977,9 +4988,11 @@ priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms
         mudae_crop.board.SPOTLIGHT_MS,
         s.reduced_motion,
     )
+    // O contorno anima até o recorte RELATIVO à origem (o palco mede a
+    // origem): o absoluto incluía o respiro ox/oy e saía da imagem.
     let crop_now = mudae_crop.board.tween_rect(
         tile_rect,
-        layout.crop,
+        mudae_crop.board.spotlight_crop_in_origin(layout),
         elapsed,
         mudae_crop.board.SPOTLIGHT_MS,
         s.reduced_motion,
@@ -5007,6 +5020,7 @@ priv fn draw_spotlight_stage(s: State, tile: Tile, index: u64, zoom: f64, now_ms
         })
         attach_tile_input(mut v, index)
     }
+    sw
 }
 
 /// Seção de exportação PNG do bloco (issue #48): tamanhos (E2), avisos,
@@ -5414,19 +5428,9 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 }) { mut v =>
                     v.button_box("tile-upload-btn", send_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .UploadSend)
                 }
-                // Causa traduzida + próximo passo sempre visíveis: o erro
-                // nomeado da máquina ou, sem ele, a frase padrão de falha.
-                let reason = match tile.up_block.error {
-                    .Some(error) => s.i18n.render(mudae_crop.i18n.upload_ref(error, tile.up_block.post_id.clone())),
-                    .None => s.i18n.text(.ImagechestUploadFailed),
-                }
-                v.col("tile-upload-failed-row", ui.Box {
-                    w: .Fixed { pt: meta_w }
-                    h: .Hug
-                    align: .Center
-                }) { mut v =>
-                    v.text_box("tile-upload-failed", reason.clone(), .Fill, .Hug, error_style)
-                }
+                // A causa+próximo passo mora na nota junto à meta do bloco
+                // (`tile-upload-failed-note`, vale também para inativos no
+                // lote — issue #82/F4); aqui fica só o botão de reenvio.
             },
             .Preparing | .Sending => {
                 v.col("tile-upload-row", ui.Box {
@@ -5458,7 +5462,8 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                     align: .Center
                     gap: 6.0
                 }) { mut v =>
-                    v.text_box("tile-upload-unconfirmed", s.i18n.text(.ChestUnconfirmed), .Fill, .Hug, error_style)
+                    // O texto do não-confirmado mora na nota junto à meta
+                    // (`tile-upload-failed-note`, issue #82/F4).
                     if tile.up_block.post_id.len() > 0u64 {
                         v.button_box("tile-upload-check", s.i18n.text(.ChestCheckPost), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCheck)
                     }
@@ -5547,9 +5552,20 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
         }
     })
     let spotlight_on = is_spotlight_on(s, index)
+    // Largura útil do destaque na fileira (issue #82/F1): a janela menos
+    // os demais blocos; o palco se encaixa nela e a coluna do destaque
+    // mede essa sobra, não os 420 pt dos controles do bloco ativo.
+    let (bvw, _bvh) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
+    let sib_count: u64 = if s.tiles.len() > 0u64 { s.tiles.len() - 1u64 } else { 0u64 }
+    let avail_w: f64 = bvw.to_f64() - mudae_crop.board.PAD * 2.0 - mudae_crop.board.GAP * sib_count.to_f64() - zw.to_f64() * sib_count.to_f64()
+    let col_w: f32 = if spotlight_on {
+        (if avail_w > 120.0 { avail_w } else { 120.0 }).to_f32()
+    } else {
+        meta_w
+    }
     v.col("tile-${tile.id}", ui.Box {
         style: tile_style
-        w: .Fixed { pt: meta_w }
+        w: .Fixed { pt: col_w }
         h: .Hug
         align: .Center
         gap: 12.0
@@ -5565,10 +5581,11 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
             },
             .None => {}
         }
+        let spot_w: f32 = meta_w
         match tile.phase {
             .Ready => {
                 if spotlight_on {
-                    draw_spotlight_stage(s, tile, index, zoom, now_ms, mut v)
+                    spot_w = draw_spotlight_stage(s, tile, index, zoom, now_ms, avail_w, mut v)
                 } else if is_active && tile.adjust {
                     draw_adjust_stage(s, tile, index, mut v)
                 } else {
@@ -5586,8 +5603,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                 })
             },
         }
+        let eff_w: f32 = if spotlight_on { spot_w } else { meta_w }
         v.col("tile-name-row", ui.Box {
-            w: .Fixed { pt: meta_w }
+            w: .Fixed { pt: eff_w }
             h: .Hug
             align: .Center
         }) { mut v =>
@@ -5601,7 +5619,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
             v.text_box("tile-name", shown, .Fill, .Hug, name_style)
         }
         if spotlight_on {
-            v.text_box("tile-spotlight-hint", s.i18n.text(.BoardSpotlightHint), .Fixed { pt: meta_w }, .Hug, meta_style)
+            v.text_box("tile-spotlight-hint", s.i18n.text(.BoardSpotlightHint), .Fixed { pt: eff_w }, .Hug, meta_style)
         }
         match tile.phase {
             .Ready => {
@@ -5615,7 +5633,37 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     "${tile.src_w}×${tile.src_h}"
                 }
                 v.text("tile-meta", meta, meta_style)
-                if is_active {
+                // Falha/não-confirmado de envio visível em TODO bloco logo
+                // abaixo da meta (issue #82/F4): no lote, os inativos só
+                // tinham o selo "failed", sem causa nem próximo passo.
+                match upload_note_text(s, tile) {
+                    .Some(note) => {
+                        v.col("tile-upload-failed-note-row", ui.Box {
+                            w: .Fixed { pt: eff_w }
+                            h: .Hug
+                            align: .Center
+                        }) { mut v =>
+                            v.text_box("tile-upload-failed-note", note.clone(), .Fill, .Hug, error_style)
+                        }
+                    },
+                    .None => {}
+                }
+                if is_active && spotlight_on {
+                    // No destaque só o fechar: a fileira cheia (420 pt)
+                    // estourava a coluna do palco em janela mínima
+                    // (issue #82/F1). A seção de exportação segue abaixo,
+                    // na largura do palco, com timeline/grade do GIF.
+                    v.row("tile-actions", ui.Box {
+                        w: .Fixed { pt: eff_w }
+                        h: .Hug
+                        align: .Center
+                        justify: .Center
+                        gap: 4.0
+                    }) { mut v =>
+                        v.button_box("tile-spotlight-close-btn", "⤡", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .CloseSpotlight)
+                    }
+                }
+                if is_active && !spotlight_on {
                     // Uma fileira compacta dentro de meta_w (issue #80): os
                     // botões de rótulo longo (girar/eyedropper) mantêm o texto
                     // e os demais usam glifo curto, cabendo nos 420 pt do
@@ -5630,17 +5678,15 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                         v.button_box("tile-adjust-btn", "⛶", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleAdjust)
                         v.button_box("tile-move-left-btn", "←", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileLeft)
                         v.button_box("tile-move-right-btn", "→", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .MoveActiveTileRight)
-                        if spotlight_on {
-                            v.button_box("tile-spotlight-close-btn", "⤡", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .CloseSpotlight)
-                        } else {
-                            v.button_box("tile-spotlight-btn", "⤢", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
-                        }
+                        v.button_box("tile-spotlight-btn", "⤢", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ToggleSpotlight)
                         v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
                         v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .EyedropperToggle)
                         v.button_box("tile-zoom-out", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
                         v.button_box("tile-zoom-in", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomIn)
                         v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
                     }
+                }
+                if is_active {
                     let pad_hex = mudae_crop.crop.hex_of(tile.doc.pad_color)
                     let pad_text = s.i18n.render(
                         mudae_crop.i18n.TextRef.new(.AppPadColor).text("hex", pad_hex),
@@ -5649,7 +5695,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                     // Exportação PNG, waifu2x (#48/#64) e envio ao Image
                     // Chest (#62) só no bloco ativo: é o mundo multi-bloco
                     // da prancheta (#54) — os painéis operam sobre o ativo.
-                    draw_export_section(s, tile, meta_w, mut v)
+                    draw_export_section(s, tile, eff_w, mut v)
                     if tile.adjust {
                         v.text("tile-adjust-hint", s.i18n.text(.CropAdjustHint), meta_style)
                     }
@@ -7410,19 +7456,9 @@ priv fn import_worker(
 /// reamostraria a textura ao desenhar, e a spec cobra alinhamento ao pixel.
 /// Janela redimensionada depois do upload é retrabalhada na próxima
 /// importação — o redesenho contínuo ao resize é da prancheta (#46+).
-priv fn window_pixel_scale(sh: ui.Window) -> (f64, f64) needs { ui.WindowHost } {
+priv fn window_pixel_scale(sh: ui.Window, view_w: f32, view_h: f32) -> (f64, f64) needs { ui.WindowHost } {
     let px = sh.pixel_size()
-    let scale_x: f64 = if px.w > 0u32 && WINDOW_W > 0.0 {
-        px.w.to_f64() / WINDOW_W.to_f64()
-    } else {
-        1.0
-    }
-    let scale_y: f64 = if px.h > 0u32 && WINDOW_H > 0.0 {
-        px.h.to_f64() / WINDOW_H.to_f64()
-    } else {
-        1.0
-    }
-    (scale_x, scale_y)
+    pixel_scale_for(px.w, px.h, view_w, view_h)
 }
 
 priv fn clamp_px(v: f64) -> u32 {
@@ -7430,8 +7466,8 @@ priv fn clamp_px(v: f64) -> u32 {
     if raw < 1.0 { 1u32 } else if raw > 4096.0 { 4096u32 } else { raw.to_u32() }
 }
 
-priv fn preview_pixel_size(sh: ui.Window) -> (u32, u32) needs { ui.WindowHost } {
-    let (scale_x, scale_y) = window_pixel_scale(sh)
+priv fn preview_pixel_size(sh: ui.Window, view_w: f32, view_h: f32) -> (u32, u32) needs { ui.WindowHost } {
+    let (scale_x, scale_y) = window_pixel_scale(sh, view_w, view_h)
     (clamp_px(FRAME_W.to_f64() * scale_x), clamp_px(FRAME_H.to_f64() * scale_y))
 }
 
@@ -8174,6 +8210,22 @@ pub fn upload_failure_diag(generation: u64, error: Option<mudae_crop.chest.Chest
     match error {
         .Some(code) => "upload failed gen=$generation error=${chest_error_code(code)}",
         .None => "upload failed gen=$generation error=Failed",
+    }
+}
+
+/// Causa traduzida + próximo passo do envio falho/não confirmado, para a
+/// nota visível em todo bloco (issue #82/F4): o erro nomeado da máquina
+/// ou, sem ele, a frase padrão de falha; não confirmado usa o texto dele.
+pub fn upload_note_text(s: State, tile: Tile) -> Option<str> {
+    match tile.up_block.state {
+        .Failed => {
+            .Some(match tile.up_block.error {
+                .Some(error) => s.i18n.render(mudae_crop.i18n.upload_ref(error, tile.up_block.post_id.clone())),
+                .None => s.i18n.text(.ImagechestUploadFailed),
+            })
+        },
+        .Unconfirmed => .Some(s.i18n.text(.ChestUnconfirmed)),
+        _ => .None,
     }
 }
 
@@ -9488,8 +9540,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                             bytes: job_bytes,
                             has_bytes: job_has_bytes,
                             doc: job_doc,
-                            tex_w: preview_pixel_size(sh).0,
-                            tex_h: preview_pixel_size(sh).1,
+                            tex_w: preview_pixel_size(sh, state.viewport_w, state.viewport_h).0,
+                            tex_h: preview_pixel_size(sh, state.viewport_w, state.viewport_h).1,
                             is_video: job_is_video,
                             anim_kind: job_anim_kind,
                             video_path: job_video_path,
@@ -9643,7 +9695,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             },
                                             .None => {}
                                         }
-                                        let (tex_w, tex_h) = preview_pixel_size(sh)
+                                        let (tex_w, tex_h) = preview_pixel_size(sh, state.viewport_w, state.viewport_h)
                                         dispatch_ns = ui.WindowHost.now_ns()
                                         diag_log(diag, "import dispatched idx=$idx gen=$gen tex=${tex_w}x${tex_h} path=${tile.source_path} bytes=${tile.has_bytes}")
                                         let job = ImportJob {
@@ -9745,10 +9797,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h),
                                         )
                                         let (adw, adh) = mudae_crop.crop.adjust_size_pt(bounds_r)
-                                        let (psx, psy) = window_pixel_scale(sh)
+                                        let (psx, psy) = window_pixel_scale(sh, state.viewport_w, state.viewport_h)
                                         (clamp_px(adw * psx), clamp_px(adh * psy))
                                     } else {
-                                        preview_pixel_size(sh)
+                                        preview_pixel_size(sh, state.viewport_w, state.viewport_h)
                                     }
                                     match take_at(mut state, idx_r) {
                                         .Some(taken_tile) => {
@@ -9763,7 +9815,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                     } else {
                                         .Preview
                                     }
-                                    diag_log(diag, "render dispatched idx=$idx_r gen=$r_gen seq=$r_seq full=$picked_full out=${r_out_w}x${r_out_h}")
+                                    diag_log(diag, "render dispatched idx=$idx_r gen=$r_gen seq=$r_seq full=$picked_full out=${r_out_w}x${r_out_h} turns=${tile.doc.crop.quarter_turns}")
                                     let job_r = RenderJob {
                                         generation: r_gen,
                                         seq: r_seq,
