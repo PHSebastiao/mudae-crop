@@ -3,10 +3,11 @@
 ///
 /// Issue #61: a conferência de conta (`GET /v1/user/me`) sobre o serviço
 /// `Http` da `net` (o token nunca sai do cabeçalho que vai pela entrada
-/// padrão do curl). A Etapa 5 traz os pedidos (`/v1/post`,
+/// padrão do curl). Issue #62: os pedidos de envio (`/v1/post`,
 /// `/v1/post/{id}/add`, `/v1/file/{id}`), a redução de 200 para 20 arquivos,
-/// `Retry-After`, os estados públicos e a regra de nunca reenviar sozinho um
-/// pedido não confirmado. Sem capabilities; fala pelo serviço `Http`.
+/// `Retry-After`, a máquina de estados pura do bloco e a regra de nunca
+/// reenviar sozinho um pedido não confirmado. Sem capabilities; fala pelo
+/// serviço `Http`.
 Package {
     name: "mudae_crop.chest"
     version: "0.1.0"

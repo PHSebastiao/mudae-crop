@@ -343,12 +343,14 @@ priv fn estimate_one_frame(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         generation: gen,
         seq,
         is_file: false,
+        is_preview: false,
         ok: true,
         path: "",
         width: 450u32,
         height: 700u32,
         est_kind: 1u8,
         est_bytes: 1000u64,
+        preview_pixels: [],
         error: .None,
     }
 }

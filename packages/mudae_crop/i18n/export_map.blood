@@ -11,5 +11,9 @@ pub fn export_error_key(error: mudae_crop.export_png.ExportError) -> Key {
         .AlreadyExists => .AppExportOverwriteSource,
         .Encode | .WriteFailed | .RenameFailed | .InvalidSource => .ExportFailed,
         .FolderUnavailable => .AppChooseFolderFailed,
+        // --- waifu2x (issue #64) ---
+        .WaifuUnavailable => .WaifuHelperMissing,
+        .WaifuFailed => .Waifu2xFailed,
+        .WaifuOpacityLost => .WaifuOpacityLost,
     }
 }

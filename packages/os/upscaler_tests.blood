@@ -1,0 +1,238 @@
+/// Testes do `Upscaler` (issue #64): argumentos do auxiliar, vizinho mais
+/// próximo da camada de teste, guarda de opacidade, sonda única cacheada,
+/// ausência do programa (fallback nomeado) e pasta de animação numa
+/// execução só — tudo sem GPU nem binário, pelo `Runner` falso.
+namespace mudae_crop.os
+
+test "argumentos do waifu2x: bloco fixo de 128, escala e ruído normalizados" {
+    let args = waifu2x_args("/in/carta.png", "/out/carta.png", 9u8, 7u8, "")
+    assert args.len() == 10u64
+    assert args[0] == "-i" && args[1] == "/in/carta.png"
+    assert args[2] == "-o" && args[3] == "/out/carta.png"
+    assert args[4] == "-n" && args[5] == "3"
+    assert args[6] == "-s" && args[7] == "4"
+    assert args[8] == "-t" && args[9] == "128"
+
+    let with_model = waifu2x_args("a.png", "b.png", 2u8, 2u8, "/app/models")
+    assert with_model.len() == 12u64
+    assert with_model[10] == "-m" && with_model[11] == "/app/models"
+
+    let folder = waifu2x_folder_args("/quadros/in", "/quadros/out", 1u8, 1u8, "")
+    assert folder[1] == "/quadros/in" && folder[3] == "/quadros/out"
+    assert folder[5] == "1" && folder[7] == "1" && folder[9] == "128"
+
+    assert waifu_normalized_scale(0u8) == 1u8
+    assert waifu_normalized_scale(3u8) == 4u8
+    assert waifu_normalized_denoise(250u8) == 3u8
+}
+
+test "candidatas: pasta do app primeiro, PATH por último" {
+    let local = waifu2x_candidates("/opt/mudae")
+    assert local.len() == 3u64
+    assert local[0] == "/opt/mudae/waifu2x-ncnn-vulkan"
+    assert local[1] == "/opt/mudae/waifu2x-ncnn-vulkan.exe"
+    assert local[2] == "waifu2x-ncnn-vulkan"
+    let path_only = waifu2x_candidates("")
+    assert path_only.len() == 1u64 && path_only[0] == "waifu2x-ncnn-vulkan"
+
+    assert waifu2x_model_dir("/opt/mudae/waifu2x-ncnn-vulkan", "/opt/mudae") == "/opt/mudae/models"
+    assert waifu2x_model_dir("/opt/mudae/waifu2x-ncnn-vulkan.exe", "/opt/mudae") == "/opt/mudae/models"
+    assert waifu2x_model_dir("waifu2x-ncnn-vulkan", "/opt/mudae") == ""
+    assert waifu2x_model_dir("/opt/mudae/waifu2x-ncnn-vulkan", "") == ""
+}
+
+test "vizinho mais próximo: 1x copia, 2x e 4x repetem o pixel" {
+    let px: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 128u8].to_vec()
+    let one = nearest_expand(2, 1, px.view_of(), 1u8)
+    match one {
+        .Some(frame) => {
+            assert frame.w == 2u32 && frame.h == 1u32
+            assert frame.pixels == px
+        },
+        .None => assert false,
+    }
+    let two = nearest_expand(2, 1, px.view_of(), 2u8)
+    match two {
+        .Some(frame) => {
+            assert frame.w == 4u32 && frame.h == 2u32
+            assert frame.pixels[0] == 255u8 && frame.pixels[3] == 255u8
+            assert frame.pixels[8] == 0u8 && frame.pixels[9] == 255u8
+            assert frame.pixels[12] == 0u8 && frame.pixels[13] == 255u8 && frame.pixels[15] == 128u8
+        },
+        .None => assert false,
+    }
+    assert nearest_expand(0, 1, px.view_of(), 2u8) is .None
+    assert nearest_expand(2, 1, [1u8, 2u8].to_vec().view_of(), 2u8) is .None
+}
+
+test "guarda de opacidade: opaco que transparenta é falha nomeada" {
+    assert frame_is_opaque([255u8, 0u8, 0u8, 255u8].to_vec().view_of())
+    assert !frame_is_opaque([255u8, 0u8, 0u8, 254u8].to_vec().view_of())
+    assert !frame_is_opaque([1u8, 2u8].to_vec().view_of())
+    assert opacity_lost(true, [0u8, 0u8, 0u8, 0u8].to_vec().view_of())
+    assert !opacity_lost(true, [0u8, 0u8, 0u8, 255u8].to_vec().view_of())
+    assert !opacity_lost(false, [0u8, 0u8, 0u8, 0u8].to_vec().view_of())
+}
+
+/// Sonda contável: cada chamada deixa um "x" no arquivo de contagem do
+/// `MemFs`, para o teste provar que o cache chama o serviço uma vez só.
+priv layer CountingProbeUpscaler: mudae_crop.os.Upscaler needs { std.sys.Fs } {
+    fn probe(programs: [str], work_dir: str) -> mudae_crop.os.ProbeState {
+        let _ = programs
+        let _ = work_dir
+        let current: Vec<u8> = try {
+            std.sys.Fs.read("/probe-count")?
+        } catch {
+            std.sys.IoError { .. } => []
+        }
+        let next: Vec<u8> = current.clone()
+        next.push(120u8)
+        let _ = try {
+            std.sys.Fs.write("/probe-count", next)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        .Available
+    }
+
+    fn upscale_frame(move frame: mudae_crop.os.UpscaledFrame, denoise: u8, scale: u8, programs: [str], work_dir: str) -> mudae_crop.os.UpscaledFrame fails { mudae_crop.os.UpscaleError } {
+        let _ = denoise
+        let _ = programs
+        let _ = work_dir
+        mudae_crop.os.upscale_frame_test(move frame, scale)?
+    }
+
+    fn upscale_folder(in_dir: str, out_dir: str, denoise: u8, scale: u8, programs: [str]) -> () fails { mudae_crop.os.UpscaleError } {
+        let _ = in_dir
+        let _ = out_dir
+        let _ = denoise
+        let _ = scale
+        let _ = programs
+    }
+}
+
+test "sonda única: a segunda chamada sai do cache sem sondar de novo" {
+    provide { CountingProbeUpscaler, std.sys.MemFs } {
+        let progs: Vec<str> = ["waifu2x-ncnn-vulkan"].to_vec()
+        let (cache1, first) = mudae_crop.os.run_probe_once(mudae_crop.os.ProbeCache.new(), progs.view_of(), "/tmp")
+        assert first is .Available
+        let (cache2, second) = mudae_crop.os.run_probe_once(move cache1, progs.view_of(), "/tmp")
+        assert second is .Available
+        match cache2.state {
+            .Some(state) => assert state is .Available,
+            .None => assert false,
+        }
+        let count: Vec<u8> = std.sys.Fs.read("/probe-count")?
+        assert count.len() == 1u64
+    }
+}
+
+test "camada de teste amplia por vizinho e sonda disponível" {
+    provide { mudae_crop.os.Upscaler.Test, std.sys.MemFs } {
+        let progs: Vec<str> = ["waifu2x-ncnn-vulkan"].to_vec()
+        assert mudae_crop.os.Upscaler.probe(progs.view_of(), "/tmp") is .Available
+        let frame = mudae_crop.os.UpscaledFrame { w: 2u32, h: 2u32, pixels: [10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 255u8, 70u8, 80u8, 90u8, 255u8, 1u8, 2u8, 3u8, 255u8].to_vec() }
+        let up = mudae_crop.os.Upscaler.upscale_frame(move frame, 2u8, 4u8, progs.view_of(), "/tmp")?
+        assert up.w == 8u32 && up.h == 8u32
+        assert up.pixels[0] == 10u8 && up.pixels[3] == 255u8
+    }
+}
+
+/// `Runner` que nunca começa programa nenhum: o auxiliar não existe.
+priv layer RunnerNeverStarts: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+    }
+}
+
+test "sem auxiliar, a sonda e o quadro respondem Missing (fallback nomeado)" {
+    provide { mudae_crop.os.Upscaler.Live, RunnerNeverStarts, std.sys.MemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let progs: Vec<str> = ["/opt/mudae/waifu2x-ncnn-vulkan", "waifu2x-ncnn-vulkan"].to_vec()
+        let state = mudae_crop.os.Upscaler.probe(progs.view_of(), "/tmp")
+        assert state is .Missing
+        let frame = mudae_crop.os.UpscaledFrame { w: 4u32, h: 4u32, pixels: Vec.filled(64u64, 255u8) }
+        let missing = try {
+            let _ = mudae_crop.os.Upscaler.upscale_frame(move frame, 0u8, 2u8, progs.view_of(), "/tmp")?
+            false
+        } catch {
+            mudae_crop.os.UpscaleError.Missing => true,
+            mudae_crop.os.UpscaleError.OpacityLost | mudae_crop.os.UpscaleError.Failed { .. } | mudae_crop.os.UpscaleError.Invalid => false,
+        }
+        assert missing
+    }
+}
+
+/// `Runner` que grava cada chamada (uma linha com os argumentos) no `MemFs`
+/// e sai bem sem produzir arquivo: serve para contar execuções da pasta.
+priv layer RunnerCountingCalls: mudae_crop.os.Runner needs { std.sys.Fs } {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let log: str = program.clone()
+        for arg in args {
+            log.push(" ")
+            log.push(arg.clone())
+        }
+        log.push("\n")
+        let current: Vec<u8> = try {
+            std.sys.Fs.read("/runner-log")?
+        } catch {
+            std.sys.IoError { .. } => []
+        }
+        let next: Vec<u8> = current.clone()
+        for byte in std.bytes.of_str(log.clone()).view_of() {
+            next.push(byte)
+        }
+        let _ = try {
+            std.sys.Fs.write("/runner-log", next)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        mudae_crop.os.CmdOutcome { code: 0i64, stdout: [], stderr: [], spawn_failed: false }
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+    }
+}
+
+test "animação viva: a pasta de quadros vai numa execução só" {
+    provide { mudae_crop.os.Upscaler.Live, RunnerCountingCalls, std.sys.MemFs, std.sys.SystemProcess } {
+        let progs: Vec<str> = ["waifu2x-ncnn-vulkan"].to_vec()
+        mudae_crop.os.Upscaler.upscale_folder("/quadros/in", "/quadros/out", 3u8, 2u8, progs.view_of())?
+        let raw: Vec<u8> = std.sys.Fs.read("/runner-log")?
+        let log: str = std.text.from_utf8(raw)?
+        assert log.contains("waifu2x-ncnn-vulkan -i /quadros/in -o /quadros/out -n 3 -s 2 -t 128")
+        let lines: Vec<str> = []
+        for line in log.lines() {
+            if line.len() > 0u64 { lines.push(line.clone()) }
+        }
+        assert lines.len() == 1u64
+    }
+}
+
+test "camada de teste: pasta de quadros amplia cada PNG da pasta" {
+    provide { mudae_crop.os.Upscaler.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/qa/in")?
+        let img = image.Image { w: 2u32, h: 1u32, pixels: [255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8].to_vec() }
+        std.sys.Fs.write("/qa/in/q0.png", image.png_encode(img)?)?
+        let progs: Vec<str> = ["waifu2x-ncnn-vulkan"].to_vec()
+        mudae_crop.os.Upscaler.upscale_folder("/qa/in", "/qa/out", 0u8, 2u8, progs.view_of())?
+        let bytes: Vec<u8> = std.sys.Fs.read("/qa/out/q0.png")?
+        let decoded = image.decode(bytes.view_of(), image.Caps.default())?
+        assert decoded.w == 4u32 && decoded.h == 2u32
+    }
+}

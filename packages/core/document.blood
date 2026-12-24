@@ -300,3 +300,41 @@ pub fn Doc.output_size(doc: Doc) -> (u32, u32) {
         .Custom { w, h, .. } => (clamp_export_side(w), clamp_export_side(h)),
     }
 }
+
+/// `true` quando o waifu2x ligado em 2×/4× define o tamanho final da
+/// exportação (spec §11, issue #64): Carta e personalizado ficam
+/// desabilitados e o tamanho sai do recorte nativo multiplicado pela
+/// escala, sempre sob o teto de 4096 px da saída final.
+pub fn Doc.waifu_locks_size(doc: Doc) -> bool {
+    doc.upscale.enabled && doc.upscale.scale >= 2u8
+}
+
+/// Tamanho base (antes do waifu2x) e final de uma exportação com waifu2x
+/// (issue #64). Sem waifu2x, ou em 1×, base e final são o `output_size`
+/// corrente. Em 2×/4× a base é o recorte nativo (a saída escolhida não
+/// vale) e a final é base × escala; se passar do teto de 4096 px, a base
+/// encolhe na mesma proporção para a final caber — o teto continua
+/// valendo sobre a saída final, nunca esticando um lado só.
+pub fn Doc.waifu_sizes(doc: Doc) -> (u32, u32, u32, u32) {
+    // O chamador normaliza o `Doc` com a origem real antes (o caminho de
+    // exportação sempre o faz); aqui só a escala volta aos degraus 1/2/4.
+    let normalized = doc.upscale.scale
+    let scale = if normalized <= 1u8 { 1u32 } else if normalized <= 2u8 { 2u32 } else { 4u32 }
+    if !doc.upscale.enabled || scale == 1u32 {
+        let (w, h) = doc.output_size()
+        return (w, h, w, h)
+    }
+    let (native_w, native_h) = native_size(doc.crop.rect)
+    let (base_w, base_h) = clamp_export_size(native_w, native_h)
+    let final_w = base_w * scale
+    let final_h = base_h * scale
+    if final_w <= MAX_EXPORT_SIDE && final_h <= MAX_EXPORT_SIDE {
+        return (base_w, base_h, final_w, final_h)
+    }
+    let (fit_w, fit_h) = clamp_export_size(final_w, final_h)
+    let shrink_w = fit_w / scale
+    let shrink_h = fit_h / scale
+    let bw = if shrink_w < 1u32 { 1u32 } else { shrink_w }
+    let bh = if shrink_h < 1u32 { 1u32 } else { shrink_h }
+    (bw, bh, bw * scale, bh * scale)
+}

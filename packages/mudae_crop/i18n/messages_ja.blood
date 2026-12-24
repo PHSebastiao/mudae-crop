@@ -675,5 +675,16 @@ priv fn ja(key: Key) -> str {
         .VideoFailed => "この動画を読み取れませんでした: ファイルが破損しているか、形式がサポートされていません。",
         .VideoFpsLabel => "動画のフレームレート",
         .VideoFpsValue => "{fps} fps",
+        // --- waifu2x と結果のプレビュー (issue #64) ---
+        .WaifuPreviewButton => "結果を見る",
+        .WaifuPreviewRunning => "waifu2x で結果を生成中…",
+        .WaifuPreviewDone => "waifu2x の結果: {width}×{height}",
+        .WaifuOpacityLost => "waifu2x の出力が不透明な画像に透明度を加えました。もう一度エクスポートしてください。",
+        .WaifuHelperMissing => "waifu2x-ncnn-vulkan がアプリのフォルダにも PATH にも見つかりません。このシステム用の waifu2x をインストールするか、オフにしてください。エディターの他の機能は動作し続けます。",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "アップロードが確認できません：応答前に接続が切断されました。再送信する前に投稿を確認してください。",
+        .ChestCheckPost => "投稿を確認",
+        .ChestSensitive => "センシティブなコンテンツ",
+        .ChestConfirmNothing => "投稿「{postId}」を確認しました：新しい画像はありませんでした。まだ確認できていません。",
     }
 }

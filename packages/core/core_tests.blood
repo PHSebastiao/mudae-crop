@@ -368,3 +368,34 @@ test "modos de escala do esqueleto são copiáveis e comparáveis" {
     assert mudae_crop.core.ScaleMode.parse("fit") == .Some(fit)
     assert mudae_crop.core.ScaleMode.parse("stretch").is_none()
 }
+
+test "waifu2x 2x/4x trava o tamanho e o teto vale sobre a saída final (issue #64)" {
+    let info = mudae_crop.core.SourceInfo.still(450, 700)
+    let base = mudae_crop.core.Doc.default().normalize(info)
+    let (nat_w, nat_h) = mudae_crop.core.native_size(base.crop.rect)
+    assert !base.waifu_locks_size()
+    let (bw, bh, fw, fh) = base.waifu_sizes()
+    assert (bw, bh, fw, fh) == (nat_w, nat_h, nat_w, nat_h)
+
+    let escala2 = mudae_crop.core.Doc {
+        upscale: mudae_crop.core.Upscale { enabled: true, denoise: 3u8, scale: 2u8 },
+        out: mudae_crop.core.OutSize.Card { scale: 1u8 },
+        ..base.clone()
+    }
+    let locked = escala2.normalize(info)
+    assert locked.waifu_locks_size()
+    let (bw2, bh2, fw2, fh2) = locked.waifu_sizes()
+    assert (bw2, bh2) == (nat_w, nat_h)
+    assert (fw2, fh2) == (nat_w * 2u32, nat_h * 2u32)
+
+    let big_info = mudae_crop.core.SourceInfo.still(3000, 3000)
+    let big_base = mudae_crop.core.Doc.default().normalize(big_info)
+    let big = mudae_crop.core.Doc {
+        upscale: mudae_crop.core.Upscale { enabled: true, denoise: 0u8, scale: 4u8 },
+        ..big_base.clone()
+    }
+    let big_clean = big.normalize(big_info)
+    let (bbw, bbh, bfw, bfh) = big_clean.waifu_sizes()
+    assert bfw <= 4096u32 && bfh <= 4096u32
+    assert bfw == bbw * 4u32 && bfh == bbh * 4u32
+}

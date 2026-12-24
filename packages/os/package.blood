@@ -13,6 +13,7 @@ Package {
     test_caps: [.Env, .Fs, .Process]
     deps: [
         Dep { name: "mudae_crop.net", caps: [] },
+        Dep { name: "image", source: .Blood, caps: [] },
     ]
     ffi: Ffi {
         symbols: ["mudae_crop_os_*"]

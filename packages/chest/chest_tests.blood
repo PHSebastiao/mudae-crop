@@ -104,6 +104,16 @@ priv fn describe_error(error: ChestError) -> str {
         .Offline => "Offline",
         .Cancelled => "Cancelled",
         .Failed => "Failed",
+        .TooLarge => "TooLarge",
+        .NoFiles => "NoFiles",
+        .MalformedPost => "MalformedPost",
+        .NotAccepted => "NotAccepted",
+        .PostInvalid => "PostInvalid",
+        .PostMissing => "PostMissing",
+        .PostNoImages => "PostNoImages",
+        .PostNotYours => "PostNotYours",
+        .InvalidInput => "InvalidInput",
+        .Unconfirmed => "Unconfirmed",
     }
 }
 
@@ -288,4 +298,648 @@ test "varredura: o token não aparece em nenhuma saída" {
             .Err(_) => assert false,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Envio (issue #62): camada gravada do POST/PUT/GET de publicação
+// ---------------------------------------------------------------------------
+
+priv fn post_body_json(post_id: str, images: Vec<UploadedImage>) -> str {
+    let inner: str = ""
+    let i: u64 = 0u64
+    while i < images.len() {
+        if i > 0u64 { inner.push(",") }
+        inner.push("{\"id\":\"${images[i].image_id}\",\"link\":\"${images[i].link}\",\"position\":$i}")
+        i += 1u64
+    }
+    "{\"data\":{\"id\":\"$post_id\",\"images\":[$inner]}}"
+}
+
+priv fn count_occurrences(body: Vec<u8>, needle: str) -> u64 {
+    let needle_bytes: Vec<u8> = std.bytes.of_str(needle)
+    let count: u64 = 0u64
+    let at: u64 = 0u64
+    while at + needle_bytes.len() <= body.len() {
+        let hit: bool = true
+        let k: u64 = 0u64
+        while k < needle_bytes.len() {
+            if body[at + k] != needle_bytes[k] { hit = false }
+            k += 1u64
+        }
+        if hit {
+            count += 1u64
+            at += needle_bytes.len()
+        } else {
+            at += 1u64
+        }
+    }
+    count
+}
+
+priv fn generated_images(count: u64, first_id: u64, prefix: str) -> Vec<UploadedImage> {
+    let out: Vec<UploadedImage> = []
+    let i: u64 = 0u64
+    while i < count {
+        let n: u64 = first_id + i
+        out.push(UploadedImage { image_id: "$prefix$n", link: "https://i.imgchest.com/$prefix$n.png" })
+        i += 1u64
+    }
+    out
+}
+
+/// Respostas gravadas do envio, escolhidas pelo token (como o servidor
+/// escolheria pela credencial) e, no token Gold, pelo tamanho do pedaço.
+priv layer RecordedUploadHttp: mudae_crop.net.Http {
+    fn send(
+        req: mudae_crop.net.HttpRequest,
+        progress: mudae_crop.net.ProgressSlot,
+        stop: mudae_crop.net.CancelToken,
+    ) -> mudae_crop.net.HttpResponse fails { mudae_crop.net.HttpError } {
+        let _ = progress
+        if mudae_crop.net.CancelToken.is_cancelled(stop) {
+            fail mudae_crop.net.HttpError.Cancelled
+        }
+        let auth: str = auth_of(req)
+        let is_post: bool = req.method == "POST" && req.url.contains("/v1/post")
+        let is_get: bool = req.method == "GET" && req.url.contains("/v1/post/")
+        let is_put: bool = req.method == "PUT" && req.url.contains("/v1/file/")
+        let old_img = UploadedImage { image_id: "OLD62A", link: "https://i.imgchest.com/old.png" }
+        let new_img = UploadedImage { image_id: "IMG62A", link: "https://i.imgchest.com/img62a.png" }
+        if auth == "Bearer SEGREDO62-BOM" {
+            if is_put { return canned(200u32, "{}", .None) }
+            if is_get && req.url.contains("POST62A") {
+                return canned(200u32, post_body_json("POST62A", [old_img.clone()]), .None)
+            }
+            if is_post && req.url.contains("/add") {
+                return canned(201u32, post_body_json("POST62A", [old_img.clone(), new_img.clone()]), .None)
+            }
+            if is_post {
+                return canned(201u32, post_body_json("POST62A", [new_img.clone()]), .None)
+            }
+        }
+        if auth == "Bearer SEGREDO62-GOLD" {
+            if is_put { return canned(200u32, "{}", .None) }
+            let files: u64 = count_occurrences(req.body.clone(), "filename=")
+            if is_post && files > 20u64 {
+                return canned(400u32, "{\"error\":\"too many files for this account\"}", .None)
+            }
+            if is_post {
+                let first: u64 = if req.url.contains("/add") { 100u64 } else { 1u64 }
+                let post_id: str = if req.url.contains("/add") { "POST62G" } else { "POST62G" }
+                let imgs: Vec<UploadedImage> = generated_images(files, first, "IMG62-")
+                let all: Vec<UploadedImage> = []
+                if req.url.contains("/add") {
+                    all = generated_images(3u64, 1u64, "IMG62-")
+                    for img in imgs.view_of() { all.push(img.clone()) }
+                } else {
+                    all = imgs
+                }
+                return canned(201u32, post_body_json(post_id, all), .None)
+            }
+        }
+        if auth == "Bearer SEGREDO62-QUEDA" {
+            if is_get {
+                return canned(200u32, post_body_json("POST62A", [old_img.clone(), new_img.clone()]), .None)
+            }
+            if is_post {
+                fail mudae_crop.net.HttpError.Failed { message: "transfer closed before reply" }
+            }
+        }
+        if auth == "Bearer SEGREDO62-401" && is_post { return canned(401u32, "{}", .None) }
+        if auth == "Bearer SEGREDO62-429" && is_post { return canned(429u32, "{}", .Some("7")) }
+        if auth == "Bearer SEGREDO62-413" && is_post { return canned(413u32, "{}", .None) }
+        if auth == "Bearer SEGREDO62-503" && is_post { return canned(503u32, "{}", .None) }
+        if auth == "Bearer SEGREDO62-REDE" && is_post {
+            fail mudae_crop.net.HttpError.Unreachable { message: "could not connect" }
+        }
+        if auth == "Bearer SEGREDO62-QUEBRADO" && is_post {
+            return canned(200u32, "{\"data\":{}}", .None)
+        }
+        if is_get && req.url.contains("NOPE62") { return canned(404u32, "{}", .None) }
+        fail mudae_crop.net.HttpError.Failed { message: "no recorded response for this request" }
+    }
+}
+
+priv fn tiny_file(name: str) -> UploadFile {
+    UploadFile { name: name.clone(), content_type: "image/png", bytes: std.bytes.of_str("PNG62BYTES-$name") }
+}
+
+priv fn many_files(count: u64) -> Vec<UploadFile> {
+    let out: Vec<UploadFile> = []
+    let i: u64 = 0u64
+    while i < count {
+        out.push(tiny_file("f$i.png"))
+        i += 1u64
+    }
+    out
+}
+
+priv fn run_upload(
+    token: str,
+    files: Vec<UploadFile>,
+    opts: UploadOptions,
+    gold: Option<bool>,
+    pre_cancelled: bool,
+) -> Result<UploadOutcome, ChestError> needs { mudae_crop.net.Http } {
+    let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+    let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+    if pre_cancelled { mudae_crop.net.CancelToken.cancel(stop) }
+    let outcome: Result<UploadOutcome, ChestError> = try {
+        .Ok(upload_files(token, files, opts, gold, "/usr/bin/curl", "/tmp", slot, stop)?)
+    } catch {
+        e => .Err(e),
+    }
+    mudae_crop.net.ProgressSlot.release(move slot)
+    mudae_crop.net.CancelToken.release(move stop)
+    outcome
+}
+
+priv fn bom_opts() -> UploadOptions {
+    UploadOptions { title: "cartão · 100×200", privacy: .Hidden, sensitive: false, description: UPLOAD_CREDIT.clone(), post_id: "", known_images: [] }
+}
+
+test "multipart: campos, arquivo e fronteira conferíveis sem transporte" {
+    let body: Vec<u8> = multipart_body("cartão · 100×200", .Hidden, false, true, [tiny_file("carta.png")])
+    let text: str = std.text.from_utf8(body.clone())?
+    assert text.contains("name=\"title\"")
+    assert text.contains("cartão · 100×200")
+    assert text.contains("name=\"privacy\"")
+    assert text.contains("hidden")
+    assert text.contains("name=\"nsfw\"")
+    assert text.contains("false")
+    assert text.contains("name=\"images[]\"; filename=\"carta.png\"")
+    assert text.contains("Content-Type: image/png")
+    assert text.contains("PNG62BYTES-carta.png")
+    assert text.contains("--$MULTIPART_BOUNDARY--")
+    let body_ns: Vec<u8> = multipart_body("t", .Public, true, true, [tiny_file("a.png")])
+    let text_ns: str = std.text.from_utf8(body_ns)?
+    assert text_ns.contains("public")
+    assert text_ns.contains("true")
+    let body_add: Vec<u8> = multipart_body("t", .Hidden, false, false, [tiny_file("a.png")])
+    let text_add: str = std.text.from_utf8(body_add)?
+    assert !text_add.contains("name=\"title\"")
+}
+
+test "pedidos de envio: URLs, crédito codificado e recusas antes do envio" {
+    match upload_request("SEGREDO62-BOM", bom_opts(), [tiny_file("a.png")], "/usr/bin/curl", "/tmp") {
+        .Ok(req) => {
+            assert req.method == "POST"
+            assert req.url == "https://api.imgchest.com/v1/post"
+            assert !req.url.contains("SEGREDO62")
+            assert req.max_bytes == POST_MAX_BYTES
+        },
+        .Err(_) => assert false,
+    }
+    let app_opts: UploadOptions = bom_opts()
+    app_opts.post_id = "POST62A"
+    match upload_request("SEGREDO62-BOM", app_opts, [tiny_file("a.png")], "", "") {
+        .Ok(req) => assert req.url == "https://api.imgchest.com/v1/post/POST62A/add",
+        .Err(_) => assert false,
+    }
+    let bad_opts: UploadOptions = bom_opts()
+    bad_opts.post_id = "id com espaço!"
+    match upload_request("SEGREDO62-BOM", bad_opts, [tiny_file("a.png")], "", "") {
+        .Err(error) => assert error is .PostInvalid,
+        .Ok(_) => assert false,
+    }
+    match upload_request("SEGREDO62-BOM", bom_opts(), [UploadFile { name: "a\"b.png", content_type: "image/png", bytes: [1u8] }], "", "") {
+        .Err(error) => assert error is .InvalidInput,
+        .Ok(_) => assert false,
+    }
+    match describe_request("SEGREDO62-BOM", "IMG62A", "Cropped with [Mudae Crop](https://example.com/)", "/usr/bin/curl", "/tmp") {
+        .Ok(req) => {
+            assert req.method == "PUT"
+            assert req.url == "https://api.imgchest.com/v1/file/IMG62A"
+            let text: str = std.text.from_utf8(req.body.clone())?
+            assert text.starts_with("description=Cropped+with+")
+            assert text.contains("%5BMudae")
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "parse_post separa as imagens novas das conhecidas, na ordem dela" {
+    let body: str = "{\"data\":{\"id\":\"POST62A\",\"images\":[{\"id\":\"IMG2\",\"link\":\"https://i.imgchest.com/2.png\",\"position\":5},{\"id\":\"IMG1\",\"link\":\"https://i.imgchest.com/1.png\",\"position\":1},{\"id\":\"IMGX\",\"link\":\"https://example.com/x.png\"}]}}"
+    match parse_post(std.bytes.of_str(body), .None) {
+        .Some(info) => {
+            assert info.post_id == "POST62A"
+            assert info.images.len() == 2u64
+            assert info.images[0u64].image_id == "IMG1"
+            assert info.images[1u64].image_id == "IMG2"
+        },
+        .None => assert false,
+    }
+    match parse_post(std.bytes.of_str(body), .Some(["IMG1"])) {
+        .Some(info) => {
+            assert info.images.len() == 1u64
+            assert info.images[0u64].image_id == "IMG2"
+        },
+        .None => assert false,
+    }
+    match parse_post(std.bytes.of_str(body), .Some(["IMG1", "IMG2"])) {
+        .Some(_) => assert false,
+        .None => assert true,
+    }
+    assert parse_post(std.bytes.of_str("{\"data\":{}}"), .None) is .None
+    assert is_post_id("AbC123")
+    assert !is_post_id("")
+    assert !is_post_id("tem espaço")
+    assert !is_post_id("x________________constanttoo __________________long")
+    assert is_imgchest_link("https://imgchest.com/p/x")
+    assert is_imgchest_link("https://i.imgchest.com/x.png")
+    assert !is_imgchest_link("http://i.imgchest.com/x.png")
+    assert !is_imgchest_link("https://imgchest.com.evil.com/x")
+}
+
+test "envio gravado: criar com crédito e somar a uma publicação existente" {
+    provide { RecordedUploadHttp } {
+        match run_upload("SEGREDO62-BOM", [tiny_file("carta.png")], bom_opts(), .None, false) {
+            .Ok(done) => {
+                assert done.post_id == "POST62A"
+                assert done.images.len() == 1u64
+                assert done.images[0u64].image_id == "IMG62A"
+                assert done.images[0u64].link == "https://i.imgchest.com/img62a.png"
+                assert done.described
+                assert !done.demoted
+            },
+            .Err(_) => assert false,
+        }
+        let no_credit: UploadOptions = bom_opts()
+        no_credit.description = ""
+        match run_upload("SEGREDO62-BOM", [tiny_file("carta.png")], no_credit, .None, false) {
+            .Ok(done) => assert !done.described,
+            .Err(_) => assert false,
+        }
+        let app_opts: UploadOptions = bom_opts()
+        app_opts.post_id = "POST62A"
+        app_opts.description = ""
+        match run_upload("SEGREDO62-BOM", [tiny_file("carta.png")], app_opts, .None, false) {
+            .Ok(done) => {
+                assert done.post_id == "POST62A"
+                assert done.images.len() == 1u64
+                assert done.images[0u64].image_id == "IMG62A"
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "roteiro de falhas do envio: 401, 429, offline, queda, 413, 503, torto, cancelar" {
+    provide { RecordedUploadHttp } {
+        let tokens: [str; 7] = ["SEGREDO62-401", "SEGREDO62-413", "SEGREDO62-503", "SEGREDO62-REDE", "SEGREDO62-QUEDA", "SEGREDO62-QUEBRADO", "SEGREDO62-NÃO-GRAVADO"]
+        let wants: [ChestError; 7] = [.Unauthorized, .TooLarge, .ServerFailure { status: 503u32 }, .Offline, .Unconfirmed, .MalformedPost, .Unconfirmed]
+        let case_i: u64 = 0u64
+        while case_i < 7u64 {
+            let token: str = tokens[case_i].clone()
+            let want: ChestError = wants[case_i]
+            match run_upload(token, [tiny_file("a.png")], bom_opts(), .None, false) {
+                .Err(error) => {
+                    assert error == want
+                    assert !describe_error(error).contains(token)
+                },
+                .Ok(_) => assert false,
+            }
+            case_i += 1u64
+        }
+        match run_upload("SEGREDO62-429", [tiny_file("a.png")], bom_opts(), .None, false) {
+            .Err(error) => match error {
+                .RateLimited { seconds } => assert seconds == 7u64,
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        match run_upload("SEGREDO62-BOM", [tiny_file("a.png")], bom_opts(), .None, true) {
+            .Err(error) => assert error is .Cancelled,
+            .Ok(_) => assert false,
+        }
+        let app_opts: UploadOptions = bom_opts()
+        app_opts.post_id = "NOPE62"
+        match run_upload("SEGREDO62-BOM", [tiny_file("a.png")], app_opts, .None, false) {
+            .Err(error) => assert error is .PostMissing,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "limites antes do pedido: 20 MB por arquivo e nenhum arquivo" {
+    provide { RecordedUploadHttp } {
+        match run_upload("SEGREDO62-BOM", [], bom_opts(), .None, false) {
+            .Err(error) => assert error is .NoFiles,
+            .Ok(_) => assert false,
+        }
+        let big: UploadFile = UploadFile {
+            name: "grande.png",
+            content_type: "image/png",
+            bytes: std.bytes.Bytes.into_vec(std.bytes.Bytes.zeroed(MAX_UPLOAD_BYTES + 1u64)),
+        }
+        match run_upload("SEGREDO62-BOM", [big], bom_opts(), .None, false) {
+            .Err(error) => assert error is .TooLarge,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "pedaço Gold recusado volta para 20; conta comum fatia desde o início" {
+    provide { RecordedUploadHttp } {
+        match run_upload("SEGREDO62-GOLD", many_files(25u64), bom_opts(), .Some(true), false) {
+            .Ok(done) => {
+                assert done.images.len() == 25u64
+                assert done.demoted
+                assert done.post_id == "POST62G"
+            },
+            .Err(_) => assert false,
+        }
+        match run_upload("SEGREDO62-GOLD", many_files(25u64), bom_opts(), .None, false) {
+            .Ok(done) => {
+                assert done.images.len() == 25u64
+                assert !done.demoted
+            },
+            .Err(_) => assert false,
+        }
+        assert chunk_size_for(.Some(true)) == 200u64
+        assert chunk_size_for(.None) == 20u64
+        assert should_demote(200u64, .ServerFailure { status: 400u32 })
+        assert !should_demote(200u64, .ServerFailure { status: 404u32 })
+        assert !should_demote(20u64, .ServerFailure { status: 400u32 })
+        assert !should_demote(200u64, .Unconfirmed)
+        assert may_resend_safely(.ServerFailure { status: 400u32 })
+        assert !may_resend_safely(.Unconfirmed)
+    }
+}
+
+test "queda no meio: não confirmado, sem reenvio, e a conferência resolve" {
+    provide { RecordedUploadHttp } {
+        let app_opts: UploadOptions = bom_opts()
+        app_opts.post_id = "POST62A"
+        app_opts.known_images = ["OLD62A"]
+        app_opts.description = ""
+        let block: UploadBlock = UploadBlock.new("POST62A")
+        assert UploadBlock.begin_prepare(mut block)
+        assert UploadBlock.begin_send(mut block)
+        match run_upload("SEGREDO62-QUEDA", [tiny_file("a.png")], app_opts, .None, false) {
+            .Err(error) => {
+                assert error is .Unconfirmed
+                assert UploadBlock.apply_result(mut block, .Err(error))
+            },
+            .Ok(_) => assert false,
+        }
+        assert block.state is .Unconfirmed
+        assert UploadBlock.needs_confirm(block.clone())
+        assert !UploadBlock.can_retry(block.clone())
+        // A regra de ouro: do não confirmado não se sai por preparo/envio.
+        assert !UploadBlock.begin_prepare(mut block.clone())
+        assert !UploadBlock.begin_send(mut block.clone())
+        // A conferência lê a publicação e encontra só a imagem nova.
+        let slot: mudae_crop.net.ProgressSlot = mudae_crop.net.ProgressSlot.new()
+        let stop: mudae_crop.net.CancelToken = mudae_crop.net.CancelToken.new()
+        let found_result: Result<Option<PostInfo>, ChestError> = try {
+            .Ok(confirm_post("SEGREDO62-QUEDA", "POST62A", ["OLD62A"], "/usr/bin/curl", "/tmp", slot, stop)?)
+        } catch {
+            e => .Err(e),
+        }
+        let found: Option<PostInfo> = match found_result {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                .None
+            },
+        }
+        let nothing_result: Result<Option<PostInfo>, ChestError> = try {
+            .Ok(confirm_post("SEGREDO62-QUEDA", "POST62A", ["OLD62A", "IMG62A"], "/usr/bin/curl", "/tmp", slot, stop)?)
+        } catch {
+            e => .Err(e),
+        }
+        let nothing: Option<PostInfo> = match nothing_result {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                .None
+            },
+        }
+        mudae_crop.net.ProgressSlot.release(move slot)
+        mudae_crop.net.CancelToken.release(move stop)
+        assert nothing is .None
+        match found {
+            .Some(info) => {
+                assert info.images.len() == 1u64
+                assert UploadBlock.mark_uploaded(mut block, info.post_id.clone(), info.images.clone(), false)
+                assert block.state is .Uploaded
+                assert block.images.len() == 1u64
+                assert block.images[0u64].link == "https://i.imgchest.com/img62a.png"
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "máquina de estados: transições, cancelamento no meio e falha isolada no lote" {
+    let block: UploadBlock = UploadBlock.new("")
+    assert block.state is .Queued
+    assert !UploadBlock.begin_send(mut block.clone())
+    assert !UploadBlock.mark_unconfirmed(mut block.clone(), .Unconfirmed)
+    assert UploadBlock.begin_prepare(mut block)
+    assert !UploadBlock.mark_unconfirmed(mut block.clone(), .Unconfirmed)
+    assert UploadBlock.begin_send(mut block)
+    assert UploadBlock.mark_failed(mut block, .RateLimited { seconds: 9u64 })
+    assert block.state is .Failed
+    assert block.retry_after == 9u64
+    assert UploadBlock.can_retry(block.clone())
+    assert UploadBlock.begin_prepare(mut block)
+    assert UploadBlock.begin_send(mut block)
+    assert UploadBlock.mark_cancelled(mut block)
+    assert block.state is .Cancelled
+    assert UploadBlock.begin_prepare(mut block)
+    let ok = UploadOutcome {
+        post_id: "POST62A",
+        images: [UploadedImage { image_id: "IMG62A", link: "https://i.imgchest.com/img62a.png" }],
+        known_images: ["IMG62A"],
+        described: false,
+        demoted: false,
+    }
+    let b2: UploadBlock = UploadBlock.new("")
+    let _ = UploadBlock.begin_prepare(mut b2)
+    let _ = UploadBlock.begin_send(mut b2)
+    assert UploadBlock.apply_result(mut b2, .Ok(ok.clone()))
+    assert b2.state is .Uploaded
+    assert !UploadBlock.begin_prepare(mut b2.clone())
+    // Falha isolada: o bloco do meio falha e os vizinhos guardam o seu.
+    let blocks: Vec<UploadBlock> = []
+    let results: Vec<Result<UploadOutcome, ChestError>> = []
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let one: UploadBlock = UploadBlock.new("")
+        let _ = UploadBlock.begin_prepare(mut one)
+        let _ = UploadBlock.begin_send(mut one)
+        blocks.push(one)
+        i += 1u64
+    }
+    results.push(.Ok(ok.clone()))
+    results.push(.Err(.Offline))
+    results.push(.Ok(ok.clone()))
+    let done: Vec<UploadBlock> = apply_batch_results(move blocks, move results)
+    assert done.len() == 3u64
+    assert done[0u64].state is .Uploaded
+    assert done[1u64].state is .Failed
+    assert done[2u64].state is .Uploaded
+    assert done[0u64].images.len() == 1u64
+    assert done[2u64].images.len() == 1u64
+}
+
+// --- Verificação de modelo sobre a máquina (molde de history_tests) ---------
+
+@derive(Copy, Eq, Show)
+pub enum UploadAct {
+    Prepare
+    Send
+    Succeed
+    Fail
+    RateLimit
+    Drop
+    Cancel
+    ConfirmRetry
+}
+
+@derive(Eq)
+pub struct UploadModelState {
+    pub block: UploadBlock
+    pub bad: bool
+}
+
+impl std.Hash for UploadModelState {
+    fn hash(s: Self) -> u64 {
+        let h: u64 = std.hash.FNV_BASIS ^ upload_state_code(s.block.state)
+        h = (h ^ s.block.post_id.len()).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ s.block.images.len()).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ s.block.retry_after).wrapping_mul(std.hash.FNV_PRIME)
+        if s.bad { h = h ^ 1u64 }
+        h
+    }
+}
+
+priv fn upload_state_code(state: UploadState) -> u64 {
+    match state {
+        .Queued => 0u64,
+        .Preparing => 1u64,
+        .Sending => 2u64,
+        .Uploaded => 3u64,
+        .Failed => 4u64,
+        .Cancelled => 5u64,
+        .Unconfirmed => 6u64,
+    }
+}
+
+impl verify.Model<UploadModelState, UploadAct> for UploadBlock {
+    fn init(m: Self, mut out: Vec<UploadModelState>) {
+        out.push(UploadModelState { block: m.clone(), bad: false })
+    }
+
+    fn actions(m: Self, s: UploadModelState, mut out: Vec<UploadAct>) {
+        let _ = m
+        out.push(.Prepare)
+        out.push(.Send)
+        out.push(.Succeed)
+        out.push(.Fail)
+        out.push(.RateLimit)
+        out.push(.Drop)
+        out.push(.Cancel)
+        out.push(.ConfirmRetry)
+        let _ = s
+    }
+
+    fn step(m: Self, s: UploadModelState, a: UploadAct) -> Option<UploadModelState> {
+        let _ = m
+        let was_unconfirmed: bool = s.block.state is .Unconfirmed
+        let block: UploadBlock = s.block.clone()
+        match a {
+            .Prepare => { let _ = UploadBlock.begin_prepare(mut block); },
+            .Send => { let _ = UploadBlock.begin_send(mut block); },
+            .Succeed => {
+                let img = UploadedImage { image_id: "IMG62A", link: "https://i.imgchest.com/img62a.png" }
+                let _ = UploadBlock.mark_uploaded(mut block, "POST62A", [img], false);
+            },
+            .Fail => { let _ = UploadBlock.mark_failed(mut block, .Offline); },
+            .RateLimit => { let _ = UploadBlock.mark_failed(mut block, .RateLimited { seconds: 3u64 }); },
+            .Drop => { let _ = UploadBlock.mark_unconfirmed(mut block, .Unconfirmed); },
+            .Cancel => { let _ = UploadBlock.mark_cancelled(mut block); },
+            .ConfirmRetry => {
+                // Reenvio a partir do não confirmado é a violação da regra
+                // de ouro: se acontecer, o estado muda e o modelo acusa.
+                let _ = UploadBlock.begin_prepare(mut block);
+                let _ = UploadBlock.begin_send(mut block);
+            },
+        }
+        // Sair do não confirmado resolvendo pela leitura (Succeed) é o
+        // caminho legítimo; sair por preparo/envio é reenviar sozinho.
+        let resent: bool = (a is .Prepare | .Send | .ConfirmRetry) && !(block.state is .Unconfirmed)
+        let bad_now = s.bad || (was_unconfirmed && resent)
+        .Some(UploadModelState { block, bad: bad_now })
+    }
+
+    fn check(_m: Self, s: UploadModelState, mut broken: Vec<verify.FailureId>) {
+        if s.bad {
+            broken.push(verify.FailureId.invariant("golden", verify.FailureKind.Custom("resent_unconfirmed")))
+        }
+        match s.block.state {
+            .Uploaded => {
+                if s.block.post_id.len() == 0u64 || s.block.images.len() == 0u64 {
+                    broken.push(verify.FailureId.invariant("uploaded", verify.FailureKind.Custom("uploaded_without_link")))
+                }
+            },
+            .Unconfirmed => {
+                if !UploadBlock.needs_confirm(s.block.clone()) || UploadBlock.can_retry(s.block.clone()) {
+                    broken.push(verify.FailureId.invariant("unconfirmed", verify.FailureKind.Custom("unconfirmed_retryable")))
+                }
+            },
+            .Failed => {
+                if s.block.error is .None {
+                    broken.push(verify.FailureId.invariant("failed", verify.FailureKind.Custom("failed_without_error")))
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+impl verify.Named<UploadAct> for UploadBlock {
+    fn action_name(_m: Self, a: UploadAct) -> str {
+        match a {
+            .Prepare => "prepare",
+            .Send => "send",
+            .Succeed => "succeed",
+            .Fail => "fail",
+            .RateLimit => "rate_limit",
+            .Drop => "drop",
+            .Cancel => "cancel",
+            .ConfirmRetry => "confirm_retry",
+        }
+    }
+}
+
+test "verificação de modelo sobre a máquina de envio com queda e cancelamento" {
+    let small = verify.spec<UploadBlock, UploadModelState, UploadAct>(UploadBlock.new(""))
+        .try_explore(.{ name: "upload_small", max_states: .Some(20_000u64), max_depth: .Some(8u64) })
+    assert small.verdict is .Proved { .. }
+    let saw_unconfirmed: bool = false
+    let saw_uploaded: bool = false
+    let i: u64 = 0u64
+    while i < small.space.states_len() {
+        match small.space.get_cloned(i) {
+            .Some(st) => {
+                if st.block.state is .Unconfirmed { saw_unconfirmed = true }
+                if st.block.state is .Uploaded { saw_uploaded = true }
+            },
+            .None => (),
+        }
+        i += 1u64
+    }
+    assert saw_unconfirmed && saw_uploaded
+    let proof = verify.spec<UploadBlock, UploadModelState, UploadAct>(UploadBlock.new("POST62A"))
+        .try_campaign(.{
+            name: "upload_campaign",
+            seed: 62u64,
+            trials: 96u64,
+            max_steps: 40u64,
+            shrink_replays: 96u64,
+        })
+    proof.assert_ok()
 }
