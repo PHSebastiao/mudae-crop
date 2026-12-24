@@ -733,5 +733,7 @@ priv fn zh_hans(key: Key) -> str {
         .TourPathBody => "粘贴链接或输入本地路径并按“打开”，图像就会进入画板。Ctrl+O 打开对话框，Ctrl+V 粘贴。",
         .TourBoardTitle => "画板",
         .TourBoardBody => "每张打开的图像都会变成一个图块。Ctrl+Tab 可切换，Ctrl+0 可适配全部，Delete 可移除当前图块。",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} 个文件",
     }
 }

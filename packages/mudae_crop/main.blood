@@ -570,6 +570,7 @@ pub fn main() -> u8 {
             mudae_crop.os.Dialogs.Live,
             mudae_crop.os.Clip.Live,
             mudae_crop.os.Shelf.Live,
+            mudae_crop.os.FileDrop.Live,
             std.sys.Clock.Live,
             mudae_crop.os.Http.Live,
             mudae_crop.os.Upscaler.Live,

@@ -737,6 +737,8 @@ pub enum Key {
     ExportAllMissing,
     // --- lote de importação (issue #56) ---
     BatchCancelImports,
+    // --- arrastar arquivos (issue #59) ---
+    DropFilesCount,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1473,5 +1475,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TourPathBody)
     keys.push(Key.TourBoardTitle)
     keys.push(Key.TourBoardBody)
+    // --- arrastar arquivos (issue #59) ---
+    keys.push(Key.DropFilesCount)
     keys
 }

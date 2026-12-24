@@ -733,5 +733,7 @@ priv fn en(key: Key) -> str {
         .TourPathBody => "Paste a link or type a local path and press Open — the image lands on the board. Ctrl+O opens the dialog and Ctrl+V pastes.",
         .TourBoardTitle => "The board",
         .TourBoardBody => "Every opened image becomes a tile. Ctrl+Tab switches between them, Ctrl+0 fits them all and Delete removes the active one.",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} file(s)",
     }
 }

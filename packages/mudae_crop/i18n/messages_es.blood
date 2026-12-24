@@ -733,5 +733,7 @@ priv fn es(key: Key) -> str {
         .TourPathBody => "Pega un enlace o escribe una ruta local y pulsa Abrir: la imagen llega al tablero. Ctrl+O abre el diálogo y Ctrl+V pega.",
         .TourBoardTitle => "El tablero",
         .TourBoardBody => "Cada imagen abierta se convierte en una ficha. Ctrl+Tab cambia entre ellas, Ctrl+0 las ajusta todas y Supr quita la activa.",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} archivo(s)",
     }
 }

@@ -1,0 +1,203 @@
+/// `FileDrop`: arquivos arrastados sobre a janela (O2, issue #59).
+///
+/// Contrato (spec §4, serviço `FileDrop`, camada de teste "fila manual"):
+///
+/// - `Enter { count }` — o arraste entrou na janela com `count` itens
+///   (`DragOver` com contagem nova repete este evento; a contagem não muda
+///   durante um arraste, então na prática ele chega uma vez);
+/// - `Leave` — o arraste saiu sem soltar;
+/// - `Drop { paths }` — o botão foi solto: os caminhos completos, na ordem
+///   entregue pelo Windows.
+///
+/// Camada viva: Windows em C pequeno (`native/mudae_crop_filedrop.c`, molde
+/// do portão G4, issue #32) com alvo OLE `IDropTarget` registrado na janela
+/// do Blood (`RegisterDragDrop` no `attach`, `RevokeDragDrop` no `detach`).
+/// Cada evento entra numa fila C protegida por SRWLOCK; o C acorda a janela
+/// com `PostMessageW(hwnd, WM_APP + 1)` — o mesmo sinal de wake que o
+/// `blood_ui_post_event` do shell usa por dentro, sem que este pacote
+/// dependa do símbolo da `ui` (o G4 provou esse aviso assim). O laço da
+/// janela drena a fila chamando `poll_event` a cada volta: o `PostMessage`
+/// interrompe a espera longa do `poll_window` e o wake se consome sozinho
+/// no `WndProc`, sem virar evento de entrada.
+///
+/// UIPI (registrado para quem for depurar "arrasto e nada acontece"): um app
+/// rodando elevado NÃO recebe o arraste do Explorer comum, e vice-versa —
+/// o Windows bloqueia OLE drag-drop entre níveis de integridade. O app deve
+/// rodar não elevado (como o original); `ChangeWindowMessageFilterEx`
+/// cobriria `WM_DROPFILES`, mas não o OLE, e por isso não entra aqui.
+///
+/// Linux: continua fora da v1 (spec §2/§12) — `attach` responde
+/// `Unsupported` e `poll_event` responde `None`; sem C novo deste lado.
+///
+/// Payload hostil: contagem e tamanhos têm teto nos dois lados (C:
+/// `MDROP_MAX_PATHS` itens e o buffer de 64 KiB do `poll`; aqui:
+/// `DROP_MAX_PATHS` e a decodificação que recusa o evento inteiro quando o
+/// formato não bate). Um `Drop` inválido é ignorado, nunca derruba o app;
+/// caminho que não lê vira o bloco de erro `ReadFailed` da importação, como
+/// qualquer outro arquivo ruim do lote.
+namespace mudae_crop.os
+
+/// Erro de registrar/remover o alvo de drop.
+@derive(Copy, Eq, Show)
+pub enum FileDropError {
+    /// A plataforma não tem o serviço (Linux na v1).
+    Unsupported
+    /// O host recusou (sem janela achada, COM indisponível, já registrado…).
+    Failed
+}
+
+/// Um evento do arraste sobre a janela, na ordem em que o Windows o entregou.
+pub enum DropEvent {
+    Enter { count: u64 }
+    Leave
+    Drop { paths: Vec<str> }
+}
+
+/// Serviço de arquivos soltos na janela. `attach` registra o alvo na janela
+/// do Blood (thread da UI, chamada uma vez na abertura); `detach` revoga e
+/// limpa a fila (chamado no fechamento). `poll_event` drena um evento por
+/// chamada, `None` quando a fila está vazia — quem chama é o laço da janela,
+/// na thread da UI, então não há corrida com a tela.
+pub service FileDrop {
+    fn attach() -> () fails { FileDropError }
+    fn detach() -> ()
+    fn poll_event() -> Option<DropEvent>
+}
+
+/// Teto de caminhos aceitos num único drop, dos dois lados da fronteira FFI
+/// (o C usa o mesmo número em `MDROP_MAX_PATHS`).
+pub const DROP_MAX_PATHS: u64 = 256u64
+
+/// Buffer do `poll` FFI: um evento codificado em linhas UTF-8 cabe nele ou o
+/// evento é descartado inteiro no C (nunca pela metade).
+pub const DROP_BUFFER_CAP: u64 = 65536u64
+
+/// Fila manual de eventos: a camada de teste do serviço (spec §4). Quem
+/// testa alimenta a fila e drena com `pop_drop_event`, exercitando o mesmo
+/// caminho de estado que a camada viva alimenta a partir do C, sem janela.
+pub struct ManualDropQueue {
+    pub events: Vec<DropEvent>
+    pub head: u64
+}
+
+pub fn ManualDropQueue.new() -> ManualDropQueue {
+    ManualDropQueue { events: [], head: 0u64 }
+}
+
+pub fn push_drop_event(mut q: ManualDropQueue, move event: DropEvent) {
+    q.events.push(move event)
+}
+
+pub fn pop_drop_event(mut q: ManualDropQueue) -> Option<DropEvent> {
+    if q.head >= q.events.len() { return .None }
+    let event: DropEvent = q.events[q.head].clone()
+    q.head += 1u64
+    .Some(event)
+}
+
+pub fn drop_queue_pending(q: ManualDropQueue) -> u64 {
+    if q.head >= q.events.len() { 0u64 } else { q.events.len() - q.head }
+}
+
+/// Limpa um payload de drop antes de ele virar importação: apara cada
+/// caminho, joga fora os vazios (payload inválido não derruba o app) e
+/// corta no teto `DROP_MAX_PATHS`, na ordem entregue.
+pub fn sanitize_drop_paths(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in paths.view_of() {
+        if out.len() >= DROP_MAX_PATHS { break }
+        let trimmed = path.trim()
+        if !trimmed.is_empty() { out.push(trimmed.clone()) }
+    }
+    out
+}
+
+priv fn parse_count_after(line: str, prefix: str) -> Option<u64> {
+    if !line.starts_with(prefix) { return .None }
+    let tail: str = line[prefix.len()..line.len()].clone()
+    let value: Option<u64> = try {
+        .Some(std.text.parse_u64(tail)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+    match value {
+        .Some(count) => {
+            if count > 1000000u64 { .None } else { .Some(count) }
+        },
+        .None => .None,
+    }
+}
+
+/// Decodifica um evento do `poll` FFI: o C escreve um evento por chamada em
+/// linhas UTF-8 — `enter <n>`, `leave` ou `drop <n>` seguido dos `n`
+/// caminhos, um por linha (nome de arquivo válido no Windows nunca tem
+/// quebra de linha, então a linha é fronteira segura). Qualquer desvio do
+/// formato — cabeçalho desconhecido, contagem que não bate, número que não
+/// parseia — recusa o evento inteiro (`None`): payload inválido se ignora.
+pub fn decode_drop_event(text: str) -> Option<DropEvent> {
+    let header: str = ""
+    let paths: Vec<str> = []
+    let seen = false
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if !seen {
+            header = line.clone()
+            seen = true
+        } else if !line.is_empty() {
+            paths.push(line.clone())
+        }
+    }
+    if !seen { return .None }
+    if header == "leave" { return .Some(.Leave) }
+    match parse_count_after(header, "enter ") {
+        .Some(count) => return .Some(.Enter { count }),
+        .None => {}
+    }
+    match parse_count_after(header, "drop ") {
+        .Some(count) => {
+            if paths.len() != count { return .None }
+            if count > DROP_MAX_PATHS { return .None }
+            .Some(.Drop { paths })
+        },
+        .None => .None,
+    }
+}
+
+/// Camada viva do `FileDrop`: delega ao C (`Native`). No Linux o C responde
+/// `-2` e este lado vira `Unsupported`/`None` sem tocar em janela nenhuma.
+pub layer FileDrop.Live: FileDrop needs { Native } {
+    fn attach() -> () fails { FileDropError } {
+        let rc: i32 = Native.filedrop_register()
+        if rc == 0 { return }
+        if rc == -2 { fail .Unsupported }
+        fail .Failed
+    }
+
+    fn detach() -> () {
+        let _ = Native.filedrop_unregister()
+    }
+
+    fn poll_event() -> Option<DropEvent> {
+        if is_linux() { return .None }
+        // Pergunta barata antes do buffer: sem evento pendente (o caso
+        // comum, a cada volta do laço) nada se aloca.
+        let kind: i32 = Native.filedrop_pending()
+        if kind == 0 { return .None }
+        let raw = std.bytes.Bytes.zeroed(DROP_BUFFER_CAP)
+        let dst: [u8] = raw.slice_mut(0u64, DROP_BUFFER_CAP)
+        let rc: i32 = Native.filedrop_poll(mut dst)
+        if rc <= 0 { return .None }
+        let len: u64 = rc.to_u64()
+        if len > DROP_BUFFER_CAP { return .None }
+        let text: Option<str> = try {
+            .Some(std.bytes.Bytes.to_str_range(raw, 0u64, len)?)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+        match text {
+            .Some(value) => decode_drop_event(value),
+            .None => .None,
+        }
+    }
+}

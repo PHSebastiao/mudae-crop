@@ -733,5 +733,7 @@ priv fn ja(key: Key) -> str {
         .TourPathBody => "リンクを貼り付けるかローカルパスを入力して「開く」を押すと、画像がボードに入ります。Ctrl+O でダイアログ、Ctrl+V で貼り付けします。",
         .TourBoardTitle => "ボード",
         .TourBoardBody => "開いた画像はすべてタイルになります。Ctrl+Tab で切り替え、Ctrl+0 で全体を表示し、Delete でアクティブなタイルを取り除きます。",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} 件のファイル",
     }
 }

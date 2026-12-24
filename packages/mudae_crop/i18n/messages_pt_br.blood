@@ -733,5 +733,7 @@ priv fn pt_br(key: Key) -> str {
         .TourPathBody => "Cole um link ou digite um caminho local e aperte Abrir — a imagem entra na prancheta. Ctrl+O abre o diálogo e Ctrl+V cola.",
         .TourBoardTitle => "A prancheta",
         .TourBoardBody => "Cada imagem aberta vira um bloco. Ctrl+Tab troca entre eles, Ctrl+0 enquadra todos e Delete remove o ativo.",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} arquivo(s)",
     }
 }

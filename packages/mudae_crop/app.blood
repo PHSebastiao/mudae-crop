@@ -522,6 +522,11 @@ pub struct State {
     /// `run()` preenche com `mudae_crop.os.supports_file_drop()`; o padrão
     /// aqui é o histórico (Windows), para os testes sem janela.
     pub drop_supported: bool
+    /// Arraste por cima da janela (issue #59): quantos itens o alvo OLE
+    /// anunciou ao entrar (`Enter`), 0 quando nenhum arraste está por cima.
+    /// Só a contagem: arrastar sem soltar não aloca bloco nem textura
+    /// nenhuma — os caminhos só existem no `Drop`.
+    pub drag_count: u64
     /// Mostrar as limitações de plataforma do Linux na tela vazia. O
     /// `run()` liga quando está no Linux sob Wayland (issue #44).
     pub show_limitations: bool
@@ -624,6 +629,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         depot: mudae_crop.core.MemoryDepot.new(1_000_000_000u64),
         retired: [],
         drop_supported: true,
+        drag_count: 0u64,
         show_limitations: false,
         pal: mudae_crop.panels.PalettePanel.new(),
         pal_snapshot: .None,
@@ -2482,6 +2488,52 @@ pub fn begin_import_link(mut s: State, move url: str) -> u64 {
     append_tile(mut s, move tile)
     reset_panels(mut s)
     ticket.generation
+}
+
+/// Algum arraste paira sobre a janela agora (contorno violeta + contagem)?
+pub fn drag_active(s: State) -> bool {
+    s.drag_count > 0u64
+}
+
+/// Aplica um evento do `os.FileDrop` ao estado (issue #59). `Enter`/`Leave`
+/// só mexem na contagem do destaque — nada é lido, decodificado nem
+/// texturizado enquanto o botão não solta. O `Drop` limpa o destaque e
+/// entra pelo mesmo caminho do lote da #56 que o diálogo de abrir usa:
+/// um arquivo só somando segue o passo `Add` de sempre; vários de uma vez
+/// — ou qualquer quantidade no modo substituir — entram como lote (um
+/// passo só no histórico, somando ou substituindo conforme `import_mode`).
+/// Payload que não sobra nada depois da limpeza é ignorado sem derrubar o
+/// app. Devolve se o estado mudou (para o laço repintar).
+pub fn apply_drop_event(mut s: State, move event: mudae_crop.os.DropEvent) -> bool {
+    if !s.drop_supported {
+        return false
+    }
+    match event {
+        .Enter { count } => {
+            let changed = s.drag_count != count
+            s.drag_count = count
+            changed
+        },
+        .Leave => {
+            let changed = s.drag_count != 0u64
+            s.drag_count = 0u64
+            changed
+        },
+        .Drop { paths } => {
+            let was_dragging = s.drag_count != 0u64
+            s.drag_count = 0u64
+            let clean = mudae_crop.os.sanitize_drop_paths(paths)
+            if clean.is_empty() {
+                return was_dragging
+            }
+            if clean.len() == 1u64 && s.import_mode is .Append {
+                let _ = begin_import_path(mut s, clean[0u64].clone())
+            } else {
+                let _ = begin_import_paths(mut s, clean, s.import_mode)
+            }
+            true
+        },
+    }
 }
 
 /// Alterna o modo de importação (O8): somar à prancheta ou substituí-la
@@ -5227,8 +5279,20 @@ priv fn draw_left_icons(s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    // Arraste por cima (issue #59, spec §12): contorno violeta na janela
+    // inteira (a raiz preenche a janela) enquanto o OLE anunciar itens.
+    let drag_now: bool = s.drag_count > 0u64
     let root_style = v.style(ui.Style {
         bg: .Some(mudae_crop.theme.bg())
+        border_w: if drag_now { 3.0 } else { 0.0 }
+        border: if drag_now { .Some(mudae_crop.theme.focus()) } else { .None }
+    })
+    let drop_style = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(mudae_crop.theme.bg(), mudae_crop.theme.focus(), 0.18))
+    })
+    let drop_text_style = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(mudae_crop.theme.text())
     })
     let field_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
@@ -5332,6 +5396,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             } else {
                 draw_board(s, mut v)
+            }
+        }
+        if drag_now {
+            // Contagem do arraste no centro da janela (spec §12): aparece
+            // com o contorno violeta da raiz e some no Leave/Drop.
+            v.row("drop-overlay", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 44.0 }
+                align: .Center
+                justify: .Center
+                gap: 0.0
+                style: drop_style
+            }) { mut v =>
+                v.text("drop-count", s.i18n.render(mudae_crop.i18n.TextRef.new(.DropFilesCount).uint("count", s.drag_count)), drop_text_style)
             }
         }
         draw_panels(s, mut v)
@@ -7100,7 +7178,7 @@ pub fn plan_export_all(mut s: State, existing: Vec<str>) -> bool needs { std.sys
 
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, mudae_crop.os.FileDrop, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let detected_locale = startup_locale()
     let settings_path = settings_file_path()
@@ -7156,6 +7234,16 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let poll_text = ui.OutlineText {}
     let frames: u64 = 0u64
     let host_handle = sh.host_handle()
+    // Arrastar arquivos (issue #59): o alvo OLE registra na janela já
+    // criada, aqui na thread da UI. No Linux responde Unsupported e o
+    // resto da janela nem sabe que ele existe.
+    let drop_attached: bool = try {
+        mudae_crop.os.FileDrop.attach()?
+        true
+    } catch {
+        mudae_crop.os.FileDropError.Unsupported | mudae_crop.os.FileDropError.Failed => false
+    }
+    diag_log(diag, "filedrop attached=$drop_attached")
     let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
     let jobs = std.sync.Channel.unbounded<ImportJob>()
     let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
@@ -7459,6 +7547,28 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             let pal_sync_now_ms = ui.WindowHost.now_ns() / 1000000u64
             if sync_panels_with_doc(mut state, pal_sync_now_ms) {
                 diag_log(diag, "palette noted at=$pal_sync_now_ms")
+                ui.Scene.invalidate(mut w)
+            }
+
+            // Drena os eventos de arraste (issue #59): o C acordou a janela
+            // com o PostMessage de wake a cada Enter/Leave/Drop, e o
+            // poll_event barato (pergunta antes do buffer) só aloca quando
+            // há o que tirar da fila. O Drop entra pelo lote da #56.
+            let drop_changed = false
+            let drop_loops: u64 = 0u64
+            while drop_loops < 64u64 {
+                drop_loops += 1u64
+                match mudae_crop.os.FileDrop.poll_event() {
+                    .Some(drop_event) => {
+                        if apply_drop_event(mut state, move drop_event) {
+                            drop_changed = true
+                        }
+                    },
+                    .None => break,
+                }
+            }
+            if drop_changed {
+                diag_log(diag, "filedrop event applied")
                 ui.Scene.invalidate(mut w)
             }
 
@@ -8477,6 +8587,11 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
         0u8
     }
 
+    // Revoga o alvo OLE antes de a janela fechar de vez (issue #59); sem
+    // anexo (Linux), o detach é um não-op seguro do lado do serviço.
+    if drop_attached {
+        mudae_crop.os.FileDrop.detach()
+    }
     std.sync.Channel.release(anim_jobs)
     std.sync.Channel.release(jobs)
     std.sync.Channel.release(outcomes)

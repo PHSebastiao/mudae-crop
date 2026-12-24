@@ -733,5 +733,7 @@ priv fn ru(key: Key) -> str {
         .TourPathBody => "Вставьте ссылку или укажите локальный путь и нажмите «Открыть» — изображение попадёт на доску. Ctrl+O открывает диалог, Ctrl+V вставляет.",
         .TourBoardTitle => "Доска",
         .TourBoardBody => "Каждое открытое изображение становится плиткой. Ctrl+Tab переключает их, Ctrl+0 вписывает всё, Delete убирает активную.",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "Файлов: {count}",
     }
 }

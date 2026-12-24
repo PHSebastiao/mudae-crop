@@ -12,7 +12,9 @@
 /// - Etapa 3: `VideoTool` (ffprobe/ffmpeg) e `Upscaler` (waifu2x);
 /// - `Secrets` (issue #61, em `secrets.blood`): DPAPI no Windows,
 ///   `secret-tool` no Linux com reserva de arquivo 0600;
-/// - Etapa 5: `FileDrop`;
+/// - `FileDrop` (issue #59, em `filedrop.blood`): OLE `IDropTarget` no
+///   Windows (`native/mudae_crop_filedrop.c`, molde do G4), `Unsupported`
+///   no Linux;
 /// - Etapa 6: programas auxiliares no pacote com SHA-256 fixado.
 ///
 /// Limitações do Linux (spec §2 e §13), registradas para aparecerem na tela
@@ -150,6 +152,14 @@ pub extern service Native {
     fn secret_protect(input: [u8], mut out: [u8]) -> i32 = "mudae_crop_os_secret_protect"
 
     fn secret_unprotect(input: [u8], mut out: [u8]) -> i32 = "mudae_crop_os_secret_unprotect"
+
+    fn filedrop_register() -> i32 = "mudae_crop_os_filedrop_register"
+
+    fn filedrop_unregister() -> i32 = "mudae_crop_os_filedrop_unregister"
+
+    fn filedrop_pending() -> i32 = "mudae_crop_os_filedrop_pending"
+
+    fn filedrop_poll(mut out: [u8]) -> i32 = "mudae_crop_os_filedrop_poll"
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).
