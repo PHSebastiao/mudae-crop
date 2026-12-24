@@ -707,5 +707,9 @@ priv fn en(key: Key) -> str {
         .ApplyAllSize => "Export size",
         .ApplyAllConfirm => "Apply",
         .ApplyAllNote => "Copies from the active tile to the other ready tiles, as one history step (Ctrl+Z undoes all).",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "{done} of {total} exported ({percent}%)",
+        .ExportAllCancel => "Cancel export",
+        .ExportAllMissing => "Missing: {names}",
     }
 }

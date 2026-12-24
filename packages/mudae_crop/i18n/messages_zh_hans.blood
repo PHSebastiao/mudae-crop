@@ -707,5 +707,9 @@ priv fn zh_hans(key: Key) -> str {
         .ApplyAllSize => "导出尺寸",
         .ApplyAllConfirm => "应用",
         .ApplyAllNote => "从活动块复制到其他已就绪块，作为历史记录中的一步（Ctrl+Z 一次撤销）。",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "已导出 {done}/{total}（{percent}%）",
+        .ExportAllCancel => "取消导出",
+        .ExportAllMissing => "未导出：{names}",
     }
 }

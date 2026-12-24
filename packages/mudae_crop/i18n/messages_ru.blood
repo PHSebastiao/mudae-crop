@@ -707,5 +707,9 @@ priv fn ru(key: Key) -> str {
         .ApplyAllSize => "Размер экспорта",
         .ApplyAllConfirm => "Применить",
         .ApplyAllNote => "Копирует из активного блока в остальные готовые блоки одним шагом истории (Ctrl+Z отменяет всё).",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "Экспортировано {done} из {total} ({percent}%)",
+        .ExportAllCancel => "Отменить экспорт",
+        .ExportAllMissing => "Не экспортировано: {names}",
     }
 }

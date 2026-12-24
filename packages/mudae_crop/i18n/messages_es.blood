@@ -707,5 +707,9 @@ priv fn es(key: Key) -> str {
         .ApplyAllSize => "Tamaño de exportación",
         .ApplyAllConfirm => "Aplicar",
         .ApplyAllNote => "Copia del bloque activo a los demás bloques listos, en un solo paso del historial (Ctrl+Z lo deshace todo).",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "{done} de {total} exportados ({percent}%)",
+        .ExportAllCancel => "Cancelar exportación",
+        .ExportAllMissing => "Faltaron: {names}",
     }
 }

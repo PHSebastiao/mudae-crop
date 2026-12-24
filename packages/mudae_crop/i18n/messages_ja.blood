@@ -707,5 +707,9 @@ priv fn ja(key: Key) -> str {
         .ApplyAllSize => "エクスポートサイズ",
         .ApplyAllConfirm => "適用",
         .ApplyAllNote => "アクティブなブロックから他の準備済みブロックへ、履歴の1ステップでコピーします（Ctrl+Zで全て戻ります）。",
+        // --- exportar todos (issue #58) ---
+        .ExportAllProgress => "{total} 中 {done} 件を書き出し済み（{percent}%）",
+        .ExportAllCancel => "書き出しを中止",
+        .ExportAllMissing => "未書き出し: {names}",
     }
 }

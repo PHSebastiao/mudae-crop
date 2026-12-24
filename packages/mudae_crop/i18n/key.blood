@@ -711,6 +711,10 @@ pub enum Key {
     ApplyAllSize,
     ApplyAllConfirm,
     ApplyAllNote,
+    // --- exportar todos (issue #58) ---
+    ExportAllProgress,
+    ExportAllCancel,
+    ExportAllMissing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1421,5 +1425,9 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ApplyAllSize)
     keys.push(Key.ApplyAllConfirm)
     keys.push(Key.ApplyAllNote)
+    // --- exportar todos (issue #58) ---
+    keys.push(Key.ExportAllProgress)
+    keys.push(Key.ExportAllCancel)
+    keys.push(Key.ExportAllMissing)
     keys
 }
