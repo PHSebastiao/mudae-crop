@@ -693,5 +693,10 @@ priv fn ru(key: Key) -> str {
         .FramesGridSelected => "Выбрано: {count}",
         .FramesGridShiftHint => "Shift+клик выбирает диапазон",
         .FramesGridRemoved => "удалён",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Отменить",
+        .BoardRedoLabel => "Повторить",
+        .BoardFitLabel => "Вписать всё",
+        .BoardRemoveLabel => "Убрать",
     }
 }

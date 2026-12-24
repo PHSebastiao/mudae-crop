@@ -693,5 +693,10 @@ priv fn ja(key: Key) -> str {
         .FramesGridSelected => "{count} 個選択中",
         .FramesGridShiftHint => "Shift+クリックで範囲を選択",
         .FramesGridRemoved => "削除済み",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "元に戻す",
+        .BoardRedoLabel => "やり直す",
+        .BoardFitLabel => "全体に合わせる",
+        .BoardRemoveLabel => "削除",
     }
 }

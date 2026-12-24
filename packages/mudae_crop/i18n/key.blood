@@ -697,6 +697,11 @@ pub enum Key {
     FramesGridSelected,
     FramesGridShiftHint,
     FramesGridRemoved,
+    // --- prancheta de vários blocos (issue #54) ---
+    BoardUndoLabel,
+    BoardRedoLabel,
+    BoardFitLabel,
+    BoardRemoveLabel,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1393,5 +1398,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.FramesGridSelected)
     keys.push(Key.FramesGridShiftHint)
     keys.push(Key.FramesGridRemoved)
+    // --- prancheta de vários blocos (issue #54) ---
+    keys.push(Key.BoardUndoLabel)
+    keys.push(Key.BoardRedoLabel)
+    keys.push(Key.BoardFitLabel)
+    keys.push(Key.BoardRemoveLabel)
     keys
 }

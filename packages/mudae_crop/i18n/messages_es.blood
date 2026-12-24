@@ -693,5 +693,10 @@ priv fn es(key: Key) -> str {
         .FramesGridSelected => "{count} seleccionado(s)",
         .FramesGridShiftHint => "Mayús+clic selecciona un intervalo",
         .FramesGridRemoved => "eliminado",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Deshacer",
+        .BoardRedoLabel => "Rehacer",
+        .BoardFitLabel => "Encuadrar todo",
+        .BoardRemoveLabel => "Quitar",
     }
 }

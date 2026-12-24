@@ -26,7 +26,7 @@ priv fn ready_state() -> mudae_crop.app.State {
 }
 
 priv fn doc_of(s: mudae_crop.app.State) -> mudae_crop.core.Doc {
-    match s.tile {
+    match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile.doc.clone(),
         .None => {
             assert false
@@ -214,7 +214,7 @@ test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
     assert s.pal.due(1150u64)
     let seq = s.pal.begin_dispatch()
     assert seq == .Some(1u64)
-    let gen: u64 = match s.tile {
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile.generation,
         .None => 0u64,
     }
@@ -263,7 +263,7 @@ test "[ e ] no palco mudam a largura da borda, com piso em zero" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let stage_id = ui.key("root").child("stage").child("tile").child("tile-stage")
+    let stage_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-stage")
     let .Some(frame) = ui.Scene.rect_of(w, stage_id) else { assert false; return }
     let fx = frame.x + frame.w * 0.5
     let fy = frame.y + frame.h * 0.5
@@ -298,7 +298,7 @@ test "clique na cor pede a cópia do HEX e a Clip recebe o texto" {
     let s = ready_state()
     assert mudae_crop.app.sync_panels_with_doc(mut s, 1000u64)
     let _ = s.pal.begin_dispatch()
-    let gen: u64 = match s.tile {
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile.generation,
         .None => 0u64,
     }

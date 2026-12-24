@@ -693,5 +693,10 @@ priv fn zh_hans(key: Key) -> str {
         .FramesGridSelected => "已选 {count} 帧",
         .FramesGridShiftHint => "Shift+点击选择范围",
         .FramesGridRemoved => "已删除",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "撤销",
+        .BoardRedoLabel => "重做",
+        .BoardFitLabel => "适配全部",
+        .BoardRemoveLabel => "移除",
     }
 }

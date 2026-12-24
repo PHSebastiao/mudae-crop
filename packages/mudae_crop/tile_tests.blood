@@ -22,19 +22,18 @@ priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
 }
 
 priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
-    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
-    match taken {
-        .Some(tile) => {
-            let copy = tile.clone()
-            s.tile = .Some(tile)
-            copy
-        },
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile,
         .None => {
             assert false
             mudae_crop.app.Tile {
                 name: "",
                 phase: .Importing,
                 generation: 0u64,
+                id: 0u64,
+                source: 0u64,
+                upload_state: 0u8,
+                large: false,
                 kind: .None,
                 src_w: 0u32,
                 src_h: 0u32,
@@ -142,12 +141,20 @@ test "resultado da geração nova aplica e deixa o bloco pronto com a prévia" {
     assert tile.progress == 100u64
 }
 
-test "bilhete vencido é descartado: origem trocada invalida a prévia antiga" {
+test "dois blocos: o resultado de cada um aplica no seu bloco (issue #54)" {
     let s = mudae_crop.app.State.new(.PtBr)
     let old_gen = mudae_crop.app.begin_import_path(mut s, "/fotos/antiga.png")
     let new_gen = mudae_crop.app.begin_import_path(mut s, "/fotos/nova.png")
     assert new_gen == old_gen + 1u64
-    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(old_gen))
+    assert s.tiles.len() == 2u64
+    // O resultado da geração antiga não está vencido: o bloco continua
+    // aberto e o aplica no seu próprio bloco, sem tocar no ativo.
+    assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(old_gen))
+    let first = mudae_crop.app.tile_at(s, 0u64)
+    match first {
+        .Some(tile) => assert tile.phase is .Ready,
+        .None => assert false,
+    }
     let tile = tile_of(mut s)
     assert tile.phase is .Importing
     assert tile.name == "nova.png"
@@ -155,6 +162,8 @@ test "bilhete vencido é descartado: origem trocada invalida a prévia antiga" {
     assert mudae_crop.app.apply_import_outcome(mut s, done_outcome(new_gen))
     let tile = tile_of(mut s)
     assert tile.phase is .Ready
+    // Geração sem bloco (removido) é descartada, como antes.
+    assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(999u64))
 }
 
 test "progresso anda por estágio e nunca recua" {
@@ -191,16 +200,16 @@ test "arquivo ruim vira bloco em erro com mensagem traduzida no lugar" {
     let text = decl_text(w2)?
     assert text.contains("quebrado.png")
     assert text.contains("corrompido")
-    assert ui.Scene.rect_of(w2, ui.key("root").child("stage").child("tile").child("tile-error-row").child("tile-error")) is .Some(_)
+    assert ui.Scene.rect_of(w2, ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-error-row").child("tile-error")) is .Some(_)
 }
 
 test "cancelar volta à tela vazia e derruba o resultado que chegar depois" {
     let s = mudae_crop.app.State.new(.PtBr)
     let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
     mudae_crop.app.cancel_import(mut s)
-    assert s.tile is .None
+    assert s.tiles.is_empty()
     assert !mudae_crop.app.apply_import_outcome(mut s, done_outcome(gen))
-    assert s.tile is .None
+    assert s.tiles.is_empty()
 }
 
 test "barra de caminho: local importa, link baixa, link inválido erra, vazia ignora" {
@@ -238,7 +247,7 @@ test "barra de caminho: local importa, link baixa, link inválido erra, vazia ig
     let s3 = mudae_crop.app.State.new(.PtBr)
     s3.path_text = "   "
     mudae_crop.app.submit_path_text(mut s3)
-    assert s3.tile is .None
+    assert s3.tiles.is_empty()
 }
 
 test "três texturas alternam sem nunca reusar a que está na tela" {
@@ -277,7 +286,7 @@ test "bloco pronto desenha a imagem e o nome do arquivo embaixo" {
     assert text.contains("carta.png")
     assert text.contains("PNG")
     assert text.contains("800×1000")
-    let stage = ui.key("root").child("stage").child("tile")
+    let stage = ui.key("root").child("stage").child("board").child("board-row").child("tile-0")
     let .Some(preview) = ui.Scene.rect_of(w, stage.child("tile-stage").child("tile-preview")) else { assert false; return }
     assert (preview.w - mudae_crop.app.FRAME_W).abs() < 0.01
     assert (preview.h - mudae_crop.app.FRAME_H).abs() < 0.01
@@ -409,7 +418,7 @@ test "link que respondeu 404 vira bloco em erro com a frase do download no lugar
     let s = mudae_crop.app.State.new(.PtBr)
     s.path_text = "https://img.example/nao-existe.png"
     mudae_crop.app.submit_path_text(mut s)
-    let gen: u64 = match s.tile {
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile.generation,
         .None => 0u64,
     }
@@ -437,7 +446,7 @@ test "erro de download com host e status preenche os parâmetros da frase" {
     let s = mudae_crop.app.State.new(.PtBr)
     s.path_text = "https://img.example/quebrado.png"
     mudae_crop.app.submit_path_text(mut s)
-    let gen: u64 = match s.tile {
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
         .Some(tile) => tile.generation,
         .None => 0u64,
     }
