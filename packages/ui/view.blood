@@ -2790,6 +2790,7 @@ pub struct Theme {
     pub muted: ui.Color
     pub subtle: ui.Color
     pub accent: ui.Color
+    pub focus: ui.Color
 }
 
 priv fn push_theme_color(prefix: str, c: ui.Color, mut s: str) {
@@ -2815,6 +2816,7 @@ impl std.Show for ui.Theme {
         push_theme_color(", muted: ", x.muted, mut s)
         push_theme_color(", subtle: ", x.subtle, mut s)
         push_theme_color(", accent: ", x.accent, mut s)
+        push_theme_color(", focus: ", x.focus, mut s)
         s.push(" }")
     }
 }
@@ -2830,6 +2832,9 @@ pub fn Theme.dark() -> ui.Theme {
         muted: ui.Color.from_rgb(0xa1a1aau32, 1.0)
         subtle: ui.Color.from_rgb(0x71717au32, 1.0)
         accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
+        // Vendored patch (mudae-crop a11y #67): the host app's spec (§12)
+        // pins the focus ring to its violet `focus` token, not the accent.
+        focus: ui.Color.from_rgb(0xa99bf5u32, 1.0)
     }
 }
 
@@ -2844,5 +2849,6 @@ pub fn Theme.light() -> ui.Theme {
         muted: ui.Color.from_rgb(0x52525bu32, 1.0)
         subtle: ui.Color.from_rgb(0x71717au32, 1.0)
         accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
+        focus: ui.Color.from_rgb(0xc52b30u32, 1.0)
     }
 }

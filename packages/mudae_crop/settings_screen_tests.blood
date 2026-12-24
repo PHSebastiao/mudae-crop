@@ -184,7 +184,7 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
     assert ui.Scene.rect_of(w2, root.child("shortcuts-panel")) is .Some(_)
-    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel").child("shortcut-undo")) is .Some(_)
+    assert ui.Scene.rect_of(w2, root.child("shortcuts-panel").child("shortcut-pair-undo-redo").child("shortcut-undo")) is .Some(_)
 
     send(mut s, .OpenTour)
     let w3 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)

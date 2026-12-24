@@ -648,7 +648,7 @@ priv fn ja(key: Key) -> str {
         // --- recorte interativo (issue #46) ---
         .CropEyedropper => "スポイト",
         .CropEyedropperHint => "画像をクリックして、その色を塗りつぶしに使います。",
-        .CropAdjustHint => "Shiftで比率を解除 · Altで吸착なし · Escで完了",
+        .CropAdjustHint => "Shiftで比率を解除 · Altで吸착なし · Escで完了 · Ctrl+矢印でサイズ変更",
         .CropRotateLabel => "回転 (R)",
         // --- 保護されたトークンとアカウント確認 (issue #61) ---
         .SecretsPlainFileWarning => "システムの資格情報ストアがないため、トークンは権限 0600 の通常ファイルに保存されます（読み取れるのはあなたのみです）。あなたとして実行されるプログラムも読み取ることができます。",
@@ -691,7 +691,7 @@ priv fn ja(key: Key) -> str {
         .FramesGridRestore => "元に戻す",
         .FramesGridDuration => "長さ",
         .FramesGridSelected => "{count} 個選択中",
-        .FramesGridShiftHint => "Shift+クリックで範囲を選択",
+        .FramesGridShiftHint => "Shift+クリックで範囲を選択 · 矢印で移動",
         .FramesGridRemoved => "削除済み",
         // --- prancheta de vários blocos (issue #54) ---
         .BoardUndoLabel => "元に戻す",
@@ -704,7 +704,7 @@ priv fn ja(key: Key) -> str {
         .ApplyAllFill => "塗りつぶし",
         .ApplyAllBorder => "ボーダー",
         .ApplyAllSharpness => "シャープネス",
-        .ApplyAllSize => "エクスポートサイズ",
+        .ApplyAllSize => "出力サイズ",
         .ApplyAllConfirm => "適用",
         .ApplyAllNote => "アクティブなブロックから他の準備済みブロックへ、履歴の1ステップでコピーします（Ctrl+Zで全て戻ります）。",
         // --- exportar todos (issue #58) ---
@@ -735,5 +735,10 @@ priv fn ja(key: Key) -> str {
         .TourBoardBody => "開いた画像はすべてタイルになります。Ctrl+Tab で切り替え、Ctrl+0 で全体を表示し、Delete でアクティブなタイルを取り除きます。",
         // --- arrastar arquivos (issue #59) ---
         .DropFilesCount => "{count} 件のファイル",
+        // --- acessibilidade: teclado completo (issue #67) ---
+        .ShortcutsResizeKey => "Ctrl+←/→/↑/↓",
+        .ShortcutsResize => "フレームサイズを変更（調整中）",
+        .ShortcutsGridKey => "←/→/↑/↓",
+        .ShortcutsGrid => "フレームの選択を移動（Shiftで拡張）",
     }
 }

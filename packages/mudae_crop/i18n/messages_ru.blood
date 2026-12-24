@@ -648,7 +648,7 @@ priv fn ru(key: Key) -> str {
         // --- recorte interativo (issue #46) ---
         .CropEyedropper => "Пипетка",
         .CropEyedropperHint => "Нажмите на изображение, чтобы взять его цвет как заливку.",
-        .CropAdjustHint => "Shift отпускает пропорцию · Alt без привязок · Esc завершает",
+        .CropAdjustHint => "Shift отпускает пропорцию · Alt без привязок · Esc завершает · Ctrl+стрелки — размер",
         .CropRotateLabel => "Повернуть (R)",
         // --- защищённый токен и проверка аккаунта (issue #61) ---
         .SecretsPlainFileWarning => "Системное хранилище недоступно, поэтому токен лежит в обычном файле с правами 0600 (читаете только вы). Любая программа от вашего имени тоже сможет его прочитать.",
@@ -691,7 +691,7 @@ priv fn ru(key: Key) -> str {
         .FramesGridRestore => "Вернуть",
         .FramesGridDuration => "Длительность",
         .FramesGridSelected => "Выбрано: {count}",
-        .FramesGridShiftHint => "Shift+клик выбирает диапазон",
+        .FramesGridShiftHint => "Shift+клик выбирает диапазон · стрелки двигают",
         .FramesGridRemoved => "удалён",
         // --- prancheta de vários blocos (issue #54) ---
         .BoardUndoLabel => "Отменить",
@@ -704,7 +704,7 @@ priv fn ru(key: Key) -> str {
         .ApplyAllFill => "Заливка",
         .ApplyAllBorder => "Бордюр",
         .ApplyAllSharpness => "Резкость",
-        .ApplyAllSize => "Размер экспорта",
+        .ApplyAllSize => "Размер",
         .ApplyAllConfirm => "Применить",
         .ApplyAllNote => "Копирует из активного блока в остальные готовые блоки одним шагом истории (Ctrl+Z отменяет всё).",
         // --- exportar todos (issue #58) ---
@@ -735,5 +735,10 @@ priv fn ru(key: Key) -> str {
         .TourBoardBody => "Каждое открытое изображение становится плиткой. Ctrl+Tab переключает их, Ctrl+0 вписывает всё, Delete убирает активную.",
         // --- arrastar arquivos (issue #59) ---
         .DropFilesCount => "Файлов: {count}",
+        // --- acessibilidade: teclado completo (issue #67) ---
+        .ShortcutsResizeKey => "Ctrl+←/→/↑/↓",
+        .ShortcutsResize => "Изменить размер кадра",
+        .ShortcutsGridKey => "←/→/↑/↓",
+        .ShortcutsGrid => "Двигать выбор кадров (Shift расширяет)",
     }
 }

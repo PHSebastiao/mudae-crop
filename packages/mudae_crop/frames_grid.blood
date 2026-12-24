@@ -89,6 +89,33 @@ pub fn click(mut grid: GridState, index: u32, shift: bool, total: u32) -> GridSt
     grid
 }
 
+/// Mover a seleção pelo teclado (issue #67): setas andam `delta` quadros
+/// a partir da âncora (ou da seleção, ou do primeiro); com Shift estende
+/// o intervalo da âncora, igual ao Shift+clique — é o `click` de sempre,
+/// mais a rolagem mínima para o quadro entrar na janela visível.
+pub fn move_selection(mut grid: GridState, delta: i64, extend: bool, total: u32) -> GridState {
+    if total == 0u32 {
+        return grid
+    }
+    let current: i64 = match grid.anchor {
+        .Some(anchor) => anchor.to_i64(),
+        .None => match grid.sel_lo {
+            .Some(lo) => lo.to_i64(),
+            .None => 0i64,
+        },
+    }
+    let last: i64 = total.to_i64() - 1i64
+    let next: i64 = current + delta
+    if next < 0i64 {
+        next = 0i64
+    }
+    if next > last {
+        next = last
+    }
+    grid = click(mut grid, next.to_u32(), extend, total)
+    ensure_visible(mut grid, next.to_u32())
+}
+
 /// Maior rolagem válida (linha do topo), dado o total de quadros.
 pub fn max_scroll_row(total: u32) -> u64 {
     if total == 0u32 { return 0u64 }

@@ -58,6 +58,8 @@ pub enum Msg {
     ToggleFramesGrid
     /// Grade de quadros (issue #50): clique/Shift/roda sobre a grade.
     FramesGridInput(ui.InputEvent)
+    /// Teclas sobre a grade focada (issue #67): setas movem a seleção.
+    FramesGridKey(ui.KeyIn, ui.Mods)
     /// Ações da grade sobre a seleção, executadas no laço com o relógio
     /// (remover, retomar, duração −/+): só marcam o pedido aqui.
     FrameRemoveSelected
@@ -79,6 +81,9 @@ pub enum Msg {
     RedoBoard
     NextTile
     PrevTile
+    /// Alt+←/→ (issue #67): mover o bloco ativo uma posição na prancheta.
+    MoveActiveLeft
+    MoveActiveRight
     ToggleLeftPanel
     /// Aplicar a todos (issue #57): abrir o diálogo, marcar/desmarcar cada
     /// tipo, confirmar (um passo só no histórico) ou cancelar.
@@ -825,7 +830,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .VideoFpsUp => s.video_fps_up_requested = true,
         .VideoFpsDown => s.video_fps_down_requested = true,
         .ToggleFramesGrid => s.frames_grid_requested = true,
-        .FramesGridInput(ev) => handle_frames_grid_input(mut s, ev),
+        .FramesGridInput(ev) => {
+            handle_frames_grid_input(mut s, ev)
+            // O clique deixa a grade focada: as setas seguintes movem a
+            // seleção (issue #67), em vez de mexer no recorte.
+            cmds.focus(frames_grid_stack_id(s))
+        },
+        .FramesGridKey(key, mods) => handle_frames_grid_key(mut s, key, mods),
         .FrameRemoveSelected => s.grid_action_requested = 1u8,
         .FrameRestoreSelected => s.grid_action_requested = 2u8,
         .FrameDelayDown => s.grid_action_requested = 3u8,
@@ -857,6 +868,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .PrevTile => {
             activate_tile(mut s, mudae_crop.board.next_active(s.active, s.tiles.len(), -1i64))
+            cmds.focus(tile_stage_id(s))
+        },
+        .MoveActiveLeft => {
+            move_active_tile_step(mut s, -1i64)
+            cmds.focus(tile_stage_id(s))
+        },
+        .MoveActiveRight => {
+            move_active_tile_step(mut s, 1i64)
             cmds.focus(tile_stage_id(s))
         },
         .ToggleLeftPanel => s.left_open = !s.left_open,
@@ -1425,12 +1444,30 @@ priv fn attach_tile_input(mut v: ui.View<Msg>, index: u64) {
     v.on_key(ui.KeyIn.Char { ch: 99u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 99u32 }, plain))
     v.on_key(ui.KeyIn.Char { ch: 67u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 67u32 }, shifted))
     v.on_key(ui.KeyIn.Char { ch: 99u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 99u32 }, shifted))
+    // F (issue #67): abre/fecha a grade de quadros com o palco focado.
+    v.on_key(ui.KeyIn.Char { ch: 102u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 102u32 }, plain))
+    v.on_key(ui.KeyIn.Char { ch: 70u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 70u32 }, shifted))
     // `[`/`]` (e `{`/`}` com Shift em teclado US): borda fina/grossa (issue #47).
     v.on_key(ui.KeyIn.Char { ch: 91u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 91u32 }, plain))
     v.on_key(ui.KeyIn.Char { ch: 93u32 }, plain, .CropKey(ui.KeyIn.Char { ch: 93u32 }, plain))
     v.on_key(ui.KeyIn.Char { ch: 123u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 123u32 }, shifted))
     v.on_key(ui.KeyIn.Char { ch: 125u32 }, shifted, .CropKey(ui.KeyIn.Char { ch: 125u32 }, shifted))
     v.on_key(ui.KeyIn.Escape, plain, .CropKey(ui.KeyIn.Escape, plain))
+    // Alt+←/→ (issue #67): reordenar o bloco ativo, sem arrastar.
+    let alted = ui.Mods { opt: true }
+    v.on_key(ui.KeyIn.Left, alted, .MoveActiveLeft)
+    v.on_key(ui.KeyIn.Right, alted, .MoveActiveRight)
+    // Ctrl+setas (e Ctrl+Shift, ×10): redimensionar no Ajustar (issue #67).
+    let ctrled = ui.Mods { ctrl: true }
+    let ctrl_shifted = ui.Mods { ctrl: true, shift: true }
+    v.on_key(ui.KeyIn.Left, ctrled, .CropKey(ui.KeyIn.Left, ctrled))
+    v.on_key(ui.KeyIn.Right, ctrled, .CropKey(ui.KeyIn.Right, ctrled))
+    v.on_key(ui.KeyIn.Up, ctrled, .CropKey(ui.KeyIn.Up, ctrled))
+    v.on_key(ui.KeyIn.Down, ctrled, .CropKey(ui.KeyIn.Down, ctrled))
+    v.on_key(ui.KeyIn.Left, ctrl_shifted, .CropKey(ui.KeyIn.Left, ctrl_shifted))
+    v.on_key(ui.KeyIn.Right, ctrl_shifted, .CropKey(ui.KeyIn.Right, ctrl_shifted))
+    v.on_key(ui.KeyIn.Up, ctrl_shifted, .CropKey(ui.KeyIn.Up, ctrl_shifted))
+    v.on_key(ui.KeyIn.Down, ctrl_shifted, .CropKey(ui.KeyIn.Down, ctrl_shifted))
 }
 
 priv fn tile_source(tile: Tile) -> mudae_crop.core.SourceInfo {
@@ -2086,6 +2123,21 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
     true
 }
 
+/// Alt+←/→ do palco (issue #67): o bloco ativo anda uma posição, preso
+/// nas pontas — a via de teclado da reordenação, como um passo só do
+/// histórico (o ativo segue o bloco, como em `reorder_tile_recorded`).
+priv fn move_active_tile_step(mut s: State, delta: i64) {
+    if s.tiles.is_empty() {
+        return
+    }
+    let active = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    let target: i64 = active.to_i64() + delta
+    if target < 0i64 || target >= s.tiles.len().to_i64() {
+        return
+    }
+    let _ = reorder_tile_recorded(mut s, active, target.to_u64())
+}
+
 /// Abre o diálogo "Aplicar a todos…" (issue #57): pede pelo menos um outro
 /// bloco e nasce sempre no padrão sensato (`ApplyChoice.default`) — abrir de
 /// novo não lembra a marcação da vez anterior.
@@ -2410,6 +2462,30 @@ priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         }
     }
     let step: f64 = if mods.shift { 10.0 } else { 1.0 }
+    // Ctrl+setas no Ajustar (issue #67): redimensiona pela alça SE com a
+    // proporção travada — a via de teclado das alças. Fora do Ajustar a
+    // combinação não faz nada (as setas seguem movendo o recorte).
+    if mods.ctrl {
+        match key {
+            .Left => resize_tile_keys(mut s, -step, 0.0),
+            .Right => resize_tile_keys(mut s, step, 0.0),
+            .Up => resize_tile_keys(mut s, 0.0, -step),
+            .Down => resize_tile_keys(mut s, 0.0, step),
+            _ => {}
+        }
+        return
+    }
+    // Grade aberta (issue #67): as setas são da seleção de quadros,
+    // não do recorte — o palco focado é a via de teclado da grade.
+    if s.grid.open {
+        match key {
+            .Left | .Right | .Up | .Down => {
+                handle_frames_grid_key(mut s, key, mods)
+                return
+            },
+            _ => {}
+        }
+    }
     match key {
         .Left => nudge_tile(mut s, -step, 0.0),
         .Right => nudge_tile(mut s, step, 0.0),
@@ -2421,6 +2497,7 @@ priv fn handle_crop_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         .Char { ch: 91u32 } | .Char { ch: 123u32 } => step_border_tile(mut s, -1i64),
         .Char { ch: 93u32 } | .Char { ch: 125u32 } => step_border_tile(mut s, 1i64),
         .Char { ch: 99u32 } | .Char { ch: 67u32 } => toggle_adjust(mut s),
+        .Char { ch: 102u32 } | .Char { ch: 70u32 } => frames_grid_toggle(mut s),
         .Escape => escape_tile(mut s),
         _ => {}
     }
@@ -2434,6 +2511,22 @@ priv fn nudge_tile(mut s: State, dx_px: f64, dy_px: f64) {
             if tile_ready(tile) {
                 let source = tile_source(tile)
                 mudae_crop.crop.pan_keys(mut tile.doc, source, dx_px, dy_px)
+                tile_after_gesture(mut tile, true)
+            }
+            put_active(mut s, move tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn resize_tile_keys(mut s: State, dx_px: f64, dy_px: f64) {
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) && tile.adjust {
+                let source = tile_source(tile)
+                mudae_crop.crop.resize_keys(mut tile.doc, source, dx_px, dy_px)
                 tile_after_gesture(mut tile, true)
             }
             put_active(mut s, move tile)
@@ -2522,6 +2615,8 @@ priv fn escape_tile(mut s: State) {
                 tile.adjust = false
                 tile.gesture = .None
                 tile_request_crop(mut tile, true)
+            } else if s.grid.open {
+                s.grid.open = false
             }
             put_active(mut s, move tile)
         },
@@ -3720,6 +3815,46 @@ pub fn handle_frames_grid_input(mut s: State, ev: ui.InputEvent) {
     }
 }
 
+/// Id da pilha da grade no bloco ativo, para o clique a deixar focada
+/// (molde de `tile_stage_id`): daí as setas movem a seleção.
+pub fn frames_grid_stack_id(s: State) -> ui.Id {
+    ui.key("root").child("stage").child("board").child("board-row").child("tile-${s.active}").child("frames-grid").child("frames-grid-stack")
+}
+
+/// Setas sobre a grade focada (issue #67): ←/→ andam um quadro, ↑/↓ uma
+/// linha da grade; Shift estende o intervalo da âncora. Sem grade aberta
+/// ou sem animação, nada acontece.
+pub fn handle_frames_grid_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    if !s.grid.open {
+        return
+    }
+    let delta: i64 = match key {
+        .Left => -1i64,
+        .Right => 1i64,
+        .Up => -mudae_crop.frames_grid.GRID_COLS.to_i64(),
+        .Down => mudae_crop.frames_grid.GRID_COLS.to_i64(),
+        _ => return,
+    }
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let total = frames_grid_total_of(anim)
+                    let grid = s.grid
+                    s.grid = mudae_crop.frames_grid.move_selection(mut grid, delta, mods.shift, total)
+                    tile.anim = .Some(anim)
+                },
+                .None => {}
+            }
+            put_active(mut s, move tile)
+        },
+        .None => {}
+    }
+}
+
 /// Ações da grade sobre a seleção (1 remover, 2 retomar, 3/4 duração
 /// −/+10 ms), executadas no laço com o relógio. Cada uma vira
 /// `FrameEdit` no documento e redesenha a lista efetiva: a linha do
@@ -3870,6 +4005,17 @@ priv fn attach_frames_input(mut v: ui.View<Msg>) {
             || ev.kind is ui.InputKind.Wheel { .. }
         if live { .Send(.FramesGridInput(ev)) } else { .Pass }
     })
+    // Setas da grade focada (issue #67): mover/estender a seleção.
+    let plain = ui.Mods {}
+    let shifted = ui.Mods { shift: true }
+    v.on_key(ui.KeyIn.Left, plain, .FramesGridKey(ui.KeyIn.Left, plain))
+    v.on_key(ui.KeyIn.Right, plain, .FramesGridKey(ui.KeyIn.Right, plain))
+    v.on_key(ui.KeyIn.Up, plain, .FramesGridKey(ui.KeyIn.Up, plain))
+    v.on_key(ui.KeyIn.Down, plain, .FramesGridKey(ui.KeyIn.Down, plain))
+    v.on_key(ui.KeyIn.Left, shifted, .FramesGridKey(ui.KeyIn.Left, shifted))
+    v.on_key(ui.KeyIn.Right, shifted, .FramesGridKey(ui.KeyIn.Right, shifted))
+    v.on_key(ui.KeyIn.Up, shifted, .FramesGridKey(ui.KeyIn.Up, shifted))
+    v.on_key(ui.KeyIn.Down, shifted, .FramesGridKey(ui.KeyIn.Down, shifted))
 }
 
 /// A grade de quadros (spec §12, issue #50): virtualizada — só as
@@ -3977,9 +4123,9 @@ priv fn draw_frames_grid(s: State, anim: AnimTile, edits: Vec<mudae_crop.core.Fr
         }) { mut v =>
             v.button_box("frames-grid-remove", s.i18n.text(.FramesGridRemove), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRemoveSelected)
             v.button_box("frames-grid-restore", s.i18n.text(.FramesGridRestore), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameRestoreSelected)
-            v.button_box("frames-grid-delay-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayDown)
+            v.button_box("frames-grid-delay-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayDown)
             v.text("frames-grid-duration", duration_word.clone(), meta_style)
-            v.button_box("frames-grid-delay-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayUp)
+            v.button_box("frames-grid-delay-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .FrameDelayUp)
         }
     }
 }
@@ -4357,9 +4503,9 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
             justify: .Center
             gap: 6.0
         }) { mut v =>
-            v.button_box("timeline-speed-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedDown)
-            v.text("timeline-speed", speed_text, meta_style)
-            v.button_box("timeline-speed-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedUp)
+            v.button_box("timeline-speed-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedDown)
+            v.text_box("timeline-speed", speed_text, .Fixed { pt: 48.0 }, .Hug, meta_style)
+            v.button_box("timeline-speed-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SpeedUp)
             v.button_box("timeline-trim-start", s.i18n.text(.TimelineTrimStart), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimStartHere)
             v.button_box("timeline-trim-end", s.i18n.text(.TimelineTrimEnd), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .TrimEndHere)
             v.button_box("timeline-frames", s.i18n.text(.RailShowFrames), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ToggleFramesGrid)
@@ -4373,9 +4519,9 @@ priv fn draw_timeline(s: State, anim: AnimTile, mut v: ui.View<Msg>) {
                 gap: 6.0
             }) { mut v =>
                 v.text("timeline-video-fps-label", s.i18n.text(.VideoFpsLabel), meta_style)
-                v.button_box("timeline-video-fps-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsDown)
-                v.text("timeline-video-fps-value", video_fps_text, meta_style)
-                v.button_box("timeline-video-fps-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsUp)
+                v.button_box("timeline-video-fps-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsDown)
+                v.text_box("timeline-video-fps-value", video_fps_text, .Fixed { pt: 56.0 }, .Hug, meta_style)
+                v.button_box("timeline-video-fps-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .VideoFpsUp)
             }
         }
     }
@@ -4764,9 +4910,9 @@ priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
                 gap: 6.0
             }) { mut v =>
                 v.text("tile-export-waifu-denoise-label", s.i18n.text(.RailDenoiseLabel), meta_style)
-                v.button_box("tile-export-waifu-denoise-down", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseDown)
+                v.button_box("tile-export-waifu-denoise-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseDown)
                 v.text("tile-export-waifu-denoise-value", denoise_label.clone(), meta_style)
-                v.button_box("tile-export-waifu-denoise-up", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseUp)
+                v.button_box("tile-export-waifu-denoise-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .WaifuDenoiseUp)
             }
             if waifu_locked {
                 let (base_w, base_h, _, _) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
@@ -5222,9 +5368,9 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                         }
                         v.button_box("tile-rotate-btn", s.i18n.text(.CropRotateLabel), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RotateCrop)
                         v.button_box("tile-eyedropper-btn", s.i18n.text(.CropEyedropper), .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .EyedropperToggle)
-                        v.button_box("tile-zoom-out", "-", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
-                        v.button_box("tile-zoom-in", "+", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomIn)
-                        v.button_box("tile-remove-btn", "×", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
+                        v.button_box("tile-zoom-out", "-", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomOut)
+                        v.button_box("tile-zoom-in", "+", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .ZoomIn)
+                        v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
                     }
                     let pad_hex = mudae_crop.crop.hex_of(tile.doc.pad_color)
                     let pad_text = s.i18n.render(
@@ -5245,7 +5391,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                         v.text("tile-eyedropper-hint", s.i18n.text(.CropEyedropperHint), meta_style)
                     }
                 } else {
-                    v.button_box("tile-remove-btn", "×", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
+                    v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
                 }
             },
             .Importing => {
@@ -5278,7 +5424,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
                 if is_active {
                     v.button_box("tile-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: OPEN_BUTTON_H }, cancel_style, .CancelImport)
                 }
-                v.button_box("tile-remove-btn", "×", .Hug, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
+                v.button_box("tile-remove-btn", "×", .Fixed { pt: 28.0 }, .Fixed { pt: OPEN_BUTTON_H }, action_style, .RemoveTile(index))
             },
         }
         let grid_edits: Vec<mudae_crop.core.FrameEdit> = tile.doc.frame_edits.clone()
@@ -5372,7 +5518,7 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
                 gap: 8.0
             }) { mut v =>
                 v.text("border-label", s.i18n.text(.BorderLabel), label_style)
-                v.button_box("border-width-down", "-", .Hug, .Fixed { pt: 28.0 }, btn_style, .BorderWidthDown)
+                v.button_box("border-width-down", "-", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, btn_style, .BorderWidthDown)
                 v.field(
                     "border-width",
                     s.i18n.text(.BorderWidthLabel),
@@ -5384,7 +5530,7 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
                     mudae_crop.i18n.TextRef.new(.PanelsWidthValue).uint("width", doc_now.border.width.to_u64()),
                 )
                 v.text("border-width-value", width_text, meta_style)
-                v.button_box("border-width-up", "+", .Hug, .Fixed { pt: 28.0 }, btn_style, .BorderWidthUp)
+                v.button_box("border-width-up", "+", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, btn_style, .BorderWidthUp)
                 v.field(
                     "border-hex",
                     s.i18n.text(.BorderHexLabel),
@@ -5844,8 +5990,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 |move text: str| -> Msg { .PathChanged(text) },
             )
             v.button_box("open-path", s.i18n.text(.AppOpen), .Hug, .Fixed { pt: TOPBAR_H }, open_style, .SubmitPath)
-            v.button_box("top-undo", "↶", .Hug, .Fixed { pt: TOPBAR_H }, small_style, .UndoBoard)
-            v.button_box("top-redo", "↷", .Hug, .Fixed { pt: TOPBAR_H }, small_style, .RedoBoard)
+            v.button_box("top-undo", "↶", .Fixed { pt: 28.0 }, .Fixed { pt: TOPBAR_H }, small_style, .UndoBoard)
+            v.button_box("top-redo", "↷", .Fixed { pt: 28.0 }, .Fixed { pt: TOPBAR_H }, small_style, .RedoBoard)
             v.button_box("top-fit", s.i18n.text(.BoardFitLabel), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .FitBoard)
             v.button_box("top-shortcuts", s.i18n.text(.ShortcutsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenShortcuts)
             v.button_box("top-settings", s.i18n.text(.SettingsTitle), .Hug, .Fixed { pt: TOPBAR_H }, small_style, .OpenSettings)

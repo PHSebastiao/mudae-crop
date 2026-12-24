@@ -648,7 +648,7 @@ priv fn zh_hans(key: Key) -> str {
         // --- recorte interativo (issue #46) ---
         .CropEyedropper => "取色器",
         .CropEyedropperHint => "点击图像，将其颜色用作填充色。",
-        .CropAdjustHint => "Shift 解锁比例 · Alt 跳过吸附 · Esc 完成",
+        .CropAdjustHint => "Shift 解锁比例 · Alt 跳过吸附 · Esc 完成 · Ctrl+方向键缩放",
         .CropRotateLabel => "旋转 (R)",
         // --- 受保护的令牌与账户确认 (issue #61) ---
         .SecretsPlainFileWarning => "没有系统密钥环，令牌保存在权限为 0600 的普通文件中（仅您可读）。以您的身份运行的任何程序也可以读取它。",
@@ -691,7 +691,7 @@ priv fn zh_hans(key: Key) -> str {
         .FramesGridRestore => "恢复",
         .FramesGridDuration => "时长",
         .FramesGridSelected => "已选 {count} 帧",
-        .FramesGridShiftHint => "Shift+点击选择范围",
+        .FramesGridShiftHint => "Shift+点击选择范围 · 方向键移动",
         .FramesGridRemoved => "已删除",
         // --- prancheta de vários blocos (issue #54) ---
         .BoardUndoLabel => "撤销",
@@ -735,5 +735,10 @@ priv fn zh_hans(key: Key) -> str {
         .TourBoardBody => "每张打开的图像都会变成一个图块。Ctrl+Tab 可切换，Ctrl+0 可适配全部，Delete 可移除当前图块。",
         // --- arrastar arquivos (issue #59) ---
         .DropFilesCount => "{count} 个文件",
+        // --- acessibilidade: teclado completo (issue #67) ---
+        .ShortcutsResizeKey => "Ctrl+←/→/↑/↓",
+        .ShortcutsResize => "调整裁剪大小（调整模式）",
+        .ShortcutsGridKey => "←/→/↑/↓",
+        .ShortcutsGrid => "移动帧选择（Shift 扩展）",
     }
 }
