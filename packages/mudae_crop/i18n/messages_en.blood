@@ -681,5 +681,10 @@ priv fn en(key: Key) -> str {
         .ChestCheckPost => "Check post",
         .ChestSensitive => "Sensitive content",
         .ChestConfirmNothing => "Post \"{postId}\" checked: no new image appeared. It is still unconfirmed.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Undo",
+        .BoardRedoLabel => "Redo",
+        .BoardFitLabel => "Fit all",
+        .BoardRemoveLabel => "Remove",
     }
 }

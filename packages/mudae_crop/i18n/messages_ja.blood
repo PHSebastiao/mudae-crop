@@ -681,5 +681,10 @@ priv fn ja(key: Key) -> str {
         .ChestCheckPost => "投稿を確認",
         .ChestSensitive => "センシティブなコンテンツ",
         .ChestConfirmNothing => "投稿「{postId}」を確認しました：新しい画像はありませんでした。まだ確認できていません。",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "元に戻す",
+        .BoardRedoLabel => "やり直す",
+        .BoardFitLabel => "全体に合わせる",
+        .BoardRemoveLabel => "削除",
     }
 }

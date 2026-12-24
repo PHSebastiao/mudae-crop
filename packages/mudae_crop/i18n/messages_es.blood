@@ -681,5 +681,10 @@ priv fn es(key: Key) -> str {
         .ChestCheckPost => "Comprobar publicación",
         .ChestSensitive => "Contenido sensible",
         .ChestConfirmNothing => "Publicación \"{postId}\" comprobada: no apareció ninguna imagen nueva. Sigue sin confirmarse.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Deshacer",
+        .BoardRedoLabel => "Rehacer",
+        .BoardFitLabel => "Encuadrar todo",
+        .BoardRemoveLabel => "Quitar",
     }
 }

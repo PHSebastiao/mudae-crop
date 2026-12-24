@@ -238,19 +238,18 @@ priv fn ready_state() -> mudae_crop.app.State {
 }
 
 priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
-    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
-    match taken {
-        .Some(tile) => {
-            let copy = tile.clone()
-            s.tile = .Some(tile)
-            copy
-        },
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile,
         .None => {
             assert false
             mudae_crop.app.Tile {
                 name: "",
                 phase: .Failed,
                 generation: 0u64,
+                id: 0u64,
+                source: 0u64,
+                upload_state: 0u8,
+                large: false,
                 kind: .None,
                 src_w: 0u32,
                 src_h: 0u32,
@@ -334,7 +333,7 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
 }
 
 priv fn stage_rect(w: ui.Scene<mudae_crop.app.Msg>, name: str) -> ui.Rect {
-    let id = ui.key("root").child("stage").child("tile").child(name)
+    let id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child(name)
     match ui.Scene.rect_of(w, id) {
         .Some(rect) => rect,
         .None => {
@@ -528,7 +527,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
     }
     let btn = stage_rect(w, "tile-actions")
     let _ = btn
-    let drop_id = ui.key("root").child("stage").child("tile").child("tile-actions").child("tile-eyedropper-btn")
+    let drop_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-actions").child("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,

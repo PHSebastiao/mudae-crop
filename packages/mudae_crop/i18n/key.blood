@@ -685,6 +685,11 @@ pub enum Key {
     ChestCheckPost,
     ChestSensitive,
     ChestConfirmNothing,
+    // --- prancheta de vários blocos (issue #54) ---
+    BoardUndoLabel,
+    BoardRedoLabel,
+    BoardFitLabel,
+    BoardRemoveLabel,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1369,5 +1374,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ChestCheckPost)
     keys.push(Key.ChestSensitive)
     keys.push(Key.ChestConfirmNothing)
+    // --- prancheta de vários blocos (issue #54) ---
+    keys.push(Key.BoardUndoLabel)
+    keys.push(Key.BoardRedoLabel)
+    keys.push(Key.BoardFitLabel)
+    keys.push(Key.BoardRemoveLabel)
     keys
 }

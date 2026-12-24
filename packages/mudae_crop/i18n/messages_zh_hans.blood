@@ -681,5 +681,10 @@ priv fn zh_hans(key: Key) -> str {
         .ChestCheckPost => "检查发布",
         .ChestSensitive => "敏感内容",
         .ChestConfirmNothing => "已检查发布“{postId}”：没有出现新图片。仍未确认。",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "撤销",
+        .BoardRedoLabel => "重做",
+        .BoardFitLabel => "适配全部",
+        .BoardRemoveLabel => "移除",
     }
 }

@@ -21,9 +21,13 @@ pub struct Ticket {
 }
 
 pub struct TaskQueue {
+    /// Última geração emitida (contador); com a prancheta de vários
+    /// blocos (issue #54) cada bloco tem a sua geração viva em `live` —
+    /// começar um bloco novo não vence o bilhete dos que já estão abertos.
     pub generation: u64
     pub cap: u64
     in_flight: Vec<u64>
+    live: Vec<u64>
 }
 
 /// Teto padrão da fila a partir da largura do pool de tarefas: núcleos − 1,
@@ -33,27 +37,47 @@ pub fn cap_from_width(width: u64) -> u64 {
 }
 
 pub fn TaskQueue.new(cap: u64) -> TaskQueue {
-    TaskQueue { generation: 0u64, cap: if cap == 0u64 { 1u64 } else { cap }, in_flight: [] }
+    TaskQueue { generation: 0u64, cap: if cap == 0u64 { 1u64 } else { cap }, in_flight: [], live: [] }
 }
 
-/// Começa uma geração nova (origem nova no bloco): bilhetes antigos vencem
-/// na hora. Devolve o bilhete da geração nova.
+/// Começa uma geração nova (origem nova de um bloco): o bilhete novo entra
+/// no conjunto vivo ao lado dos demais — com vários blocos abertos, cada
+/// um guarda a sua geração até ser retirado. Os voos não são limpos: uma
+/// tarefa antiga de outro bloco ainda ocupa a vaga dela.
 pub fn TaskQueue.begin(mut q: TaskQueue) -> Ticket {
     q.generation += 1u64
-    q.in_flight.clear()
+    q.live.push(q.generation)
     Ticket { generation: q.generation, priority: 0u32 }
 }
 
-/// Invalida a geração corrente sem começar outra (cancelar a importação):
-/// o resultado em voo passa a ser descartado na aplicação.
+/// Retira uma geração do conjunto vivo (bloco removido ou cancelado): o
+/// resultado em voo dela passa a ser descartado na aplicação.
+pub fn TaskQueue.retire(mut q: TaskQueue, generation: u64) {
+    let kept: Vec<u64> = []
+    for g in q.live.view_of() {
+        if g != generation { kept.push(g) }
+    }
+    q.live = kept
+}
+
+/// Recoloca uma geração retirada no conjunto vivo (desfazer uma remoção
+/// durante a importação: o bloco volta e o despacho pode recomeçar).
+pub fn TaskQueue.unretire(mut q: TaskQueue, generation: u64) {
+    if generation != 0u64 && !q.live.contains(generation) {
+        q.live.push(generation)
+    }
+}
+
+/// Invalida tudo sem começar outra (cancelar): nenhum bilhete fica vivo.
 pub fn TaskQueue.invalidate(mut q: TaskQueue) -> u64 {
     q.generation += 1u64
+    q.live.clear()
     q.generation
 }
 
-/// O bilhete ainda é o da geração viva?
+/// O bilhete ainda é de uma geração viva?
 pub fn TaskQueue.is_current(q: TaskQueue, generation: u64) -> bool {
-    generation != 0u64 && generation == q.generation
+    generation != 0u64 && q.live.contains(generation)
 }
 
 /// Há vaga para despachar mais uma tarefa pesada?

@@ -28,13 +28,8 @@ priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
 }
 
 priv fn up_of(mut s: mudae_crop.app.State) -> mudae_crop.chest.UploadBlock {
-    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
-    match taken {
-        .Some(tile) => {
-            let block = tile.up_block.clone()
-            s.tile = .Some(tile)
-            block
-        },
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.up_block.clone(),
         .None => {
             assert false
             mudae_crop.chest.UploadBlock.new("")
@@ -45,17 +40,10 @@ priv fn up_of(mut s: mudae_crop.app.State) -> mudae_crop.chest.UploadBlock {
 /// Põe o bloco em voo como o despacho do laço faz: seq sobe e a máquina
 /// anda preparando → enviando.
 priv fn mark_sending(mut s: mudae_crop.app.State) {
-    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
-    match taken {
-        .Some(tile) => {
-            let tile = tile
-            tile.up_seq += 1u64
-            let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
-            let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
-            s.tile = .Some(tile)
-        },
-        .None => assert false,
-    }
+    assert !s.tiles.is_empty()
+    s.tiles[s.active].up_seq += 1u64
+    let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut s.tiles[s.active].up_block)
+    let _ = mudae_crop.chest.UploadBlock.begin_send(mut s.tiles[s.active].up_block)
 }
 
 priv fn upload_outcome(gen: u64, seq: u64, ok: bool, error: Option<mudae_crop.chest.ChestError>) -> mudae_crop.app.UploadOutcome {
@@ -178,6 +166,6 @@ test "bloco pronto desenha Enviar, sensível e privacidade oculta" {
     assert text.contains("Subir e copiar link")
     assert text.contains("Conteúdo sensível")
     assert text.contains("Publicação oculta")
-    let upload_id = ui.key("root").child("stage").child("tile").child("tile-export")
+    let upload_id = ui.key("root").child("stage").child("board").child("board-row").child("tile-0").child("tile-export")
     assert ui.Scene.rect_of(w, upload_id.child("tile-upload-row").child("tile-upload-btn")) is .Some(_)
 }

@@ -681,5 +681,10 @@ priv fn pt_br(key: Key) -> str {
         .ChestCheckPost => "Conferir publicação",
         .ChestSensitive => "Conteúdo sensível",
         .ChestConfirmNothing => "A publicação \"{postId}\" foi conferida: nenhuma imagem nova apareceu. Ela continua não confirmada.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Desfazer",
+        .BoardRedoLabel => "Refazer",
+        .BoardFitLabel => "Enquadrar tudo",
+        .BoardRemoveLabel => "Remover",
     }
 }

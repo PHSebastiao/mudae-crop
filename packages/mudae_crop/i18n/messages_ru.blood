@@ -681,5 +681,10 @@ priv fn ru(key: Key) -> str {
         .ChestCheckPost => "Проверить публикацию",
         .ChestSensitive => "Чувствительный контент",
         .ChestConfirmNothing => "Публикация \"{postId}\" проверена: новое изображение не появилось. Она всё ещё не подтверждена.",
+        // --- prancheta de vários blocos (issue #54) ---
+        .BoardUndoLabel => "Отменить",
+        .BoardRedoLabel => "Повторить",
+        .BoardFitLabel => "Вписать всё",
+        .BoardRemoveLabel => "Убрать",
     }
 }
