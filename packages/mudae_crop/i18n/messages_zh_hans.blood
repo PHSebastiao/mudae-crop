@@ -656,5 +656,11 @@ priv fn zh_hans(key: Key) -> str {
         .SecretsTokenSaved => "令牌已保存在此设备上。",
         .ImagechestInvalidToken => "此令牌无效：不能为空，也不能包含换行或引号。",
         .ImagechestAccountConfirmed => "账户已确认：{name}。",
+        // --- 屏幕上的边框与调色板 (issue #47) ---
+        .PanelsPadHexLabel => "填充 HEX",
+        .PanelsWidthValue => "{width} px",
+        .PanelsSwatchShare => "{hex} · {percent} %",
+        .PanelsSwatchShareWhite => "{hex} · —",
+        .PanelsUnavailable => "图像就绪后，边框和调色板将显示在这里。",
     }
 }

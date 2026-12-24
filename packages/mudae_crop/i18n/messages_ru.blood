@@ -656,5 +656,11 @@ priv fn ru(key: Key) -> str {
         .SecretsTokenSaved => "Токен сохранён на этом устройстве.",
         .ImagechestInvalidToken => "Этот токен недействителен: он не может быть пустым или содержать перевод строки или кавычки.",
         .ImagechestAccountConfirmed => "Аккаунт подтверждён: {name}.",
+        // --- рамка и палитра на экране (issue #47) ---
+        .PanelsPadHexLabel => "HEX заливки",
+        .PanelsWidthValue => "{width} px",
+        .PanelsSwatchShare => "{hex} · {percent} %",
+        .PanelsSwatchShareWhite => "{hex} · —",
+        .PanelsUnavailable => "Когда изображение будет готово, здесь появятся рамка и палитра.",
     }
 }

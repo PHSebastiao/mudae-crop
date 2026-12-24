@@ -1,0 +1,351 @@
+/// Testes dos painéis de borda e paleta sem janela (issue #47): largura e
+/// HEX sobre o `Doc`, debounce de 150 ms, aplicação com bilhete/sequência,
+/// estados da barra e clique na cor pedindo a cópia.
+namespace mudae_crop.panels_tests
+
+priv fn decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+priv fn ready_state() -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/carta.png")
+    let outcome = mudae_crop.app.ImportOutcome.Done {
+        generation: gen,
+        kind: .Png,
+        src_w: 16u32,
+        src_h: 12u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(16u64 * 12u64 * 4u64, 200u8),
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, move outcome)
+    s
+}
+
+priv fn doc_of(s: mudae_crop.app.State) -> mudae_crop.core.Doc {
+    match s.tile {
+        .Some(tile) => tile.doc.clone(),
+        .None => {
+            assert false
+            mudae_crop.core.Doc.default()
+        },
+    }
+}
+
+priv fn two_color_palette() -> mudae_crop.pixels.Palette {
+    mudae_crop.pixels.Palette {
+        colors: [
+            mudae_crop.pixels.PaletteColor {
+                rgb: mudae_crop.core.Rgb { r: 255u8, g: 255u8, b: 255u8 },
+                role: .White,
+                count: 0u64,
+                share: 0.0,
+            },
+            mudae_crop.pixels.PaletteColor {
+                rgb: mudae_crop.core.Rgb { r: 255u8, g: 0u8, b: 0u8 },
+                role: .Dominant,
+                count: 75u64,
+                share: 0.75,
+            },
+        ],
+        pad_color: mudae_crop.core.Rgb.white(),
+        sampled: 100u64,
+        considered: 100u64,
+    }
+}
+
+test "largura: degrau de borda com piso em zero e leitura do campo" {
+    let doc = mudae_crop.core.Doc.default()
+    assert doc.border.width == 1u32
+    assert mudae_crop.panels.adjust_border_width(mut doc, 1i64)
+    assert doc.border.width == 2u32
+    assert mudae_crop.panels.adjust_border_width(mut doc, -1i64)
+    assert mudae_crop.panels.adjust_border_width(mut doc, -1i64)
+    assert doc.border.width == 0u32
+    assert !mudae_crop.panels.adjust_border_width(mut doc, -1i64)
+    assert doc.border.width == 0u32
+    assert mudae_crop.panels.set_border_width(mut doc, " 12 ")
+    assert doc.border.width == 12u32
+    assert !mudae_crop.panels.set_border_width(mut doc, "doze")
+    assert !mudae_crop.panels.set_border_width(mut doc, "")
+    assert doc.border.width == 12u32
+}
+
+test "HEX: aplica borda e preenchimento, inválido não toca no Doc" {
+    let doc = mudae_crop.core.Doc.default()
+    assert mudae_crop.panels.apply_border_hex(mut doc, "#112233")
+    assert doc.border.color == mudae_crop.core.Rgb { r: 17u8, g: 34u8, b: 51u8 }
+    assert mudae_crop.panels.apply_pad_hex(mut doc, "aabbcc")
+    assert doc.pad_color == mudae_crop.core.Rgb { r: 170u8, g: 187u8, b: 204u8 }
+    assert !mudae_crop.panels.apply_border_hex(mut doc, "#GGGGGG")
+    assert !mudae_crop.panels.apply_pad_hex(mut doc, "#12345")
+    assert doc.border.color == mudae_crop.core.Rgb { r: 17u8, g: 34u8, b: 51u8 }
+    assert doc.pad_color == mudae_crop.core.Rgb { r: 170u8, g: 187u8, b: 204u8 }
+}
+
+test "participação vira percento arredondado e travado em 0..=100" {
+    assert mudae_crop.panels.participation_percent(0.0) == 0u64
+    assert mudae_crop.panels.participation_percent(0.754) == 75u64
+    assert mudae_crop.panels.participation_percent(0.756) == 76u64
+    assert mudae_crop.panels.participation_percent(1.0) == 100u64
+    assert mudae_crop.panels.participation_percent(2.5) == 100u64
+    assert mudae_crop.panels.participation_percent(-0.5) == 0u64
+}
+
+test "debounce: só vence 150 ms depois da última mudança, um voo por vez" {
+    let p = mudae_crop.panels.PalettePanel.new()
+    assert !p.due(1000u64)
+    p.note_change(1000u64)
+    assert !p.due(1149u64)
+    assert p.due(1150u64)
+    assert mudae_crop.pixels.palette_refresh_due(1000u64, 1150u64)
+    p.note_change(1140u64)
+    assert !p.due(1289u64)
+    assert p.due(1290u64)
+    assert p.wait_ms(1140u64) == .Some(150u64)
+    assert p.wait_ms(1240u64) == .Some(50u64)
+    p.force_recalc()
+    assert p.due(1141u64)
+    let seq = p.begin_dispatch()
+    assert seq == .Some(1u64)
+    assert p.in_flight_seq == 1u64
+    assert !p.due(9999u64)
+    assert p.begin_dispatch() is .None
+}
+
+test "paleta aplicada: sequência vencida descartada, mudança no voo reprograma" {
+    let p = mudae_crop.panels.PalettePanel.new()
+    p.note_change(1000u64)
+    assert p.begin_dispatch() == .Some(1u64)
+    p.apply_outcome(1u64, two_color_palette())
+    assert p.applied_seq == 1u64
+    assert p.in_flight_seq == 0u64
+    assert p.colors.len() == 2u64
+    assert mudae_crop.panels.swatch_hex(p.colors[0]) == "#FFFFFF"
+    assert mudae_crop.panels.swatch_hex(p.colors[1]) == "#FF0000"
+
+    // Resultado velho durante o voo novo não apaga a paleta mostrada.
+    p.note_change(2000u64)
+    assert p.begin_dispatch() == .Some(2u64)
+    p.apply_outcome(1u64, mudae_crop.pixels.Palette {
+        colors: [], pad_color: mudae_crop.core.Rgb.white(), sampled: 0u64, considered: 0u64,
+    })
+    assert p.applied_seq == 1u64
+    assert p.in_flight_seq == 2u64
+    assert p.colors.len() == 2u64
+    // Mudança durante o voo: ao aplicar a seq 2, o painel segue sujo até 150 ms.
+    p.note_change(2100u64)
+    p.apply_outcome(2u64, two_color_palette())
+    assert p.applied_seq == 2u64
+    assert !p.due(2249u64)
+    assert p.due(2250u64)
+}
+
+test "extract sobre pixels: branco primeiro, dominantes com participação" {
+    // 8x8: metade vermelha opaca, metade azul opaca.
+    let pixels: Vec<u8> = []
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            if x < 4u64 {
+                pixels.push(255u8)
+                pixels.push(0u8)
+                pixels.push(0u8)
+            } else {
+                pixels.push(0u8)
+                pixels.push(0u8)
+                pixels.push(255u8)
+            }
+            pixels.push(255u8)
+            let _ = y
+        }
+    }
+    let doc = mudae_crop.core.Doc.default()
+    let palette = mudae_crop.panels.extract_palette_pixels(move pixels, 8u32, 8u32, doc)
+    assert palette.colors.len() >= 3u64
+    assert mudae_crop.panels.swatch_hex(palette.colors[0]) == "#FFFFFF"
+    assert palette.colors[0].role is mudae_crop.pixels.PaletteRole.White
+    let total: f64 = 0.0
+    for c in palette.colors.view_of() {
+        total += c.share
+    }
+    // Branco não conta; as demais participações somam no máximo o total.
+    assert total > 0.0 && total <= 1.001
+}
+
+test "sem bloco e com erro a barra fica discreta, sem campos" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !mudae_crop.app.panels_live(s)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Com uma imagem pronta, borda e paleta ficam aqui")
+    let panels_id = ui.key("root").child("panels")
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("palette-unavailable")) is .Some(_)
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .None
+    assert ui.Scene.rect_of(w, panels_id.child("palette-row")) is .None
+
+    let s2 = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut s2, "/fotos/quebrado.png")
+    let failed = mudae_crop.app.ImportOutcome.Failed {
+        generation: gen, error: .Corrupt, detail: "", link_error: .None,
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s2, move failed)
+    assert !mudae_crop.app.panels_live(s2)
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
+    assert ui.Scene.rect_of(w2, panels_id.child("border-bar").child("border-hex")) is .None
+}
+
+test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
+    let s = ready_state()
+    assert mudae_crop.app.panels_live(s)
+    assert mudae_crop.app.sync_panels_with_doc(mut s, 1000u64)
+    assert s.border_width_text == "1"
+    assert s.border_hex_text == "#FFFFFF"
+    assert s.pad_hex_text == "#FFFFFF"
+    assert s.pal.due(1149u64) == false
+    assert s.pal.due(1150u64)
+    let seq = s.pal.begin_dispatch()
+    assert seq == .Some(1u64)
+    let gen: u64 = match s.tile {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    assert mudae_crop.app.apply_palette_outcome(
+        mut s,
+        mudae_crop.panels.PaletteOutcome { generation: gen, seq: 1u64, palette: two_color_palette() },
+    )
+
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Borda")
+    assert text.contains("1 px")
+    assert text.contains("#FFFFFF · —")
+    assert text.contains("#FF0000 · 75 %")
+    let panels_id = ui.key("root").child("panels")
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .Some(_)
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("pad-hex")) is .Some(_)
+    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-width")) is .Some(_)
+    let swatch_id = panels_id.child("palette-row").child("palette-swatches").child("palette-swatches-1").child("palette-entry-1").child("palette-swatch-1")
+    assert ui.Scene.rect_of(w, swatch_id) is .Some(_)
+}
+
+test "campos HEX e largura: válido aplica no Doc, inválido marca o erro" {
+    let s = ready_state()
+    let _ = mudae_crop.app.on(mut s, .BorderWidthChanged("6"), ui.Cmds.new())
+    assert doc_of(s).border.width == 6u32
+    let _ = mudae_crop.app.on(mut s, .BorderHexChanged("#112233"), ui.Cmds.new())
+    assert doc_of(s).border.color == mudae_crop.core.Rgb { r: 17u8, g: 34u8, b: 51u8 }
+    assert !s.hex_invalid
+    let _ = mudae_crop.app.on(mut s, .BorderHexChanged("#GGGGGG"), ui.Cmds.new())
+    assert s.hex_invalid
+    assert doc_of(s).border.color == mudae_crop.core.Rgb { r: 17u8, g: 34u8, b: 51u8 }
+    let _ = mudae_crop.app.on(mut s, .PadHexChanged("00CC88"), ui.Cmds.new())
+    assert doc_of(s).pad_color == mudae_crop.core.Rgb { r: 0u8, g: 204u8, b: 136u8 }
+    assert !s.hex_invalid
+}
+
+test "[ e ] no palco mudam a largura da borda, com piso em zero" {
+    let s = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let stage_id = ui.key("root").child("stage").child("tile").child("tile-stage")
+    let .Some(frame) = ui.Scene.rect_of(w, stage_id) else { assert false; return }
+    let fx = frame.x + frame.w * 0.5
+    let fy = frame.y + frame.h * 0.5
+    w.input_with(mut s, .Down { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: fx, y: fy }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 93u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert doc_of(s).border.width == 2u32
+    w.input_with(mut s, .Key { key: .Char { ch: 93u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert doc_of(s).border.width == 3u32
+    w.input_with(mut s, .Key { key: .Char { ch: 91u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert doc_of(s).border.width == 2u32
+    w.input_with(mut s, .Key { key: .Char { ch: 91u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Key { key: .Char { ch: 91u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert doc_of(s).border.width == 0u32
+    w.input_with(mut s, .Key { key: .Char { ch: 91u32 }, mods: ui.Mods {} }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert doc_of(s).border.width == 0u32
+}
+
+test "mudar o recorte remarcar o debounce pela sincronização do Doc" {
+    let s = ready_state()
+    assert mudae_crop.app.sync_panels_with_doc(mut s, 1000u64)
+    assert !mudae_crop.app.sync_panels_with_doc(mut s, 1100u64)
+    let _ = mudae_crop.app.on(mut s, .BorderWidthUp, ui.Cmds.new())
+    assert mudae_crop.app.sync_panels_with_doc(mut s, 1200u64)
+    assert s.border_width_text == "2"
+    assert !s.pal.due(1349u64)
+    assert s.pal.due(1350u64)
+    // Nota: 1350 = 1200 + 150: o debounce partiu da mudança, não do desenho.
+}
+
+test "clique na cor pede a cópia do HEX e a Clip recebe o texto" {
+    let s = ready_state()
+    assert mudae_crop.app.sync_panels_with_doc(mut s, 1000u64)
+    let _ = s.pal.begin_dispatch()
+    let gen: u64 = match s.tile {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    assert mudae_crop.app.apply_palette_outcome(
+        mut s,
+        mudae_crop.panels.PaletteOutcome { generation: gen, seq: 1u64, palette: two_color_palette() },
+    )
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    {
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    }
+    let swatch_id = ui.key("root").child("panels").child("palette-row").child("palette-swatches").child("palette-swatches-1").child("palette-entry-1").child("palette-swatch-1")
+    let .Some(swatch) = ui.Scene.rect_of(w, swatch_id) else { assert false; return }
+    let x = swatch.x + swatch.w * 0.5
+    let y = swatch.y + swatch.h * 0.5
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.copy_pending
+    assert s.copy_pending_hex == "#FF0000"
+
+    provide { MockClipCopyHex } {
+        assert mudae_crop.app.execute_pending_copy(mut s)
+        assert !s.copy_pending
+        assert s.copied_hex == "#FF0000"
+    }
+}
+
+priv layer MockClipCopyHex: mudae_crop.os.Clip {
+    fn read_image() -> Option<Vec<u8>> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn read_files() -> Vec<str> fails { mudae_crop.os.ClipError } {
+        []
+    }
+
+    fn read_text() -> Option<str> fails { mudae_crop.os.ClipError } {
+        .None
+    }
+
+    fn write_text(text: str) -> () fails { mudae_crop.os.ClipError } {
+        if text == "#FF0000" {
+            ()
+        } else {
+            fail mudae_crop.os.ClipError.Failed { message: "hex inesperado" }
+        }
+    }
+}

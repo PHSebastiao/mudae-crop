@@ -656,5 +656,11 @@ priv fn ja(key: Key) -> str {
         .SecretsTokenSaved => "トークンはこのデバイスに保存されました。",
         .ImagechestInvalidToken => "このトークンは無効です。空にしたり、改行や引用符を含めたりできません。",
         .ImagechestAccountConfirmed => "アカウントを確認しました：{name}。",
+        // --- 画面上の境界線とパレット (issue #47) ---
+        .PanelsPadHexLabel => "塗りつぶしの HEX",
+        .PanelsWidthValue => "{width} px",
+        .PanelsSwatchShare => "{hex} · {percent} %",
+        .PanelsSwatchShareWhite => "{hex} · —",
+        .PanelsUnavailable => "画像の準備ができると、境界線とパレットがここに表示されます。",
     }
 }
