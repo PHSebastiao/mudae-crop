@@ -676,5 +676,10 @@ priv fn en(key: Key) -> str {
         .WaifuPreviewDone => "waifu2x result: {width}×{height}",
         .WaifuOpacityLost => "The waifu2x output introduced transparency into an opaque image. Try exporting again.",
         .WaifuHelperMissing => "waifu2x-ncnn-vulkan was not found in the app folder or on the PATH. Install waifu2x for this system or turn it off; the rest of the editor keeps working.",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "Upload not confirmed: the connection dropped before the reply. Check the post before sending again.",
+        .ChestCheckPost => "Check post",
+        .ChestSensitive => "Sensitive content",
+        .ChestConfirmNothing => "Post \"{postId}\" checked: no new image appeared. It is still unconfirmed.",
     }
 }

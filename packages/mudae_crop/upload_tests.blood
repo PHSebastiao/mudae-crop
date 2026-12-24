@@ -1,0 +1,183 @@
+/// Testes do envio ao Image Chest no estado do app (issue #62), sem
+/// janela: o pedido pelo botão/atalho, o resultado aplicado ao bloco pela
+/// máquina pura, o não confirmado que não reenvia e a seção desenhada.
+namespace mudae_crop.upload_tests
+
+priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind: .Png,
+        src_w: 800u32,
+        src_h: 1000u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(800u64 * 1000u64 * 4u64, 200u8),
+    }
+}
+
+priv fn ready_state() -> (mudae_crop.app.State, u64) {
+    let state = mudae_crop.app.State.new(.PtBr)
+    let gen = mudae_crop.app.begin_import_path(mut state, "/fotos/carta.png")
+    assert mudae_crop.app.apply_import_outcome(mut state, done_outcome(gen))
+    (state, gen)
+}
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn up_of(mut s: mudae_crop.app.State) -> mudae_crop.chest.UploadBlock {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let block = tile.up_block.clone()
+            s.tile = .Some(tile)
+            block
+        },
+        .None => {
+            assert false
+            mudae_crop.chest.UploadBlock.new("")
+        },
+    }
+}
+
+/// Põe o bloco em voo como o despacho do laço faz: seq sobe e a máquina
+/// anda preparando → enviando.
+priv fn mark_sending(mut s: mudae_crop.app.State) {
+    let taken: Option<mudae_crop.app.Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.up_seq += 1u64
+            let _ = mudae_crop.chest.UploadBlock.begin_prepare(mut tile.up_block)
+            let _ = mudae_crop.chest.UploadBlock.begin_send(mut tile.up_block)
+            s.tile = .Some(tile)
+        },
+        .None => assert false,
+    }
+}
+
+priv fn upload_outcome(gen: u64, seq: u64, ok: bool, error: Option<mudae_crop.chest.ChestError>) -> mudae_crop.app.UploadOutcome {
+    mudae_crop.app.UploadOutcome {
+        generation: gen,
+        seq,
+        is_check: false,
+        ok,
+        post_id: if ok { "POST62A" } else { "" },
+        images: if ok {
+            [mudae_crop.chest.UploadedImage { image_id: "IMG62A", link: "https://i.imgchest.com/img62a.png" }]
+        } else {
+            []
+        },
+        described: false,
+        demoted: false,
+        error,
+    }
+}
+
+test "Enviar marca o pedido; padrões são oculto, sem crédito e sem sensível" {
+    let (s, _) = ready_state()
+    assert !s.upload_sensitive && !s.upload_credit && !s.upload_same_post
+    assert s.upload_privacy is .Hidden
+    send(mut s, .UploadSend)
+    assert s.upload_requested
+    send(mut s, .UploadPrivacyCycle)
+    assert s.upload_privacy is .Public
+    send(mut s, .UploadSensitiveToggle)
+    assert s.upload_sensitive
+    send(mut s, .UploadCreditToggle)
+    assert s.upload_credit
+}
+
+test "resultado aplicado: sucesso guarda o selo, a sessão e pede a cópia do link" {
+    let (s, gen) = ready_state()
+    mark_sending(mut s)
+    assert !mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen + 9u64, 1u64, true, .None))
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen, 1u64, true, .None))
+    let block = up_of(mut s)
+    assert block.state is .Uploaded
+    assert block.post_id == "POST62A"
+    assert block.images.len() == 1u64
+    assert s.upload_session_post_id == "POST62A"
+    assert s.upload_copy_link == "https://i.imgchest.com/img62a.png"
+}
+
+test "queda no meio vira não confirmado: Enviar é ignorado e conferir resolve" {
+    let (s, gen) = ready_state()
+    mark_sending(mut s)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen, 1u64, false, .Some(.Unconfirmed)))
+    let block = up_of(mut s)
+    assert block.state is .Unconfirmed
+    assert mudae_crop.chest.UploadBlock.needs_confirm(block.clone())
+    assert !mudae_crop.chest.UploadBlock.can_retry(block.clone())
+    // Reenviar sozinho é ignorado também pela mensagem.
+    send(mut s, .UploadSend)
+    assert !s.upload_requested
+    // Conferir sem nada novo: continua não confirmado, com o aviso ligado.
+    send(mut s, .UploadCheck)
+    assert s.upload_check_requested
+    let empty_check = mudae_crop.app.UploadOutcome {
+        generation: gen,
+        seq: 2u64,
+        is_check: true,
+        ok: false,
+        post_id: "",
+        images: [],
+        described: false,
+        demoted: false,
+        error: .None,
+    }
+    assert mudae_crop.app.apply_upload_outcome(mut s, move empty_check)
+    let after_check = up_of(mut s)
+    assert after_check.state is .Unconfirmed
+    // Conferir com a imagem nova: resolve para enviado.
+    let found_check = mudae_crop.app.UploadOutcome {
+        generation: gen,
+        seq: 3u64,
+        is_check: true,
+        ok: true,
+        post_id: "POST62A",
+        images: [mudae_crop.chest.UploadedImage { image_id: "IMG62A", link: "https://i.imgchest.com/img62a.png" }],
+        described: false,
+        demoted: false,
+        error: .None,
+    }
+    assert mudae_crop.app.apply_upload_outcome(mut s, move found_check)
+    let resolved = up_of(mut s)
+    assert resolved.state is .Uploaded
+    assert resolved.images.len() == 1u64
+}
+
+test "falha e cancelamento aplicados isolam o erro neste bloco" {
+    let (s, gen) = ready_state()
+    mark_sending(mut s)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen, 1u64, false, .Some(.RateLimited { seconds: 7u64 })))
+    let failed = up_of(mut s)
+    assert failed.state is .Failed
+    assert failed.retry_after == 7u64
+    assert failed.error is .Some(.RateLimited { seconds: 7u64 })
+    mark_sending(mut s)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen, 2u64, false, .Some(.Cancelled)))
+    let cancelled = up_of(mut s)
+    assert cancelled.state is .Cancelled
+}
+
+priv fn decl_text(w: ui.Scene<mudae_crop.app.Msg>) -> str fails { std.Malformed } {
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    std.bytes.to_str(bytes)?
+}
+
+test "bloco pronto desenha Enviar, sensível e privacidade oculta" {
+    let (s, _) = ready_state()
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let text = decl_text(w)?
+    assert text.contains("Subir e copiar link")
+    assert text.contains("Conteúdo sensível")
+    assert text.contains("Publicação oculta")
+    let upload_id = ui.key("root").child("stage").child("tile").child("tile-export")
+    assert ui.Scene.rect_of(w, upload_id.child("tile-upload-row").child("tile-upload-btn")) is .Some(_)
+}

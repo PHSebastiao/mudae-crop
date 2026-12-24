@@ -30,6 +30,28 @@ pub fn chest_ref(error: mudae_crop.chest.ChestError) -> TextRef {
         .Offline => TextRef.new(.ImagechestOffline).text("detail", "api.imgchest.com"),
         .Cancelled => TextRef.new(.CommonCancelled),
         .Failed => TextRef.new(.ImagechestUploadFailed),
+        .TooLarge => TextRef.new(.ImagechestTooLarge),
+        .NoFiles => TextRef.new(.ImagechestNoFiles),
+        .MalformedPost => TextRef.new(.ImagechestMalformed),
+        .NotAccepted => TextRef.new(.ImagechestNotAccepted),
+        .PostInvalid => TextRef.new(.ImagechestPostInvalid).text("postId", ""),
+        .PostMissing => TextRef.new(.ImagechestPostMissing).text("postId", ""),
+        .PostNoImages => TextRef.new(.ImagechestPostNoImages).text("postId", ""),
+        .PostNotYours => TextRef.new(.ImagechestPostNotYours).text("postId", ""),
+        .InvalidInput => TextRef.new(.ImagechestUploadFailed),
+        .Unconfirmed => TextRef.new(.ImagechestUploadFailed),
+    }
+}
+
+/// Erro de um envio, já com o id da publicação que o chamador conhece
+/// preenchido nas frases que o pedem.
+pub fn upload_ref(error: mudae_crop.chest.ChestError, post_id: str) -> TextRef {
+    match error {
+        .PostInvalid => TextRef.new(.ImagechestPostInvalid).text("postId", post_id.clone()),
+        .PostMissing => TextRef.new(.ImagechestPostMissing).text("postId", post_id.clone()),
+        .PostNoImages => TextRef.new(.ImagechestPostNoImages).text("postId", post_id.clone()),
+        .PostNotYours => TextRef.new(.ImagechestPostNotYours).text("postId", post_id.clone()),
+        _ => chest_ref(error),
     }
 }
 

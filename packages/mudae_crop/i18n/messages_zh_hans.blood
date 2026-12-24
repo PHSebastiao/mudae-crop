@@ -676,5 +676,10 @@ priv fn zh_hans(key: Key) -> str {
         .WaifuPreviewDone => "waifu2x 结果：{width}×{height}",
         .WaifuOpacityLost => "waifu2x 的输出给不透明图像引入了透明度。请重新导出。",
         .WaifuHelperMissing => "在应用文件夹和 PATH 中都没有找到 waifu2x-ncnn-vulkan。请为此系统安装 waifu2x 或将其关闭；编辑器的其他功能仍可使用。",
+        // --- envio ao Image Chest (issue #62) ---
+        .ChestUnconfirmed => "上传未确认：回复前连接断开。重新发送前请先查看发布。",
+        .ChestCheckPost => "检查发布",
+        .ChestSensitive => "敏感内容",
+        .ChestConfirmNothing => "已检查发布“{postId}”：没有出现新图片。仍未确认。",
     }
 }

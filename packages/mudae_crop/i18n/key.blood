@@ -680,6 +680,11 @@ pub enum Key {
     WaifuPreviewDone,
     WaifuOpacityLost,
     WaifuHelperMissing,
+    // --- envio ao Image Chest (issue #62) ---
+    ChestUnconfirmed,
+    ChestCheckPost,
+    ChestSensitive,
+    ChestConfirmNothing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1359,5 +1364,10 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.WaifuPreviewDone)
     keys.push(Key.WaifuOpacityLost)
     keys.push(Key.WaifuHelperMissing)
+    // --- envio ao Image Chest (issue #62) ---
+    keys.push(Key.ChestUnconfirmed)
+    keys.push(Key.ChestCheckPost)
+    keys.push(Key.ChestSensitive)
+    keys.push(Key.ChestConfirmNothing)
     keys
 }

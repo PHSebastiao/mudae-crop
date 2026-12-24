@@ -8,12 +8,14 @@
 /// carrega o token em campo nenhum — só códigos nomeados, status e a
 /// contagem do `Retry-After`.
 ///
-/// O envio em si (`POST /v1/post`, `POST /v1/post/{id}/add`,
-/// `PUT /v1/file/{id}`), a redução de 200 para 20 arquivos e a máquina de
-/// estados do lote são a issue #62. Daqui a #62 herda o formato do pedido, o
-/// mapa de status e a leitura da resposta de conta, que espelham o cliente
-/// do app original: `data.name` (com reserva no `data.email`) e
-/// `data.is_subscribed` para o Gold.
+/// Issue #62: o envio em si (`POST /v1/post`, `POST /v1/post/{id}/add`,
+/// `PUT /v1/file/{id}`), a redução de 200 para 20 arquivos, a máquina de
+/// estados pura do bloco e a regra de nunca reenviar sozinho um pedido que
+/// pode ter chegado (estado `Unconfirmed` + conferência pela leitura da
+/// publicação). O multipart é montado aqui como bytes do corpo — vai pelo
+/// mesmo `data-binary` do transporte vivo, com o token só no cabeçalho. O
+/// formato do pedido, o mapa de status e a leitura das respostas espelham o
+/// cliente do app original.
 namespace mudae_crop.chest
 
 /// Estados públicos de um bloco no envio em lote (spec §10).
@@ -25,6 +27,9 @@ pub enum UploadState {
     Uploaded
     Failed
     Cancelled
+    /// A conexão caiu no meio de um envio que pode ter chegado ao servidor.
+    /// Nunca sai daqui por reenvio: só a conferência da publicação resolve.
+    Unconfirmed
 }
 
 /// Marca do esqueleto original: `true` enquanto o pacote é só estrutura.
@@ -74,6 +79,28 @@ pub enum ChestError {
     Cancelled
     /// Falha do transporte ou do processo, sem detalhe que possa carregar segredo.
     Failed
+    /// Um arquivo passa de 20 MB (conferido antes de qualquer pedido ou 413).
+    TooLarge
+    /// Nenhum arquivo para subir.
+    NoFiles
+    /// O servidor respondeu 200/201 sem `data.id`/imagens utilizáveis.
+    MalformedPost
+    /// 404 ao criar publicação (`POST /v1/post`): o servidor não aceitou o pedido.
+    NotAccepted
+    /// O id da publicação não tem o formato de id (1–32 alfanuméricos).
+    PostInvalid
+    /// 404 ao ler/somar uma publicação existente.
+    PostMissing
+    /// 403 ao ler uma publicação existente: ela não pode receber imagens.
+    PostNoImages
+    /// 403 ao somar a uma publicação: ela não é da conta ou não aceita imagens.
+    PostNotYours
+    /// Nome de arquivo/título com caractere que quebraria o multipart.
+    InvalidInput
+    /// O transporte falhou DEPOIS que o pedido pode ter chegado (resposta
+    /// perdida no meio): o bloco fica não confirmado e nunca é reenviado
+    /// sozinho — só a conferência da publicação resolve.
+    Unconfirmed
 }
 
 priv fn header_value(headers: Vec<mudae_crop.net.HttpHeader>, name: str) -> Option<str> {
@@ -237,4 +264,917 @@ pub fn check_account(
         .Some(account) => account,
         .None => fail .MalformedAccount,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Envio ao Image Chest (issue #62, spec §10)
+// ---------------------------------------------------------------------------
+
+/// Base da API (spec §10).
+pub const API_BASE: str = "https://api.imgchest.com"
+
+/// Teto por arquivo: 20 MB, em qualquer conta (spec §10).
+pub const MAX_UPLOAD_BYTES: u64 = 20u64 * 1024u64 * 1024u64
+
+/// Arquivos por pedido na conta comum.
+pub const FILES_PER_REQUEST: u64 = 20u64
+
+/// Arquivos por pedido na conta Gold.
+pub const FILES_PER_REQUEST_GOLD: u64 = 200u64
+
+/// Teto do corpo da resposta de publicação/leitura: JSON curto, com a lista
+/// de imagens do post ainda folgada dentro dele.
+pub const POST_MAX_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+
+/// Crédito na descrição quando ligado (molde do original, `UPLOAD_CREDIT`).
+pub const UPLOAD_CREDIT: str = "Cropped with [Mudae Crop](https://github.com/PHSebastiao/mudae-crop/)"
+
+/// Privacidade de uma publicação. O padrão é oculta (spec §10).
+@derive(Copy, Eq, Show)
+pub enum Privacy {
+    Hidden
+    Public
+    Secret
+}
+
+pub fn Privacy.tag(value: Privacy) -> str {
+    match value {
+        .Hidden => "hidden",
+        .Public => "public",
+        .Secret => "secret",
+    }
+}
+
+pub fn privacy_default() -> Privacy {
+    .Hidden
+}
+
+/// Id de publicação/imagem: 1–32 alfanuméricos (molde do original).
+pub fn is_post_id(value: str) -> bool {
+    let clean: str = value.clone()
+    if clean.len() == 0u64 || clean.len() > 32u64 { return false }
+    for c in clean.chars() {
+        let ok = (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || (c >= 48u32 && c <= 57u32)
+        if !ok { return false }
+    }
+    true
+}
+
+/// Link direto do Image Chest: `https` em `imgchest.com` ou subdomínio dele.
+pub fn is_imgchest_link(link: str) -> bool {
+    if !link.starts_with("https://") { return false }
+    if link.contains(" ") || link.contains("\n") || link.contains("\r") { return false }
+    let rest: str = link[8u64..link.len()].clone()
+    let end: u64 = rest.len()
+    let i: u64 = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    let authority: str = rest[0..end].clone()
+    let at: u64 = try {
+        authority.find("@")?
+    } catch {
+        std.NotFound { .. } => authority.len()
+    }
+    if at < authority.len() { authority = authority[at + 1u64..authority.len()].clone() }
+    let colon: bool = authority.contains(":")
+    let host: str = if colon {
+        let ci: u64 = try {
+            authority.find(":")?
+        } catch {
+            std.NotFound { .. } => authority.len()
+        }
+        authority[0..ci].clone()
+    } else {
+        authority.clone()
+    }
+    host == "imgchest.com" || host.ends_with(".imgchest.com")
+}
+
+/// Um arquivo pronto para subir: nome de exibição, tipo e bytes já codificados.
+@derive(Eq, Show)
+pub struct UploadFile {
+    pub name: str
+    pub content_type: str
+    pub bytes: Vec<u8>
+}
+
+/// O que acompanha o envio. `description` vazia desliga o crédito;
+/// `post_id` vazio cria uma publicação nova.
+@derive(Eq, Show)
+pub struct UploadOptions {
+    pub title: str
+    pub privacy: Privacy
+    pub sensitive: bool
+    pub description: str
+    pub post_id: str
+    pub known_images: Vec<str>
+}
+
+pub fn UploadOptions.new(title: str) -> UploadOptions {
+    UploadOptions {
+        title: title.clone(),
+        privacy: .Hidden,
+        sensitive: false,
+        description: "",
+        post_id: "",
+        known_images: [],
+    }
+}
+
+/// Uma imagem já no servidor: id e link direto, na ordem da publicação.
+@derive(Eq, Show)
+pub struct UploadedImage {
+    pub image_id: str
+    pub link: str
+}
+
+/// O resultado de um envio: a publicação, o que este pedido acrescentou
+/// (na ordem dela), tudo o que ela tem agora e se o crédito foi aplicado.
+@derive(Eq, Show)
+pub struct UploadOutcome {
+    pub post_id: str
+    pub images: Vec<UploadedImage>
+    pub known_images: Vec<str>
+    pub described: bool
+    /// `true` quando um pedido de 200 foi recusado e refeito em pedaços de 20.
+    pub demoted: bool
+}
+
+/// A publicação lida pela conferência: id e todas as imagens dela.
+@derive(Eq, Show)
+pub struct PostInfo {
+    pub post_id: str
+    pub images: Vec<UploadedImage>
+}
+
+// --- Máquina de estados pura do bloco (spec §10) ---------------------------
+
+/// Estado de envio de UM bloco, com o que já se sabe da publicação dele.
+/// Transições inválidas são não-op (devolvem `false`): a máquina é total e
+/// o chamador nunca precisa guardar a verdade em outro lugar.
+@derive(Eq, Show)
+pub struct UploadBlock {
+    pub state: UploadState
+    pub post_id: str
+    pub images: Vec<UploadedImage>
+    pub known_images: Vec<str>
+    pub described: bool
+    pub error: Option<ChestError>
+    pub retry_after: u64
+}
+
+pub fn UploadBlock.new(post_id: str) -> UploadBlock {
+    UploadBlock {
+        state: .Queued,
+        post_id: post_id.clone(),
+        images: [],
+        known_images: [],
+        described: false,
+        error: .None,
+        retry_after: 0u64,
+    }
+}
+
+pub fn UploadBlock.can_retry(block: UploadBlock) -> bool {
+    block.state is .Failed | .Cancelled
+}
+
+pub fn UploadBlock.needs_confirm(block: UploadBlock) -> bool {
+    block.state is .Unconfirmed
+}
+
+pub fn UploadBlock.begin_prepare(mut block: UploadBlock) -> bool {
+    match block.state {
+        .Queued | .Failed | .Cancelled => {
+            block.state = .Preparing
+            block.error = .None
+            block.retry_after = 0u64
+            true
+        },
+        _ => false,
+    }
+}
+
+pub fn UploadBlock.begin_send(mut block: UploadBlock) -> bool {
+    if block.state is .Preparing {
+        block.state = .Sending
+        block.error = .None
+        true
+    } else {
+        false
+    }
+}
+
+pub fn UploadBlock.mark_uploaded(mut block: UploadBlock, post_id: str, move images: Vec<UploadedImage>, described: bool) -> bool {
+    match block.state {
+        .Sending | .Unconfirmed | .Preparing => {
+            block.state = .Uploaded
+            block.post_id = post_id.clone()
+            for img in images.view_of() {
+                block.images.push(img.clone())
+                if !contains_str(block.known_images.clone(), img.image_id.clone()) {
+                    block.known_images.push(img.image_id.clone())
+                }
+            }
+            block.described = described
+            block.error = .None
+            block.retry_after = 0u64
+            true
+        },
+        _ => false,
+    }
+}
+
+pub fn UploadBlock.mark_failed(mut block: UploadBlock, error: ChestError) -> bool {
+    match block.state {
+        .Preparing | .Sending => {
+            block.state = .Failed
+            block.error = .Some(error)
+            block.retry_after = match error {
+                .RateLimited { seconds } => seconds,
+                _ => 0u64,
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Único caminho para `Unconfirmed`: uma queda no meio do envio. De
+/// `Unconfirmed` não se sai por preparo/envio — só pela conferência
+/// (`mark_uploaded` a partir da leitura da publicação).
+pub fn UploadBlock.mark_unconfirmed(mut block: UploadBlock, error: ChestError) -> bool {
+    if block.state is .Sending {
+        block.state = .Unconfirmed
+        block.error = .Some(error)
+        true
+    } else {
+        false
+    }
+}
+
+pub fn UploadBlock.mark_cancelled(mut block: UploadBlock) -> bool {
+    match block.state {
+        .Queued | .Preparing | .Sending => {
+            block.state = .Cancelled
+            block.error = .Some(.Cancelled)
+            block.retry_after = 0u64
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn contains_str(list: Vec<str>, want: str) -> bool {
+    for item in list.view_of() {
+        if item == want { return true }
+    }
+    false
+}
+
+priv fn contains_image(list: Vec<UploadedImage>, want_id: str) -> bool {
+    for item in list.view_of() {
+        if item.image_id == want_id { return true }
+    }
+    false
+}
+
+/// Liga o resultado de um envio ao bloco pela máquina, sem o chamador
+/// precisar saber qual transição cabe: sucesso sobe, cancelamento cancela,
+/// `Unconfirmed` fica não confirmado e o resto falha isolado neste bloco.
+pub fn UploadBlock.apply_result(mut block: UploadBlock, outcome: Result<UploadOutcome, ChestError>) -> bool {
+    match outcome {
+        .Ok(done) => UploadBlock.mark_uploaded(mut block, done.post_id.clone(), done.images.clone(), done.described),
+        .Err(error) => {
+            match error {
+                .Cancelled => UploadBlock.mark_cancelled(mut block),
+                .Unconfirmed => UploadBlock.mark_unconfirmed(mut block, error),
+                _ => UploadBlock.mark_failed(mut block, error),
+            }
+        },
+    }
+}
+
+/// O gancho do lote (#63): aplica resultados de vários blocos um a um; um
+/// falho não perde os que já subiram — cada bloco guarda o seu desfecho.
+pub fn apply_batch_results(move blocks: Vec<UploadBlock>, move results: Vec<Result<UploadOutcome, ChestError>>) -> Vec<UploadBlock> {
+    let n: u64 = if blocks.len() < results.len() { blocks.len() } else { results.len() }
+    let i: u64 = 0u64
+    while i < n {
+        let block: UploadBlock = std.mem.replace(mut blocks[i], UploadBlock.new(""))
+        let result: Result<UploadOutcome, ChestError> = std.mem.replace(mut results[i], .Err(.Failed))
+        let _ = UploadBlock.apply_result(mut block, result)
+        blocks[i] = block
+        i += 1u64
+    }
+    blocks
+}
+
+// --- Limites e pedaços (spec §10) ------------------------------------------
+
+/// Tamanho do pedaço por pedido pela conta: Gold tenta 200, o resto 20.
+pub fn chunk_size_for(gold: Option<bool>) -> u64 {
+    match gold {
+        .Some(true) => FILES_PER_REQUEST_GOLD,
+        _ => FILES_PER_REQUEST,
+    }
+}
+
+/// Recusa de um pedaço grande é evidência de conta comum? Só um 4xx do
+/// servidor (diferente de 404) num pedaço acima de 20: 404 (publicação
+/// sumida), 401, 413 e 429 falhariam igual num pedaço de 20.
+pub fn should_demote(chunk_len: u64, error: ChestError) -> bool {
+    if chunk_len <= FILES_PER_REQUEST { return false }
+    match error {
+        .ServerFailure { status } => status >= 400u32 && status < 500u32 && status != 404u32,
+        _ => false,
+    }
+}
+
+/// A regra de ouro do lote: `true` somente para o reenvio SEGURO de um
+/// pedaço recusado com resposta do servidor (que prova que o pedido NÃO
+/// chegou inteiro) — nunca para uma resposta perdida. O fallback de
+/// 200→20 passa por aqui; queda de conexão no meio, não.
+pub fn may_resend_safely(error: ChestError) -> bool {
+    match error {
+        .ServerFailure { status } => status >= 400u32 && status < 500u32,
+        .Unauthorized | .TooLarge | .RateLimited { .. } | .PostMissing | .PostInvalid |
+        .PostNoImages | .PostNotYours | .NotAccepted => true,
+        _ => false,
+    }
+}
+
+// --- Multipart e formulários (puros) ----------------------------------------
+
+/// Fronteira fixa do multipart: o corpo é montado aqui, nunca pelo argv.
+pub const MULTIPART_BOUNDARY: str = "----mudae-crop-imgchest-62"
+
+priv fn multipart_safe(value: str) -> bool {
+    !(value.contains("\n") || value.contains("\r") || value.contains("\""))
+}
+
+priv fn push_text(mut out: Vec<u8>, text: str) {
+    out.push_bytes(std.bytes.of_str(text).view_of())
+}
+
+/// Corpo `multipart/form-data`: campos escalares primeiro, depois cada
+/// arquivo em `images[]` (molde do original). Puro, para o teste conferir
+/// a forma sem transporte nenhum.
+pub fn multipart_body(fields_title: str, privacy: Privacy, sensitive: bool, include_fields: bool, files: Vec<UploadFile>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if include_fields {
+        push_text(mut out, "--$MULTIPART_BOUNDARY\r\n")
+        push_text(mut out, "Content-Disposition: form-data; name=\"title\"\r\n\r\n")
+        push_text(mut out, fields_title.clone())
+        push_text(mut out, "\r\n")
+        push_text(mut out, "--$MULTIPART_BOUNDARY\r\n")
+        push_text(mut out, "Content-Disposition: form-data; name=\"privacy\"\r\n\r\n")
+        push_text(mut out, Privacy.tag(privacy))
+        push_text(mut out, "\r\n")
+        push_text(mut out, "--$MULTIPART_BOUNDARY\r\n")
+        push_text(mut out, "Content-Disposition: form-data; name=\"nsfw\"\r\n\r\n")
+        push_text(mut out, if sensitive { "true" } else { "false" })
+        push_text(mut out, "\r\n")
+    }
+    for file in files.view_of() {
+        let ctype: str = if file.content_type.trim().len() > 0u64 { file.content_type.clone() } else { "image/png" }
+        push_text(mut out, "--$MULTIPART_BOUNDARY\r\n")
+        push_text(mut out, "Content-Disposition: form-data; name=\"images[]\"; filename=\"${file.name}\"\r\n")
+        push_text(mut out, "Content-Type: $ctype\r\n\r\n")
+        out.push_bytes(file.bytes.view_of())
+        push_text(mut out, "\r\n")
+    }
+    push_text(mut out, "--$MULTIPART_BOUNDARY--\r\n")
+    out
+}
+
+/// Codificação `application/x-www-form-urlencoded` de um valor (o crédito):
+/// alfanumérico e `-_.~` passam, espaço vira `+`, o resto vira `%XX`.
+pub fn form_urlencode(value: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(value).view_of() {
+        let keep = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if keep {
+            out.push(std.text.from_scalar(b.to_u32()))
+        } else if b == 32u8 {
+            out.push("+")
+        } else {
+            out.push("%")
+            out.push(std.text.from_scalar(hex_digit_upper((b >> 4u8) & 15u8)))
+            out.push(std.text.from_scalar(hex_digit_upper(b & 15u8)))
+        }
+    }
+    out
+}
+
+priv fn hex_digit_upper(v: u8) -> u32 {
+    if v < 10u8 { (v + 48u8).to_u32() } else { (v + 55u8).to_u32() }
+}
+
+// --- Leitura das respostas (espelha o cliente original) ---------------------
+
+@derive(Eq, Show)
+priv struct ParsedImage {
+    image_id: str
+    link: str
+    position: u64
+}
+
+priv fn json_u64_field(value: std.json.Value, key: str, fallback: u64) -> u64 {
+    match value.get_view(key) {
+        .Some(field) => match field.as_f64() {
+            .Some(n) => if n < 0.0 { fallback } else { n.to_u64() },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+/// Todas as imagens com link válido de um corpo de publicação, na ordem
+/// declarada (`position`, com o índice como reserva).
+priv fn images_in(body: Vec<u8>) -> Vec<ParsedImage> {
+    let out: Vec<ParsedImage> = []
+    let text: str = try {
+        std.text.from_utf8(body)?
+    } catch {
+        std.Malformed { .. } => return out
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return out
+    }
+    let data: std.json.Value = match parsed.get_view("data") {
+        .Some(value) => value.to_owned(),
+        .None => return out,
+    }
+    let images: std.json.Value = match data.get_view("images") {
+        .Some(value) => value.to_owned(),
+        .None => return out,
+    }
+    match images {
+        std.json.Value.List { items } => {
+            let index: u64 = 0u64
+            for raw in items.view_of() {
+                let img: std.json.Value = raw.clone()
+                let link: str = json_str_field(img.clone(), "link")
+                let image_id: str = json_str_field(img.clone(), "id")
+                if is_imgchest_link(link.clone()) && image_id.len() > 0u64 {
+                    let position: u64 = json_u64_field(img.clone(), "position", index)
+                    out.push(ParsedImage { image_id, link, position })
+                }
+                index += 1u64
+            }
+        },
+        _ => {}
+    }
+    out
+}
+
+priv fn sort_images(move images: Vec<ParsedImage>) -> Vec<ParsedImage> {
+    let n: u64 = images.len()
+    let i: u64 = 0u64
+    while i < n {
+        let j: u64 = 0u64
+        while j + 1u64 < n - i {
+            if images[j].position > images[j + 1u64].position {
+                let tmp: ParsedImage = images[j].clone()
+                images[j] = images[j + 1u64].clone()
+                images[j + 1u64] = tmp
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    images
+}
+
+priv fn parsed_post_id(body: Vec<u8>) -> str {
+    let text: str = try {
+        std.text.from_utf8(body)?
+    } catch {
+        std.Malformed { .. } => return ""
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return ""
+    }
+    match parsed.get_view("data") {
+        .Some(data) => json_str_field(data.to_owned(), "id"),
+        .None => "",
+    }
+}
+
+/// Lê a resposta de um `POST` de publicação: as imagens NOVAS (as que não
+/// estavam em `known`, quando há `known`) na ordem dela, mais tudo o que a
+/// publicação tem agora. `None` quando não há id/link utilizável — um
+/// acréscimo que não traz nada novo nunca vira o link de outra imagem.
+pub fn parse_post(body: Vec<u8>, known: Option<Vec<str>>) -> Option<PostInfo> {
+    let post_id: str = parsed_post_id(body.clone())
+    if post_id.len() == 0u64 { return .None }
+    let all: Vec<ParsedImage> = sort_images(move images_in(body))
+    if all.len() == 0u64 { return .None }
+    let fresh: Vec<UploadedImage> = []
+    let everything: Vec<UploadedImage> = []
+    for img in all.view_of() {
+        everything.push(UploadedImage { image_id: img.image_id.clone(), link: img.link.clone() })
+        let is_new = match known {
+            .Some(ids) => !contains_str(ids.clone(), img.image_id.clone()),
+            .None => true,
+        }
+        if is_new {
+            fresh.push(UploadedImage { image_id: img.image_id.clone(), link: img.link.clone() })
+        }
+    }
+    match known {
+        .Some(_) => {
+            if fresh.len() == 0u64 { return .None }
+            .Some(PostInfo { post_id, images: fresh })
+        },
+        .None => .Some(PostInfo { post_id, images: everything }),
+    }
+}
+
+/// Os ids que uma leitura devolve, para o `known` do próximo pedaço.
+pub fn post_image_ids(info: PostInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    for img in info.images.view_of() {
+        out.push(img.image_id.clone())
+    }
+    out
+}
+
+// --- Pedidos (puros) ---------------------------------------------------------
+
+priv fn auth_headers(token: str, extra: Vec<mudae_crop.net.HttpHeader>) -> Vec<mudae_crop.net.HttpHeader> {
+    let headers: Vec<mudae_crop.net.HttpHeader> = []
+    headers.push(mudae_crop.net.HttpHeader { name: "Authorization", value: "Bearer $token".clone() })
+    headers.push(mudae_crop.net.HttpHeader { name: "Accept", value: "application/json" })
+    for h in extra.view_of() {
+        headers.push(h.clone())
+    }
+    headers
+}
+
+priv fn post_request(method: str, url: str, token: str, body: Vec<u8>, content_type: str, curl_program: str, temp_dir: str) -> mudae_crop.net.HttpRequest {
+    let extra: Vec<mudae_crop.net.HttpHeader> = []
+    if content_type.len() > 0u64 {
+        extra.push(mudae_crop.net.HttpHeader { name: "Content-Type", value: content_type.clone() })
+    }
+    mudae_crop.net.HttpRequest {
+        method: method.clone(),
+        url: url.clone(),
+        headers: auth_headers(token, extra),
+        body: body.clone(),
+        max_bytes: POST_MAX_BYTES,
+        curl_program: curl_program.clone(),
+        temp_dir: temp_dir.clone(),
+    }
+}
+
+/// `POST /v1/post` (criar) ou `POST /v1/post/{id}/add` (somar), já montado.
+pub fn upload_request(
+    token: str,
+    opts: UploadOptions,
+    files: Vec<UploadFile>,
+    curl_program: str,
+    temp_dir: str,
+) -> Result<mudae_crop.net.HttpRequest, ChestError> {
+    let clean: str = match token_clean(token) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if !multipart_safe(opts.title.clone()) { return .Err(.InvalidInput) }
+    for file in files.view_of() {
+        if file.name.len() == 0u64 || !multipart_safe(file.name.clone()) || !multipart_safe(file.content_type.clone()) {
+            return .Err(.InvalidInput)
+        }
+    }
+    let appending: bool = opts.post_id.trim().len() > 0u64
+    let url: str = if appending {
+        if !is_post_id(opts.post_id.clone()) { return .Err(.PostInvalid) }
+        "$API_BASE/v1/post/${opts.post_id.trim()}/add".clone()
+    } else {
+        "$API_BASE/v1/post".clone()
+    }
+    let body: Vec<u8> = multipart_body(opts.title.clone(), opts.privacy, opts.sensitive, !appending, files)
+    .Ok(post_request("POST", url, clean, body, "multipart/form-data; boundary=$MULTIPART_BOUNDARY", curl_program, temp_dir))
+}
+
+/// `GET /v1/post/{id}`: a leitura que valida um acréscimo e confere um
+/// envio não confirmado. Id inválido é recusado antes do pedido.
+pub fn get_post_request(
+    token: str,
+    post_id: str,
+    curl_program: str,
+    temp_dir: str,
+) -> Result<mudae_crop.net.HttpRequest, ChestError> {
+    let clean: str = match token_clean(token) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if !is_post_id(post_id.clone()) { return .Err(.PostInvalid) }
+    .Ok(post_request("GET", "$API_BASE/v1/post/$post_id".clone(), clean, [], "", curl_program, temp_dir))
+}
+
+/// `PUT /v1/file/{id}`: o crédito na descrição da imagem já subida.
+pub fn describe_request(
+    token: str,
+    image_id: str,
+    description: str,
+    curl_program: str,
+    temp_dir: str,
+) -> Result<mudae_crop.net.HttpRequest, ChestError> {
+    let clean: str = match token_clean(token) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if !is_post_id(image_id.clone()) { return .Err(.InvalidInput) }
+    let body: Vec<u8> = std.bytes.of_str("description=${form_urlencode(description.clone())}")
+    .Ok(post_request("PUT", "$API_BASE/v1/file/$image_id".clone(), clean, body, "application/x-www-form-urlencoded", curl_program, temp_dir))
+}
+
+// --- Transporte das operações ------------------------------------------------
+
+/// Erro de transporte de um POST: o que pode ter chegado vira
+/// `Unconfirmed` — nunca `Offline` (que liberaria um reenvio sozinho).
+priv fn post_transport_error(error: mudae_crop.net.HttpError) -> ChestError {
+    match error {
+        .Cancelled => .Cancelled,
+        .Unreachable { .. } => .Offline,
+        .Failed { .. } => .Unconfirmed,
+        .TooLarge { .. } => .Failed,
+        .InvalidConfig { .. } => .Failed,
+    }
+}
+
+/// Erro de transporte de um GET idempotente: conferir de novo é seguro.
+priv fn get_transport_error(error: mudae_crop.net.HttpError) -> ChestError {
+    match error {
+        .Cancelled => .Cancelled,
+        .Unreachable { .. } => .Offline,
+        .Failed { .. } => .Offline,
+        .TooLarge { .. } => .Failed,
+        .InvalidConfig { .. } => .Failed,
+    }
+}
+
+priv fn status_error(status: u32, headers: Vec<mudae_crop.net.HttpHeader>, appending: bool) -> Option<ChestError> {
+    if status == 401u32 { return .Some(.Unauthorized) }
+    if status == 413u32 { return .Some(.TooLarge) }
+    if status == 429u32 { return .Some(.RateLimited { seconds: retry_after_seconds(headers) }) }
+    if status == 404u32 {
+        return .Some(if appending { .PostMissing } else { .NotAccepted })
+    }
+    if status == 403u32 && appending { return .Some(.PostNotYours) }
+    if status >= 400u32 { return .Some(.ServerFailure { status }) }
+    .None
+}
+
+/// Lê uma publicação (`GET /v1/post/{id}`) com o mapa de status do original:
+/// 404 é id inexistente, 403 é publicação que não pode receber imagens.
+pub fn get_post(
+    token: str,
+    post_id: str,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> PostInfo needs { mudae_crop.net.Http } fails { ChestError } {
+    let req: mudae_crop.net.HttpRequest = match get_post_request(token, post_id.clone(), curl_program, temp_dir) {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+    let resp: mudae_crop.net.HttpResponse = try {
+        mudae_crop.net.Http.send(req, progress, stop)?
+    } catch {
+        e => fail get_transport_error(e),
+    }
+    if resp.status == 404u32 { fail .PostMissing }
+    if resp.status == 403u32 { fail .PostNoImages }
+    match status_error(resp.status, resp.headers.clone(), true) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    if resp.status != 200u32 { fail .ServerFailure { status: resp.status } }
+    match parse_post(resp.body.clone(), .None) {
+        .Some(info) => {
+            if info.post_id == post_id { info } else { fail .MalformedPost }
+        },
+        .None => fail .MalformedPost,
+    }
+}
+
+/// O crédito na primeira imagem, melhor esforço: devolve `false` em
+/// qualquer falha e nunca derruba um envio que já subiu (molde original).
+pub fn describe_image(
+    token: str,
+    image_id: str,
+    description: str,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> bool needs { mudae_crop.net.Http } {
+    if description.trim().len() == 0u64 { return false }
+    let req: mudae_crop.net.HttpRequest = match describe_request(token, image_id, description.clone(), curl_program, temp_dir) {
+        .Ok(value) => value,
+        .Err(_) => return false,
+    }
+    let outcome: Result<mudae_crop.net.HttpResponse, mudae_crop.net.HttpError> = try {
+        .Ok(mudae_crop.net.Http.send(req, progress, stop)?)
+    } catch {
+        e => .Err(e),
+    }
+    match outcome {
+        .Ok(resp) => resp.status >= 200u32 && resp.status < 300u32,
+        .Err(_) => false,
+    }
+}
+
+/// Sobe UM pedaço (cria ou soma) e lê a resposta. `known` é o conjunto de
+/// imagens que a publicação já tinha (`None` numa criação): é ele que
+/// separa as imagens deste pedido das anteriores sem adivinhar.
+priv fn upload_chunk(
+    token: str,
+    opts: UploadOptions,
+    files: Vec<UploadFile>,
+    known: Option<Vec<str>>,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> PostInfo needs { mudae_crop.net.Http } fails { ChestError } {
+    let appending: bool = opts.post_id.trim().len() > 0u64
+    let req: mudae_crop.net.HttpRequest = match upload_request(token, opts, files, curl_program, temp_dir) {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+    let resp: mudae_crop.net.HttpResponse = try {
+        mudae_crop.net.Http.send(req, progress, stop)?
+    } catch {
+        e => fail post_transport_error(e),
+    }
+    match status_error(resp.status, resp.headers.clone(), appending) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    if resp.status != 200u32 && resp.status != 201u32 {
+        fail .ServerFailure { status: resp.status }
+    }
+    match parse_post(resp.body.clone(), known) {
+        .Some(info) => info,
+        .None => fail .MalformedPost,
+    }
+}
+
+/// Sobe todos os arquivos, em pedaços do tamanho da conta. Um pedaço de
+/// 200 recusado com 4xx (≠404) volta para 20 e é refeito — o servidor
+/// respondeu, então o pedido comprovadamente não chegou inteiro, e esse é
+/// o único reenvio automático permitido. Queda no meio vira `Unconfirmed`
+/// e para tudo sem repetir nada.
+pub fn upload_files(
+    token: str,
+    files: Vec<UploadFile>,
+    opts: UploadOptions,
+    gold: Option<bool>,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> UploadOutcome needs { mudae_crop.net.Http } fails { ChestError } {
+    let clean: str = match token_clean(token) {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+    if files.len() == 0u64 { fail .NoFiles }
+    for file in files.view_of() {
+        if file.bytes.len() > MAX_UPLOAD_BYTES { fail .TooLarge }
+    }
+    let current: UploadOptions = opts.clone()
+    let appending_initial: bool = current.post_id.trim().len() > 0u64
+    let known: Option<Vec<str>> = .None
+    if appending_initial {
+        if !is_post_id(current.post_id.clone()) { fail .PostInvalid }
+        match current.known_images.len() {
+            0u64 => {
+                let info: PostInfo = try {
+                    get_post(clean.clone(), current.post_id.clone(), curl_program.clone(), temp_dir.clone(), progress, stop)?
+                } catch {
+                    e => fail e,
+                }
+                current.known_images = post_image_ids(info)
+            },
+            _ => {}
+        }
+        known = .Some(current.known_images.clone())
+    }
+    let chunk_size: u64 = chunk_size_for(gold)
+    let demoted: bool = false
+    let all_images: Vec<UploadedImage> = []
+    let post_id_now: str = current.post_id.clone()
+    let described: bool = false
+    let at: u64 = 0u64
+    while at < files.len() {
+        if mudae_crop.net.CancelToken.is_cancelled(stop) { fail .Cancelled }
+        let remaining: u64 = files.len() - at
+        let take: u64 = if remaining < chunk_size { remaining } else { chunk_size }
+        let chunk: Vec<UploadFile> = []
+        let ci: u64 = 0u64
+        while ci < take {
+            chunk.push(files[at + ci].clone())
+            ci += 1u64
+        }
+        let info: PostInfo = try {
+            upload_chunk(clean, current.clone(), chunk.clone(), known.clone(), curl_program, temp_dir, progress, stop)?
+        } catch {
+            e => {
+                // 200→20: só com resposta do servidor na mão (recusa), nunca
+                // com uma resposta perdida — `should_demote` já é 4xx≠404.
+                if should_demote(take, e) {
+                    chunk_size = FILES_PER_REQUEST
+                    demoted = true
+                    continue
+                }
+                fail e
+            },
+        }
+        post_id_now = info.post_id.clone()
+        if !contains_image(all_images.clone(), info.images[0u64].image_id.clone()) {
+            for img in info.images.view_of() {
+                all_images.push(img.clone())
+            }
+        }
+        // O crédito vai só na primeira imagem do primeiro pedaço (molde).
+        if !described && current.description.trim().len() > 0u64 {
+            if info.images.len() > 0u64 {
+                described = describe_image(
+                    clean, info.images[0u64].image_id.clone(), current.description.clone(),
+                    curl_program, temp_dir, progress, stop,
+                )
+            }
+        }
+        // O próximo pedaço soma a esta publicação e já conhece as imagens dela.
+        current.post_id = info.post_id.clone()
+        let known_next: Vec<str> = match known {
+            .Some(ids) => ids.clone(),
+            .None => [],
+        }
+        match known {
+            .Some(_) => {
+                for img in info.images.view_of() {
+                    if !contains_str(known_next.clone(), img.image_id.clone()) {
+                        known_next.push(img.image_id.clone())
+                    }
+                }
+            },
+            .None => {
+                known_next = post_image_ids(info.clone())
+            },
+        }
+        known = .Some(known_next.clone())
+        current.known_images = known_next
+        at += take
+    }
+    UploadOutcome {
+        post_id: post_id_now,
+        images: all_images,
+        known_images: match known {
+            .Some(ids) => ids,
+            .None => [],
+        },
+        described,
+        demoted,
+    }
+}
+
+/// Confere um envio não confirmado pela leitura da publicação: o que
+/// aparecer além de `known_images` foi este envio. Nada novo devolve
+/// `None` (continua não confirmado — reenviar continua proibido).
+pub fn confirm_post(
+    token: str,
+    post_id: str,
+    known_images: Vec<str>,
+    curl_program: str,
+    temp_dir: str,
+    progress: mudae_crop.net.ProgressSlot,
+    stop: mudae_crop.net.CancelToken,
+) -> Option<PostInfo> needs { mudae_crop.net.Http } fails { ChestError } {
+    let info: PostInfo = get_post(token, post_id, curl_program, temp_dir, progress, stop)?
+    let fresh: Vec<UploadedImage> = []
+    for img in info.images.view_of() {
+        if !contains_str(known_images, img.image_id.clone()) {
+            fresh.push(img.clone())
+        }
+    }
+    if fresh.len() == 0u64 { return .None }
+    .Some(PostInfo { post_id: info.post_id.clone(), images: fresh })
 }

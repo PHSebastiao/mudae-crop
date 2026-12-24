@@ -323,6 +323,11 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 waifu_prev_error: .None,
                 waifu_prev_seq: 0u64,
                 waifu_prev_applied_seq: 0u64,
+                up_block: mudae_crop.chest.UploadBlock.new(""),
+                up_seq: 0u64,
+                up_applied_seq: 0u64,
+                up_check_empty: false,
+
             }
         },
     }
