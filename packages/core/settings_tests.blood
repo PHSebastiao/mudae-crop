@@ -24,6 +24,7 @@ priv fn full_settings() -> mudae_crop.core.Settings {
         skipped_update_version: "0.2.0",
         tour_seen: true,
         editor_tour_seen: true,
+        window: mudae_crop.core.WindowGeometry { width: 1400u32, height: 900u32, x: .Some(40), y: .Some(-20) },
     }
 }
 
@@ -136,6 +137,61 @@ test "settings invalid fields fall back alone without dropping the rest" {
     assert with_token.language == "es"
     assert !encoded.contains("segredo")
     assert !encoded.contains("token")
+}
+
+test "window geometry defaults, sanitizes per axis and round-trips (issue #66)" {
+    let defaults = mudae_crop.core.Settings.default()
+    assert defaults.window == mudae_crop.core.WindowGeometry { width: 1200u32, height: 800u32, x: .None, y: .None }
+
+    // Válida passa inteira; eixo ruim cai só no seu padrão.
+    let ok = mudae_crop.core.parse_settings("{\"windowWidth\":1600,\"windowHeight\":1000,\"windowX\":120,\"windowY\":-30}")
+    assert ok.window == mudae_crop.core.WindowGeometry { width: 1600u32, height: 1000u32, x: .Some(120), y: .Some(-30) }
+    let small = mudae_crop.core.parse_settings("{\"windowWidth\":800,\"windowHeight\":1000}")
+    assert small.window.width == 1200u32 && small.window.height == 1000u32
+    let huge = mudae_crop.core.parse_settings("{\"windowWidth\":999999,\"windowHeight\":-5}")
+    assert huge.window.width == 1200u32 && huge.window.height == 800u32
+    let wrong_types = mudae_crop.core.parse_settings("{\"windowWidth\":\"1920\",\"windowHeight\":null,\"windowX\":\"10\",\"windowY\":true}")
+    assert wrong_types.window == defaults.window
+    // Fracionário arredonda como os demais números.
+    let frac = mudae_crop.core.parse_settings("{\"windowWidth\":1600.6,\"windowHeight\":999.4,\"windowX\":10.5,\"windowY\":20.4}")
+    assert frac.window.width == 1601u32 && frac.window.height == 999u32
+    assert frac.window.x == .Some(11) && frac.window.y == .Some(20)
+
+    // Posição pela metade ou fora da faixa some inteira, sem tocar o tamanho.
+    let half = mudae_crop.core.parse_settings("{\"windowWidth\":1600,\"windowX\":120}")
+    assert half.window.width == 1600u32 && half.window.x.is_none() && half.window.y.is_none()
+    let far = mudae_crop.core.parse_settings("{\"windowX\":999999,\"windowY\":0}")
+    assert far.window.x.is_none() && far.window.y.is_none()
+
+    // Round-trip pelo JSON codificado, com null quando não há posição.
+    let geo = mudae_crop.core.WindowGeometry { width: 1500u32, height: 950u32, x: .Some(-120), y: .Some(45) }
+    let text: str = mudae_crop.core.encode_settings(mudae_crop.core.Settings {
+        language: "en",
+        default_privacy: .Hidden,
+        save_folder: .None,
+        border_color: mudae_crop.core.Rgb.white(),
+        border_width: 1u32,
+        export_format: .Gif,
+        frame_ratio: .Mudae,
+        snap_ratios: true,
+        upload_credit: false,
+        import_mode: .Append,
+        image_chest_gold: .None,
+        same_post: false,
+        skipped_update_version: "",
+        tour_seen: false,
+        editor_tour_seen: false,
+        window: geo,
+    })
+    assert text.contains("\"windowWidth\":1500")
+    assert text.contains("\"windowX\":-120")
+    assert mudae_crop.core.parse_settings(text).window == geo
+    assert mudae_crop.core.parse_settings(mudae_crop.core.encode_settings(defaults.clone())).window == defaults.window
+
+    // O saneamento direto cobre quem monta a geometria fora do JSON.
+    let dirty = mudae_crop.core.WindowGeometry { width: 10u32, height: 5000u32, x: .Some(1), y: .None }
+    assert mudae_crop.core.WindowGeometry.sanitized(dirty)
+        == mudae_crop.core.WindowGeometry { width: 1200u32, height: 5000u32, x: .None, y: .None }
 }
 
 test "save_settings writes a sibling temp then renames it into place" {

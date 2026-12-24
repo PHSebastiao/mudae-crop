@@ -6613,15 +6613,21 @@ pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs 
     }
 }
 
-/// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
+/// Abre a janela no tamanho/posição lembrados (S3, issue #66; padrão
+/// 1200×800, mínimo 960×640) e roda o laço dirigido por evento. Os
+/// `open_paths` da linha de comando (O10) entram como lote importando.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
+    let settings_path: str = settings_path_from_home(std.sys.Env.var("HOME"))
+    let geometry = load_window_geometry(settings_path.clone())
+    let win_w: f32 = geometry.width.to_f32()
+    let win_h: f32 = geometry.height.to_f32()
     let start_ns = ui.WindowHost.now_ns()
     let sh = ui.Window.open(
-        WINDOW_W,
-        WINDOW_H,
+        win_w,
+        win_h,
         TITLE,
         ui.tokens.Theme.Dark,
         ui.SurfaceMode.Standard { min_w_pt: MIN_W, min_h_pt: MIN_H },
@@ -6633,8 +6639,19 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     if !open_ok { return 2u8 }
     defer sh.close()
 
-    let w = ui.Scene.open<Msg>(64u64, WINDOW_W, WINDOW_H)
+    let w = ui.Scene.open<Msg>(64u64, win_w, win_h)
     let state = State.new(locale)
+    state.viewport_w = win_w
+    state.viewport_h = win_h
+    // Posição lembrada, onde o host a aplica (best-effort: sem a
+    // capacidade, o compositor decide e nada quebra).
+    match (geometry.x, geometry.y) {
+        (.Some(gx), .Some(gy)) => {
+            let _ = sh.set_panel_origin(gx.to_f32(), gy.to_f32())
+        },
+        _ => {}
+    }
+    open_paths_into(mut state, open_paths.view_of())
     state.drop_supported = mudae_crop.os.supports_file_drop()
     state.show_limitations = mudae_crop.os.is_linux() && mudae_crop.os.wayland_display_present(std.sys.Env.var("WAYLAND_DISPLAY"))
     let width = std.tasks.Tasks.width()
@@ -7842,8 +7859,19 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)
+    // S3 (issue #66): grava tamanho/posição no fechamento, antes do
+    // `defer sh.close()`. Falha de escrita é silenciosa de propósito —
+    // lembrar a janela nunca pode derrubar o fechamento.
+    let remembered = geometry_from_viewport(state.viewport_w, state.viewport_h, sh.panel_origin())
+    let _ = save_window_geometry(settings_path.clone(), remembered)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())
     diag_log(diag, "exit frames=$frames elapsed_ms=$total_ms")
     scoped_result
+}
+
+/// Abre a janela sem lote inicial — o caminho de quem chama `run` direto
+/// (o `main` usa `run_open` com os caminhos da linha de comando, O10).
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, mudae_crop.os.VideoTool, mudae_crop.os.Upscaler, mudae_crop.os.Secrets, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
+    run_open([])
 }
 

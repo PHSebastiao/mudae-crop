@@ -147,6 +147,198 @@ test "barra de caminho aceita aspas e <> e separa link de rede do local" {
     assert mudae_crop.import.classify_path_input("\"\"") is .Empty
 }
 
+/// Monta um JPEG mínimo com APP1/EXIF de orientação dada (orelha de teste da
+/// issue #66), enxertado logo após o SOI. `little` escolhe a ordem do TIFF.
+priv fn jpeg_with_orientation(jpeg: [u8], orientation: u8, little: bool) -> Vec<u8> {
+    let seg: Vec<u8> = []
+    seg.push(0xffu8)
+    seg.push(0xe1u8)
+    seg.push(0u8)
+    seg.push(34u8)
+    seg.push_bytes(b"Exif\x00\x00")
+    if little {
+        seg.push_bytes(b"II")
+        seg.push(42u8)
+        seg.push(0u8)
+        seg.push(8u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(1u8)
+        seg.push(0u8)
+        seg.push(0x12u8)
+        seg.push(0x01u8)
+        seg.push(3u8)
+        seg.push(0u8)
+        seg.push(1u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(orientation)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(0u8)
+    } else {
+        seg.push_bytes(b"MM")
+        seg.push(0u8)
+        seg.push(42u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(8u8)
+        seg.push(0u8)
+        seg.push(1u8)
+        seg.push(0x01u8)
+        seg.push(0x12u8)
+        seg.push(0u8)
+        seg.push(3u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(0u8)
+        seg.push(1u8)
+        seg.push(0u8)
+        seg.push(orientation)
+        seg.push(0u8)
+        seg.push(0u8)
+    }
+    seg.push(0u8)
+    seg.push(0u8)
+    seg.push(0u8)
+    seg.push(0u8)
+    let out: Vec<u8> = []
+    out.push_bytes(jpeg[0..2])
+    out.push_bytes(seg.view_of())
+    out.push_bytes(jpeg[2..jpeg.len()])
+    out
+}
+
+priv fn labeled_pixels() -> Vec<u8> {
+    // 3×2: rótulos 10..60 no canal R (linha 0: 10 20 30; linha 1: 40 50 60).
+    let pixels: Vec<u8> = []
+    let v: u8 = 10u8
+    while v <= 60u8 {
+        pixels.push(v)
+        pixels.push(v)
+        pixels.push(v)
+        pixels.push(255u8)
+        v += 10u8
+    }
+    pixels
+}
+
+priv fn labels_of(pixels: [u8]) -> Vec<u8> {
+    let labels: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < pixels.len() {
+        labels.push(pixels[i])
+        i += 4u64
+    }
+    labels
+}
+
+test "parser EXIF lê a orientação nos dois endians e ignora o resto" {
+    // Sem EXIF, truncado ou fora de faixa: normal (1), nunca erro.
+    assert mudae_crop.import.jpeg_orientation(b"") == 1u8
+    assert mudae_crop.import.jpeg_orientation(b"\xff\xd8\xff\xda\x00\x08xxxxxx") == 1u8
+    assert mudae_crop.import.jpeg_orientation(b"\xff\xd8\xff\xe1\x00\x04ab") == 1u8
+    assert mudae_crop.import.jpeg_orientation(b"not jpeg at all........") == 1u8
+
+    let plain: Vec<u8> = []
+    plain.push_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00....................")
+    for orientation in 1u8..9u8 {
+        let little = jpeg_with_orientation(plain.view_of(), orientation, true)
+        assert mudae_crop.import.jpeg_orientation(little.view_of()) == orientation
+        let big = jpeg_with_orientation(plain.view_of(), orientation, false)
+        assert mudae_crop.import.jpeg_orientation(big.view_of()) == orientation
+    }
+    // Valor fora de 1..8 vira normal.
+    assert mudae_crop.import.jpeg_orientation(jpeg_with_orientation(plain.view_of(), 0u8, true).view_of()) == 1u8
+    assert mudae_crop.import.jpeg_orientation(jpeg_with_orientation(plain.view_of(), 9u8, false).view_of()) == 1u8
+    // EXIF truncado no meio do IFD não derruba.
+    let cut = jpeg_with_orientation(plain.view_of(), 6u8, true)
+    cut = cut[0..16].to_vec()
+    assert mudae_crop.import.jpeg_orientation(cut.view_of()) == 1u8
+}
+
+test "as oito orientações giram/espelham os pixels como manda o EXIF" {
+    let src = labeled_pixels()
+    let cases: [[u8; 6]; 8] = [
+        [10u8, 20u8, 30u8, 40u8, 50u8, 60u8],
+        [30u8, 20u8, 10u8, 60u8, 50u8, 40u8],
+        [60u8, 50u8, 40u8, 30u8, 20u8, 10u8],
+        [40u8, 50u8, 60u8, 10u8, 20u8, 30u8],
+        [10u8, 40u8, 20u8, 50u8, 30u8, 60u8],
+        [40u8, 10u8, 50u8, 20u8, 60u8, 30u8],
+        [60u8, 30u8, 50u8, 20u8, 40u8, 10u8],
+        [30u8, 60u8, 20u8, 50u8, 10u8, 40u8],
+    ]
+    let o: u8 = 1u8
+    while o <= 8u8 {
+        let got = mudae_crop.import.apply_orientation(src.clone(), 3u32, 2u32, o)
+        let want: Vec<u8> = []
+        for label in cases[(o - 1u8).to_u64()] {
+            want.push(label)
+        }
+        assert labels_of(got.pixels.view_of()) == want
+        if o >= 5u8 {
+            assert got.width == 2u32 && got.height == 3u32
+        } else {
+            assert got.width == 3u32 && got.height == 2u32
+        }
+        o += 1u8
+    }
+    // Referência: aplicar a orientação duas vezes na 6 NÃO é identidade —
+    // a 6 seguida da 8 (giro inverso) devolve a origem.
+    let spun = mudae_crop.import.apply_orientation(src.clone(), 3u32, 2u32, 6u8)
+    let back = mudae_crop.import.apply_orientation(spun.pixels, spun.width, spun.height, 8u8)
+    assert back.width == 3u32 && back.height == 2u32 && back.pixels == src
+    // Fora de faixa devolve intacto.
+    let sane = mudae_crop.import.apply_orientation(src.clone(), 3u32, 2u32, 0u8)
+    assert sane.pixels == src && sane.width == 3u32
+}
+
+test "JPEG com EXIF entra no primeiro quadro já orientado (O9)" {
+    // 8×6 com quadrantes sólidos: referência decodificada sem EXIF.
+    let pixels: Vec<u8> = []
+    let y: u64 = 0u64
+    while y < 6u64 {
+        let x: u64 = 0u64
+        while x < 8u64 {
+            let base: u8 = if y < 3u64 { if x < 4u64 { 210u8 } else { 40u8 } } else if x < 4u64 { 90u8 } else { 160u8 }
+            pixels.push(base)
+            pixels.push((255u8 - base))
+            pixels.push(120u8)
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let jpeg = image.jpeg_encode(image.Image { w: 8u32, h: 6u32, pixels }, 95u32)?
+    let raw = image.decode(jpeg.view_of(), image.Caps.default())?
+    // Sem EXIF: primeiro quadro intacto.
+    match mudae_crop.import.prepare_first_frame(jpeg.clone()) {
+        .Ok(first) => {
+            assert first.kind == .Jpeg && first.width == 8u32 && first.height == 6u32
+            assert first.pixels == raw.pixels
+        },
+        .Err(_) => assert false,
+    }
+    let o: u8 = 1u8
+    while o <= 8u8 {
+        let with_exif = jpeg_with_orientation(jpeg.view_of(), o, o % 2u8 == 0u8)
+        let want = mudae_crop.import.apply_orientation(raw.pixels.clone(), raw.w, raw.h, o)
+        match mudae_crop.import.prepare_first_frame(with_exif) {
+            .Ok(first) => {
+                assert first.kind == .Jpeg
+                assert first.width == want.width && first.height == want.height
+                assert first.pixels == want.pixels
+            },
+            .Err(_) => assert false,
+        }
+        o += 1u8
+    }
+}
+
 test "nome de exibição sai do fim do caminho, nos dois separadores" {
     assert mudae_crop.import.display_name("/home/alguem/fotos/carta 9x14.png") == "carta 9x14.png"
     assert mudae_crop.import.display_name("C:\\fotos\\carta.png") == "carta.png"

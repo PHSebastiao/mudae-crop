@@ -161,8 +161,11 @@ test "CLI parses help, version, flags and rejects bad usage" {
     assert custom.doc.out
         == mudae_crop.core.OutSize.Custom { w: 300u32, h: 200u32, locked: false }
 
-    assert parse_fails([])
-    assert parse_fails(["open", "in.png"])
+    // Sem comando (ou só caminhos) é abrir a janela — O10, issue #66:
+    // `[]` e qualquer primeiro argumento que não seja comando/opção viram Open.
+    assert !parse_fails([])
+    assert !parse_fails(["open", "in.png"])
+    assert parse_fails(["--nope"])
     assert parse_fails(["render", "in.png"])
     assert parse_fails(["render", "in.png", "out.png", "--ratio"])
     assert parse_fails(["render", "in.png", "out.png", "--ratio", "0:0"])
@@ -171,6 +174,101 @@ test "CLI parses help, version, flags and rejects bad usage" {
     assert parse_fails(["render", "in.png", "out.png", "--pad", "red"])
     assert parse_fails(["render", "in.png", "out.png", "--nope"])
     assert parse_fails(["render", "in.png", "out.png", "extra.png"])
+}
+
+test "argv sem comando abre a janela; com caminhos traz o lote (O10, issue #66)" {
+    let empty = mudae_crop.parse_args([])?
+    match empty {
+        .Open { paths } => assert paths.is_empty(),
+        _ => assert false,
+    }
+    let one = mudae_crop.parse_args(["/fotos/carta.png"])?
+    match one {
+        .Open { paths } => {
+            assert paths.len() == 1u64 && paths[0] == "/fotos/carta.png"
+        },
+        _ => assert false,
+    }
+    let many = mudae_crop.parse_args(["a.png", "b.jpg", "pasta/c.gif"])?
+    match many {
+        .Open { paths } => {
+            assert paths.len() == 3u64
+            assert paths[0] == "a.png" && paths[1] == "b.jpg" && paths[2] == "pasta/c.gif"
+        },
+        _ => assert false,
+    }
+    // Opção solta continua erro de uso, não caminho.
+    assert parse_fails(["--render", "a.png"])
+    assert parse_fails(["-h", "extra.png"]) == false
+
+    // O lote vira blocos importando, um por arquivo, na ordem dada.
+    let state = mudae_crop.app.State.new(mudae_crop.i18n.Locale.En)
+    mudae_crop.app.open_paths_into(mut state, ["a.png", "b.jpg", "pasta/c.gif"])
+    assert mudae_crop.app.tile_count(state) == 3u64
+    let names: [str; 3] = ["a.png", "b.jpg", "c.gif"]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        match mudae_crop.app.tile_at(state, i) {
+            .Some(tile) => {
+                assert tile.name == names[i]
+                assert tile.phase == .Importing
+            },
+            .None => assert false,
+        }
+        i += 1u64
+    }
+    // Caminho vazio não vira bloco.
+    let vazio = mudae_crop.app.State.new(mudae_crop.i18n.Locale.En)
+    mudae_crop.app.open_paths_into(mut vazio, ["", "x.png"])
+    assert mudae_crop.app.tile_count(vazio) == 1u64
+}
+
+test "geometria da janela: caminho, conversão e ida e volta pelo disco (S3, issue #66)" {
+    assert mudae_crop.app.settings_path_from_home(.Some("/home/alguem"))
+        == "/home/alguem/.config/mudae-crop/settings.json"
+    assert mudae_crop.app.settings_path_from_home(.Some("")) == "mudae-crop-settings.json"
+    assert mudae_crop.app.settings_path_from_home(.None) == "mudae-crop-settings.json"
+
+    // Viewport válido com origem dos dois eixos; origem parcial some.
+    let full = mudae_crop.app.geometry_from_viewport(1500.0, 900.0, .Some((120.4, -30.6)))
+    assert full == mudae_crop.core.WindowGeometry { width: 1500u32, height: 900u32, x: .Some(120), y: .Some(-31) }
+    let no_origin = mudae_crop.app.geometry_from_viewport(1500.0, 900.0, .None)
+    assert no_origin.x.is_none() && no_origin.y.is_none() && no_origin.width == 1500u32
+    // Viewport zero/negativo cai no padrão sem derrubar.
+    let broken = mudae_crop.app.geometry_from_viewport(0.0, -10.0, .None)
+    assert broken.width == 1200u32 && broken.height == 800u32
+
+    provide { std.sys.SystemFs } {
+        let path = "mudae-crop-test-settings-66.json"
+        // Arquivo ausente: padrão.
+        let _ = try {
+            std.sys.Fs.remove(path.clone())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        let loaded = mudae_crop.app.load_window_geometry(path.clone())
+        assert loaded == mudae_crop.core.WindowGeometry.default()
+        // Grava e relê; ida e volta pela SettingsIo viva.
+        assert mudae_crop.app.save_window_geometry(path.clone(), full)
+        let again = mudae_crop.app.load_window_geometry(path.clone())
+        assert again == full
+        // Campo estranho no arquivo não derruba a geometria boa.
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("{\"windowWidth\":\"larga\",\"windowHeight\":950,\"language\":\"ja\"}"))?
+        let repaired = mudae_crop.app.load_window_geometry(path.clone())
+        assert repaired.width == 1200u32 && repaired.height == 950u32 && repaired.x.is_none()
+        // E o idioma alheio foi preservado pela gravação anterior? Não:
+        // este arquivo foi escrito à mão; a gravação seguinte o mantém.
+        assert mudae_crop.app.save_window_geometry(path.clone(), full)
+        let text = std.sys.Fs.read_text(path.clone())?
+        assert text.contains("\"language\":\"ja\"")
+        let _ = try {
+            std.sys.Fs.remove(path.clone())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
 }
 
 test "pacotes de apoio do esqueleto continuam respondendo" {

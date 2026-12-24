@@ -65,6 +65,51 @@ pub fn ImportMode.parse(raw: str) -> Option<ImportMode> {
     else { .None }
 }
 
+/// Tamanho e posição da janela lembrados entre aberturas (S3, issue #66).
+/// `x`/`y` são `None` quando nunca gravados ou quando a plataforma não os
+/// devolveu (o host do Linux não expõe a posição; Wayland proíbe o cliente
+/// de posicionar a própria janela). A dimensão tem piso no mínimo do app
+/// (960×640) e teto no clamp do host da janela (16384 pt por eixo).
+@derive(Copy, Eq, Show)
+pub struct WindowGeometry {
+    pub width: u32
+    pub height: u32
+    pub x: Option<i32>
+    pub y: Option<i32>
+}
+
+pub const WINDOW_DEFAULT_W: u32 = 1200u32
+pub const WINDOW_DEFAULT_H: u32 = 800u32
+pub const WINDOW_MIN_W: u32 = 960u32
+pub const WINDOW_MIN_H: u32 = 640u32
+pub const WINDOW_MAX_W: u32 = 16384u32
+pub const WINDOW_MAX_H: u32 = 16384u32
+pub const WINDOW_MAX_POS: i32 = 16384i32
+
+pub fn WindowGeometry.default() -> WindowGeometry {
+    WindowGeometry { width: WINDOW_DEFAULT_W, height: WINDOW_DEFAULT_H, x: .None, y: .None }
+}
+
+/// Repara a geometria sem derrubar o app: cada eixo fora da faixa sã volta ao
+/// padrão daquele eixo; posição fora da faixa (ou metade só) some inteira —
+/// restaurar meio par deixaria a janela sabe-se lá onde.
+pub fn WindowGeometry.sanitized(g: WindowGeometry) -> WindowGeometry {
+    let w = if g.width >= WINDOW_MIN_W && g.width <= WINDOW_MAX_W { g.width } else { WINDOW_DEFAULT_W }
+    let h = if g.height >= WINDOW_MIN_H && g.height <= WINDOW_MAX_H { g.height } else { WINDOW_DEFAULT_H }
+    let both: (Option<i32>, Option<i32>) = match (g.x, g.y) {
+        (.Some(px), .Some(py)) => {
+            if px >= -WINDOW_MAX_POS && px <= WINDOW_MAX_POS && py >= -WINDOW_MAX_POS && py <= WINDOW_MAX_POS {
+                (.Some(px), .Some(py))
+            } else {
+                (.None, .None)
+            }
+        },
+        _ => (.None, .None),
+    }
+    let (x, y) = both
+    WindowGeometry { width: w, height: h, x, y }
+}
+
 /// Tudo que o app guarda entre aberturas, sem token e sem documento aberto.
 @derive(Eq)
 pub struct Settings {
@@ -84,6 +129,7 @@ pub struct Settings {
     pub skipped_update_version: str
     pub tour_seen: bool
     pub editor_tour_seen: bool
+    pub window: WindowGeometry
 }
 
 pub fn Settings.default() -> Settings {
@@ -103,6 +149,7 @@ pub fn Settings.default() -> Settings {
         skipped_update_version: "",
         tour_seen: false,
         editor_tour_seen: false,
+        window: WindowGeometry.default(),
     }
 }
 
@@ -238,6 +285,50 @@ priv fn read_skipped_update_version(root: std.json.Value) -> str {
     }
 }
 
+priv fn read_window_side(root: std.json.Value, key: str, fallback: u32, min: u32, max: u32) -> u32 {
+    match root.get_view(key) {
+        .Some(value) => match value.as_f64() {
+            .Some(raw) => {
+                if !std.f64.is_finite(raw) || raw < min.to_f64() || raw > max.to_f64() {
+                    fallback
+                } else {
+                    std.f64.round(raw).to_u32()
+                }
+            },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_window_pos(root: std.json.Value, key: str) -> Option<i32> {
+    match root.get_view(key) {
+        .Some(value) => match value.as_f64() {
+            .Some(raw) => {
+                if std.f64.is_finite(raw) && raw >= -WINDOW_MAX_POS.to_f64() && raw <= WINDOW_MAX_POS.to_f64() {
+                    .Some(std.f64.round(raw).to_i32())
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// A geometria lembrada (S3, issue #66): cada campo inválido volta sozinho
+/// ao padrão; posição pela metade não restaura (o par some junto).
+priv fn read_window_geometry(root: std.json.Value, fallback: WindowGeometry) -> WindowGeometry {
+    let g = WindowGeometry {
+        width: read_window_side(root, "windowWidth", fallback.width, WINDOW_MIN_W, WINDOW_MAX_W),
+        height: read_window_side(root, "windowHeight", fallback.height, WINDOW_MIN_H, WINDOW_MAX_H),
+        x: read_window_pos(root, "windowX"),
+        y: read_window_pos(root, "windowY"),
+    }
+    WindowGeometry.sanitized(g)
+}
+
 /// Lê um JSON de configurações sem nunca falhar. Texto vazio, JSON quebrado
 /// ou raiz que não seja objeto devolvem os padrões; com objeto, cada campo é
 /// validado sozinho e o inválido cai no padrão sem apagar os demais.
@@ -267,6 +358,7 @@ pub fn parse_settings(raw: str) -> Settings {
         skipped_update_version: read_skipped_update_version(parsed),
         tour_seen: read_bool(parsed, "tourSeen", defaults.tour_seen),
         editor_tour_seen: read_bool(parsed, "editorTourSeen", defaults.editor_tour_seen),
+        window: read_window_geometry(parsed, defaults.window),
     }
 }
 
@@ -312,6 +404,16 @@ pub fn encode_settings(settings: Settings) -> str {
     out.push("skippedUpdateVersion", .Str { value: settings.skipped_update_version.clone() })
     out.push("tourSeen", .Bool { value: settings.tour_seen })
     out.push("editorTourSeen", .Bool { value: settings.editor_tour_seen })
+    out.push("windowWidth", std.json.Value.from_u64(settings.window.width.to_u64()))
+    out.push("windowHeight", std.json.Value.from_u64(settings.window.height.to_u64()))
+    match settings.window.x {
+        .Some(px) => out.push("windowX", std.json.Value.from_i64(px.to_i64())),
+        .None => out.push("windowX", .Null),
+    }
+    match settings.window.y {
+        .Some(py) => out.push("windowY", std.json.Value.from_i64(py.to_i64())),
+        .None => out.push("windowY", .Null),
+    }
     let text: str = std.json.encode(out.finish())
     text.push("\n")
     text
