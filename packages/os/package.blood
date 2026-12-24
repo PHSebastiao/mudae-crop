@@ -17,7 +17,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["mudae_crop_os_*"]
-        common: Link { c_sources: ["native/mudae_crop_os.c", "native/mudae_crop_dialogs.c", "native/mudae_crop_secrets.c"] }
+        common: Link { c_sources: ["native/mudae_crop_os.c", "native/mudae_crop_dialogs.c", "native/mudae_crop_secrets.c", "native/mudae_crop_filedrop.c"] }
         linux: Link {
             c_sources: ["native/mudae_crop_portal.c"]
             c_flags: ["-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include", "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include", "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include"]

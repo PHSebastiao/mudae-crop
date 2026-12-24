@@ -713,5 +713,7 @@ priv fn zh_hans(key: Key) -> str {
         .ExportAllMissing => "未导出：{names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "取消导入",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} 个文件",
     }
 }

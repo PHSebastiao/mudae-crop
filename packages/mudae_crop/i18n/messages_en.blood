@@ -713,5 +713,7 @@ priv fn en(key: Key) -> str {
         .ExportAllMissing => "Missing: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Cancel imports",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} file(s)",
     }
 }

@@ -713,5 +713,7 @@ priv fn ja(key: Key) -> str {
         .ExportAllMissing => "未書き出し: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "読み込みを中止",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} 件のファイル",
     }
 }

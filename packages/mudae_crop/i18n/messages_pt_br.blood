@@ -713,5 +713,7 @@ priv fn pt_br(key: Key) -> str {
         .ExportAllMissing => "Faltaram: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Cancelar importações",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "{count} arquivo(s)",
     }
 }

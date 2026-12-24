@@ -1,0 +1,112 @@
+/// Testes do `FileDrop` (issue #59): o protocolo do C vira evento, a fila
+/// manual drena em ordem e payload inválido é recusado inteiro — sem
+/// janela, sem OLE, nos dois sistemas.
+namespace mudae_crop.os
+
+test "decode_drop_event: enter, leave e drop com espaços e acentos" {
+    match decode_drop_event("enter 3\n") {
+        .Some(.Enter { count }) => assert count == 3u64,
+        other => assert false,
+    }
+    match decode_drop_event("leave\n") {
+        .Some(.Leave) => assert true,
+        other => assert false,
+    }
+    match decode_drop_event("drop 2\nC:\\fotos\\carta ação.png\nC:\\vídeo coração.mp4\n") {
+        .Some(.Drop { paths }) => {
+            assert paths.len() == 2u64
+            assert paths[0] == "C:\\fotos\\carta ação.png"
+            assert paths[1] == "C:\\vídeo coração.mp4"
+        },
+        other => assert false,
+    }
+    match decode_drop_event("drop 0\n") {
+        .Some(.Drop { paths }) => assert paths.len() == 0u64,
+        other => assert false,
+    }
+}
+
+test "decode_drop_event: payload inválido é recusado inteiro" {
+    assert decode_drop_event("") is .None
+    assert decode_drop_event("bogus\n") is .None
+    assert decode_drop_event("enter x\n") is .None
+    assert decode_drop_event("enter -1\n") is .None
+    assert decode_drop_event("enter 1000001\n") is .None
+    assert decode_drop_event("drop dois\na.png\nb.png\n") is .None
+    // Contagem anunciada não bate com as linhas: o evento inteiro cai.
+    assert decode_drop_event("drop 2\nsó-um.png\n") is .None
+    assert decode_drop_event("drop 1\na.png\nb.png\n") is .None
+    assert decode_drop_event("leave agora\n") is .None
+}
+
+test "fila manual: drena em ordem e esvazia" {
+    let q = ManualDropQueue.new()
+    assert drop_queue_pending(q) == 0u64
+    assert pop_drop_event(mut q) is .None
+    let two: Vec<str> = []
+    two.push("/a.png")
+    two.push("/b.jpg")
+    push_drop_event(mut q, .Enter { count: 2u64 })
+    push_drop_event(mut q, .Drop { paths: two })
+    push_drop_event(mut q, .Leave)
+    assert drop_queue_pending(q) == 3u64
+    match pop_drop_event(mut q) {
+        .Some(.Enter { count }) => assert count == 2u64,
+        other => assert false,
+    }
+    match pop_drop_event(mut q) {
+        .Some(.Drop { paths }) => {
+            assert paths.len() == 2u64
+            assert paths[1] == "/b.jpg"
+        },
+        other => assert false,
+    }
+    match pop_drop_event(mut q) {
+        .Some(.Leave) => assert true,
+        other => assert false,
+    }
+    assert pop_drop_event(mut q) is .None
+    assert drop_queue_pending(q) == 0u64
+}
+
+test "sanitize_drop_paths: apara, joga vazios fora e corta no teto" {
+    let messy: Vec<str> = []
+    messy.push("  /fotos/a.png  ")
+    messy.push("")
+    messy.push("   ")
+    messy.push("/fotos/b.jpg")
+    let clean = sanitize_drop_paths(messy)
+    assert clean.len() == 2u64
+    assert clean[0] == "/fotos/a.png"
+    assert clean[1] == "/fotos/b.jpg"
+    let many: Vec<str> = []
+    for i in 0..(DROP_MAX_PATHS + 10u64) {
+        many.push("/fotos/arquivo-$i.png")
+    }
+    let capped = sanitize_drop_paths(many)
+    assert capped.len() == DROP_MAX_PATHS
+    assert capped[0] == "/fotos/arquivo-0.png"
+}
+
+test "camada viva: poll sem anexo é None e attach segue a plataforma" {
+    provide { mudae_crop.os.FileDrop.Live, mudae_crop.os.Native } {
+        assert mudae_crop.os.FileDrop.poll_event() is .None
+        let unsupported = try {
+            mudae_crop.os.FileDrop.attach()?
+            false
+        } catch {
+            mudae_crop.os.FileDropError.Unsupported => true,
+            mudae_crop.os.FileDropError.Failed => false,
+        }
+        // No Linux (v1) é Unsupported; no Windows do runner de teste não há
+        // janela do Blood para registrar — recusado como Failed, nunca
+        // como sucesso falso.
+        if mudae_crop.os.is_linux() {
+            assert unsupported
+        } else {
+            assert !unsupported
+        }
+        mudae_crop.os.FileDrop.detach()
+        assert mudae_crop.os.FileDrop.poll_event() is .None
+    }
+}

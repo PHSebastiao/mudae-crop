@@ -713,5 +713,7 @@ priv fn ru(key: Key) -> str {
         .ExportAllMissing => "Не экспортировано: {names}",
         // --- lote de importação (issue #56) ---
         .BatchCancelImports => "Отменить импорт",
+        // --- arrastar arquivos (issue #59) ---
+        .DropFilesCount => "Файлов: {count}",
     }
 }

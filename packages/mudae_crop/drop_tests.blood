@@ -1,0 +1,158 @@
+/// Testes do arrastar-e-soltar (O2, issue #59) sem janela: a fila manual
+/// do `os.FileDrop` alimenta o estado — Enter mostra contorno e contagem
+/// sem alocar bloco nem textura, Leave limpa, Drop entra pelo lote da #56
+/// somando ou substituindo conforme o modo, e payload vazio é ignorado.
+namespace mudae_crop.drop_tests
+
+priv fn drop_paths2() -> Vec<str> {
+    let paths: Vec<str> = []
+    paths.push("/fotos/solta-a.png")
+    paths.push("/fotos/solta-b.jpg")
+    paths
+}
+
+priv fn name_at(s: mudae_crop.app.State, index: u64) -> str {
+    match mudae_crop.app.tile_at(s, index) {
+        .Some(tile) => tile.name.clone(),
+        .None => "",
+    }
+}
+
+test "enter: contagem sobe sem alocar bloco, textura ou passo de histórico" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !mudae_crop.app.drag_active(s)
+    assert mudae_crop.app.apply_drop_event(mut s, .Enter { count: 3u64 })
+    assert mudae_crop.app.drag_active(s)
+    assert s.drag_count == 3u64
+    // Arrastar sem soltar não aloca textura (critério da #59): nenhum
+    // bloco nasceu, nada importando, nenhum passo no histórico.
+    assert s.tiles.len() == 0u64
+    assert s.history.undo_len() == 0u64
+    assert !mudae_crop.app.batch_importing(s)
+    // Repetir o mesmo Enter não muda o estado de novo.
+    assert !mudae_crop.app.apply_drop_event(mut s, .Enter { count: 3u64 })
+    // Enter com outra contagem atualiza o número do destaque.
+    assert mudae_crop.app.apply_drop_event(mut s, .Enter { count: 1u64 })
+    assert s.drag_count == 1u64
+}
+
+test "leave: limpa o destaque sem importar nada" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.apply_drop_event(mut s, .Enter { count: 2u64 })
+    assert mudae_crop.app.apply_drop_event(mut s, .Leave)
+    assert !mudae_crop.app.drag_active(s)
+    assert s.drag_count == 0u64
+    assert s.tiles.len() == 0u64
+    assert !mudae_crop.app.apply_drop_event(mut s, .Leave)
+}
+
+test "enter desenha o contorno (raiz) e a contagem no overlay; leave apaga" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.apply_drop_event(mut s, .Enter { count: 2u64 })
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let overlay = ui.key("root").child("drop-overlay")
+    assert ui.Scene.rect_of(w, overlay) is .Some(_)
+    assert ui.Scene.rect_of(w, overlay.child("drop-count")) is .Some(_)
+}
+
+test "drop somando: os arquivos entram pelo lote, num passo só" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gen0 = mudae_crop.app.begin_import_path(mut s, "/fotos/base.png")
+    assert gen0 > 0u64
+    let _ = mudae_crop.app.apply_drop_event(mut s, .Enter { count: 2u64 })
+    assert mudae_crop.app.apply_drop_event(mut s, .Drop { paths: drop_paths2() })
+    assert !mudae_crop.app.drag_active(s)
+    assert s.tiles.len() == 3u64
+    assert name_at(s, 0u64) == "base.png"
+    assert name_at(s, 1u64) == "solta-a.png"
+    assert name_at(s, 2u64) == "solta-b.jpg"
+    for i in 1..3u64 {
+        match mudae_crop.app.tile_at(s, i) {
+            .Some(tile) => assert tile.phase is .Importing,
+            .None => assert false,
+        }
+    }
+    // Um passo de histórico para o lote (base foi um Add, o drop outro).
+    assert s.history.undo_len() == 2u64
+    assert mudae_crop.app.batch_importing(s)
+}
+
+test "drop substituindo: troca a prancheta inteira pelo lote solto" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.begin_import_path(mut s, "/fotos/antes.png")
+    mudae_crop.app.toggle_import_mode(mut s)
+    assert s.import_mode == .Replace
+    let _ = mudae_crop.app.apply_drop_event(mut s, .Enter { count: 2u64 })
+    assert mudae_crop.app.apply_drop_event(mut s, .Drop { paths: drop_paths2() })
+    assert s.tiles.len() == 2u64
+    assert name_at(s, 0u64) == "solta-a.png"
+    assert name_at(s, 1u64) == "solta-b.jpg"
+    assert !mudae_crop.app.drag_active(s)
+}
+
+test "drop de um arquivo só somando segue o caminho de um arquivo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let paths: Vec<str> = []
+    paths.push("/fotos/solo.gif")
+    assert mudae_crop.app.apply_drop_event(mut s, .Drop { paths })
+    assert s.tiles.len() == 1u64
+    assert name_at(s, 0u64) == "solo.gif"
+    assert s.history.undo_len() == 1u64
+}
+
+test "drop vazio ou só espaços: ignorado sem derrubar o app" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.apply_drop_event(mut s, .Enter { count: 3u64 })
+    let vazios: Vec<str> = []
+    vazios.push("")
+    vazios.push("   ")
+    // O destaque limpa, mas nenhum bloco nasce de payload inválido.
+    assert mudae_crop.app.apply_drop_event(mut s, .Drop { paths: vazios })
+    assert !mudae_crop.app.drag_active(s)
+    assert s.tiles.len() == 0u64
+    assert s.history.undo_len() == 0u64
+    let nada: Vec<str> = []
+    assert !mudae_crop.app.apply_drop_event(mut s, .Drop { paths: nada })
+    assert s.tiles.len() == 0u64
+}
+
+test "fila manual do FileDrop alimenta o estado até o drop" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let q = mudae_crop.os.ManualDropQueue.new()
+    mudae_crop.os.push_drop_event(mut q, .Enter { count: 2u64 })
+    mudae_crop.os.push_drop_event(mut q, .Leave)
+    mudae_crop.os.push_drop_event(mut q, .Enter { count: 1u64 })
+    mudae_crop.os.push_drop_event(mut q, .Drop { paths: drop_paths2() })
+    assert mudae_crop.os.drop_queue_pending(q) == 4u64
+    let applied: u64 = 0u64
+    while true {
+        match mudae_crop.os.pop_drop_event(mut q) {
+            .Some(event) => {
+                if mudae_crop.app.apply_drop_event(mut s, move event) {
+                    applied += 1u64
+                }
+            },
+            .None => break,
+        }
+    }
+    // Enter, Leave, Enter e Drop mudaram o estado; a fila esvaziou.
+    assert applied == 4u64
+    assert mudae_crop.os.pop_drop_event(mut q) is .None
+    assert !mudae_crop.app.drag_active(s)
+    assert s.tiles.len() == 2u64
+    assert name_at(s, 0u64) == "solta-a.png"
+    assert name_at(s, 1u64) == "solta-b.jpg"
+}
+
+test "sem suporte a drop na plataforma, evento nenhum vinga" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.drop_supported = false
+    assert !mudae_crop.app.apply_drop_event(mut s, .Enter { count: 2u64 })
+    assert s.drag_count == 0u64
+    assert !mudae_crop.app.apply_drop_event(mut s, .Drop { paths: drop_paths2() })
+    assert s.tiles.len() == 0u64
+    assert s.history.undo_len() == 0u64
+}
