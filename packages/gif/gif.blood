@@ -1,15 +1,23 @@
-/// `mudae_crop.gif`: codificador de GIF próprio (spec §8).
+/// `mudae_crop.gif`: codificador de GIF próprio (spec §8, issue #51).
 ///
-/// Esqueleto da issue #29. Stubs do que vem depois:
-/// - Etapa 3: paleta global em Oklab, paleta de quadro só acima do erro,
-///   pontilhado (nenhum/ordenado/difusão), diferença com menor retângulo,
-///   LZW e LZW com perda (A6);
-/// - Etapa 3: busca na escada por divisão em até 4 pontos paralelos, releitura
-///   de verificação e comparação antes/depois (A6, E3);
-/// - Etapa 3: teste de ida e volta com os mesmos quadros e tempos (§16).
+/// Sem perda (pontilhado e escada de compressão são o ticket #52):
+/// paleta global em Oklab sobre todos os quadros (um quadro ganha paleta
+/// própria só quando o erro quadrático médio amostrado passa de
+/// `EncodeOptions.error_limit`), depois só índices de um byte na memória,
+/// menor retângulo mudado com transparência no que ficou igual, LZW,
+/// extensão de loop NETSCAPE2.0 e um `Graphics Control Extension` por
+/// quadro (disposição 1: deixar no lugar — é o que faz o leitor compor
+/// os retângulos sobre o quadro anterior).
+///
+/// O codificador recebe os quadros JÁ UNIDOS pela linha do tempo
+/// (`mudae_crop.anim`): emite exatamente os quadros que recebe, na ordem,
+/// com os atrasos normalizados convertidos para centésimos. Um quadro
+/// que a quantização torna idêntico ao anterior sai como retângulo vazio
+/// de 1×1 transparente, para a duração não se perder.
 namespace mudae_crop.gif
 
-/// Opções de pontilhado da etapa 3 (spec §8).
+/// Opções de pontilhado da etapa 3 (spec §8). Reservado ao ticket #52:
+/// o codificador sem perda desta etapa nunca pontilha.
 @derive(Copy, Eq, Show)
 pub enum Dither {
     None
@@ -17,14 +25,678 @@ pub enum Dither {
     Diffusion
 }
 
-/// Eixo da escada de compressão com perda (spec §8).
+/// Eixo da escada de compressão com perda (spec §8). Ticket #52.
 @derive(Copy, Eq, Show)
 pub enum SearchAxis {
     Compression
     Colors
 }
 
+/// Erros do codificador: quadros vazios, dimensões inválidas ou um quadro
+/// cujo raster não tem o tamanho de `width × height`.
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    NoFrames
+    BadDimensions
+    BadFrameSize
+}
+
+/// Um quadro de entrada: pixels RGBA retos (`width × height × 4`) e o
+/// atraso já normalizado pela linha do tempo, em milissegundos.
+pub struct InputFrame {
+    pub pixels: Vec<u8>
+    pub delay_ms: u32
+}
+
+/// Opções da codificação sem perda.
+@derive(Copy, Show)
+pub struct EncodeOptions {
+    /// Cores da paleta (2..=256, já contando a transparência).
+    pub max_colors: u32
+    /// Repetições do loop: 0 = para sempre (NETSCAPE2.0).
+    pub loop_count: u32
+    /// Erro quadrático médio em Oklab acima do qual um quadro ganha
+    /// paleta própria. ≤ 0 desliga a paleta própria (sempre a global).
+    pub error_limit: f64
+}
+
+/// Opções padrão: 256 cores, loop infinito, erro-limite 0,0004
+/// (distância Oklab média ≈ 0,02 por canal efetivo).
+pub fn EncodeOptions.default() -> EncodeOptions {
+    EncodeOptions { max_colors: 256u32, loop_count: 0u32, error_limit: 0.0004 }
+}
+
+/// Opções com os limites presos ao intervalo válido.
+pub fn gif_clamp_options(opts: EncodeOptions) -> EncodeOptions {
+    let colors = std.num.clamp<u32>(opts.max_colors, 2u32, 256u32)
+    EncodeOptions { max_colors: colors, loop_count: opts.loop_count, error_limit: opts.error_limit }
+}
+
+/// Atraso em centésimos de segundo (a unidade do GIF), na grade de 10 ms
+/// e no corredor 2..=65535 cs. Atrasos já normalizados pela linha do
+/// tempo (múltiplos de 10 ms, ≥ 20 ms) passam exatos.
+pub fn gif_delay_cs(delay_ms: u32) -> u32 {
+    let cs = (delay_ms.to_u64() + 5u64) / 10u64
+    std.num.clamp<u64>(cs, 2u64, 65535u64).to_u32()
+}
+
+/// Retângulo mudado de um quadro: deslocamento e tamanho em pixels.
+/// `w`/`h` zero significam "nada mudou" (quadro idêntico ao anterior).
+@derive(Copy, Eq, Show)
+pub struct FrameRect {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+/// O resultado da quantização: paleta global, paletas locais por quadro
+/// (vazia = usar a global), índices de um byte com todos os quadros,
+/// atrasos em centésimos, erro amostrado por quadro e retângulos.
+pub struct Prepared {
+    pub width: u32
+    pub height: u32
+    pub frame_count: u64
+    pub palette: Vec<mudae_crop.core.Rgb>
+    pub local_palettes: Vec<Vec<mudae_crop.core.Rgb>>
+    pub indices: Vec<u8>
+    pub delays_cs: Vec<u32>
+    pub errors: Vec<f64>
+    pub rects: Vec<FrameRect>
+}
+
+/// Buffers de trabalho reutilizáveis entre codificações (histograma,
+/// dicionário LZW, retângulo corrente e compressão corrente). Depois de
+/// aquecidos, `gif_write_into` não aloca: só limpa e reaproveita a
+/// capacidade.
+pub struct Workspace {
+    pub hist: Histogram
+    pub dict: LzwDict
+    pub rect_buf: Vec<u8>
+    pub comp_buf: Vec<u8>
+}
+
+/// Espaço de trabalho novo, com os buffers dimensionados.
+pub fn Workspace.new() -> Workspace {
+    Workspace {
+        hist: Histogram.new(),
+        dict: LzwDict.new(),
+        rect_buf: Vec.with_capacity(1024u64),
+        comp_buf: Vec.with_capacity(1024u64),
+    }
+}
+
 /// Marca do esqueleto: `true` enquanto o pacote é só estrutura.
 pub fn skeleton_ready() -> bool {
     true
+}
+
+/// Bytes de índices ocupados depois da paleta: 1 por pixel por quadro
+/// (200 quadros de 450×700 = 63.000.000 bytes).
+pub fn gif_index_bytes(prep: Prepared) -> u64 {
+    prep.indices.len()
+}
+
+/// Paleta efetiva de um quadro: a local, se houver, senão a global.
+pub fn gif_palette_for(prep: Prepared, frame: u64) -> [mudae_crop.core.Rgb] {
+    if prep.local_palettes[frame].len() > 0u64 {
+        return prep.local_palettes[frame].view_of()
+    }
+    prep.palette.view_of()
+}
+
+/// Mapeia um quadro RGBA para índices pela cache bin → paleta. Sem
+/// alocação; é o miolo do laço aquecido medido no teste de orçamento.
+pub fn gif_map_frame_into(bin_index: [u8], pixels: [u8], npixels: u64, mut dst: [u8]) {
+    let p: u64 = 0u64
+    while p < npixels {
+        let base = p * 4u64
+        if pixels[base + 3u64] < 128u8 {
+            dst[p] = 0u8
+        } else {
+            let bin = bin_index_of(pixels[base], pixels[base + 1u64], pixels[base + 2u64])
+            dst[p] = bin_index[bin]
+        }
+        p += 1u64
+    }
+}
+
+/// `gif_map_frame_into` com deslocamento num destino plano de todos os
+/// quadros (o laço sequencial de `gif_prepare`).
+pub fn gif_map_frame_at(bin_index: [u8], pixels: [u8], npixels: u64, mut dst: [u8], base: u64) {
+    let p: u64 = 0u64
+    while p < npixels {
+        let src = p * 4u64
+        if pixels[src + 3u64] < 128u8 {
+            dst[base + p] = 0u8
+        } else {
+            let bin = bin_index_of(pixels[src], pixels[src + 1u64], pixels[src + 2u64])
+            dst[base + p] = bin_index[bin]
+        }
+        p += 1u64
+    }
+}
+
+priv fn gif_validate(width: u32, height: u32, frames: [InputFrame]) fails { EncodeError } {
+    if width == 0u32 || height == 0u32 || width > 65535u32 || height > 65535u32 {
+        fail EncodeError.BadDimensions
+    }
+    if frames.len() == 0u64 { fail EncodeError.NoFrames }
+    let need = width.to_u64() * height.to_u64() * 4u64
+    let i: u64 = 0u64
+    while i < frames.len() {
+        if frames[i].pixels.len() != need { fail EncodeError.BadFrameSize }
+        i += 1u64
+    }
+}
+
+priv fn gif_global_palette(frames: [InputFrame], opts: EncodeOptions) -> Vec<mudae_crop.core.Rgb> {
+    let hist = Histogram.new()
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < frames.len() {
+        total += frames[i].pixels.len() / 4u64
+        i += 1u64
+    }
+    let step = total / HIST_SAMPLES
+    if step == 0u64 { step = 1u64 }
+    let f: u64 = 0u64
+    while f < frames.len() {
+        hist_add_frame(mut hist, frames[f].pixels.view_of(), frames[f].pixels.len() / 4u64, step)
+        f += 1u64
+    }
+    let target = gif_clamp_options(opts).max_colors.to_u64() - 1u64
+    let colors = median_cut_palette(mut hist_present_bins(hist), target)
+    let palette: Vec<mudae_crop.core.Rgb> = [mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }]
+    let c: u64 = 0u64
+    while c < colors.len() {
+        palette.push(colors[c])
+        c += 1u64
+    }
+    if palette.len() < 2u64 {
+        palette.push(mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 })
+    }
+    palette
+}
+
+/// Paleta própria de um quadro cujo erro passou do limite: histograma do
+/// próprio quadro, mediana em Oklab e remapeamento sob demanda com cache
+/// por bin só dos bins que o quadro usa. Devolve (paleta, erro médio
+/// cheio do remapeamento).
+priv fn gif_local_palette(pixels: [u8], npixels: u64, target: u64) -> (Vec<mudae_crop.core.Rgb>, Vec<i32>, Vec<f64>, Histogram) {
+    let hist = Histogram.new()
+    let step = npixels / FRAME_SAMPLES
+    if step == 0u64 { step = 1u64 }
+    hist_add_frame(mut hist, pixels, npixels, step)
+    let colors = median_cut_palette(mut hist_present_bins(hist), target)
+    let palette: Vec<mudae_crop.core.Rgb> = [mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }]
+    let c: u64 = 0u64
+    while c < colors.len() {
+        palette.push(colors[c])
+        c += 1u64
+    }
+    if palette.len() < 2u64 {
+        palette.push(mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 })
+    }
+    let cache: Vec<i32> = Vec.filled(HIST_BINS, -1i32)
+    let errors: Vec<f64> = Vec.filled(HIST_BINS, 0.0)
+    (palette, cache, errors, hist)
+}
+
+/// Cor efetiva (com a transparência como sentinela) de um pixel indexado.
+priv fn gif_effective_rgb(palette: [mudae_crop.core.Rgb], index: u8) -> (u8, u8, u8, bool) {
+    if index == 0u8 { return (0u8, 0u8, 0u8, true) }
+    let c = palette[index.to_u64()]
+    (c.r, c.g, c.b, false)
+}
+
+priv fn gif_pixel_differs(prep: Prepared, frame: u64, at: u64) -> bool {
+    let npix = prep.width.to_u64() * prep.height.to_u64()
+    let cur_base = frame * npix
+    let prev_base = (frame - 1u64) * npix
+    let cur_idx = prep.indices[cur_base + at]
+    let prev_idx = prep.indices[prev_base + at]
+    if prep.local_palettes[frame].len() == 0u64 && prep.local_palettes[frame - 1u64].len() == 0u64 {
+        // Mesma paleta global: comparar índices basta (uma cor repetida na
+        // paleta só alargaria o retângulo à toa, nunca o encolheria errado).
+        return cur_idx != prev_idx
+    }
+    let cur_pal = gif_palette_for(prep, frame)
+    let prev_pal = gif_palette_for(prep, frame - 1u64)
+    let cur_rgb = gif_effective_rgb(cur_pal, cur_idx)
+    let prev_rgb = gif_effective_rgb(prev_pal, prev_idx)
+    cur_rgb.0 != prev_rgb.0 || cur_rgb.1 != prev_rgb.1 || cur_rgb.2 != prev_rgb.2 || cur_rgb.3 != prev_rgb.3
+}
+
+/// Menor retângulo que contém todos os pixels cuja cor efetiva mudou em
+/// relação ao quadro anterior (o quadro 0 é sempre cheio).
+pub fn gif_frame_rect(prep: Prepared, frame: u64) -> FrameRect {
+    let w = prep.width.to_u64()
+    let h = prep.height.to_u64()
+    if frame == 0u64 {
+        return FrameRect { x: 0u32, y: 0u32, w: prep.width, h: prep.height }
+    }
+    let min_x: u64 = w
+    let min_y: u64 = h
+    let max_x: i64 = -1i64
+    let max_y: i64 = -1i64
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            if gif_pixel_differs(prep, frame, y * w + x) {
+                if x < min_x { min_x = x }
+                if x.to_i64() > max_x { max_x = x.to_i64() }
+                if y < min_y { min_y = y }
+                if y.to_i64() > max_y { max_y = y.to_i64() }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    if max_x < 0i64 { return FrameRect { x: 0u32, y: 0u32, w: 0u32, h: 0u32 } }
+    FrameRect {
+        x: min_x.to_u32(),
+        y: min_y.to_u32(),
+        w: (max_x.to_u64() - min_x + 1u64).to_u32(),
+        h: (max_y.to_u64() - min_y + 1u64).to_u32(),
+    }
+}
+
+priv fn gif_finish_prepare(mut prep: Prepared, frames: [InputFrame], opts: EncodeOptions, bin_error: [f64]) {
+    let npix = prep.width.to_u64() * prep.height.to_u64()
+    let target = gif_clamp_options(opts).max_colors.to_u64() - 1u64
+    let f: u64 = 0u64
+    while f < prep.frame_count {
+        let err = frame_error_sampled(frames[f].pixels.view_of(), npix, bin_error)
+        if opts.error_limit > 0.0 && err > opts.error_limit {
+            let made = gif_local_palette(frames[f].pixels.view_of(), npix, target)
+            let dst = prep.indices.view_of_mut()
+            // Faixa do quadro dentro dos índices planos.
+            let base = f * npix
+            let palette = made.0
+            let cache = made.1
+            let bin_errors = made.2
+            let local_hist = made.3
+            err = gif_remap_local_slice(mut cache, mut bin_errors, mut local_hist, palette.view_of(), frames[f].pixels.view_of(), npix, mut dst, base)
+            prep.local_palettes[f] = palette
+        }
+        prep.errors[f] = err
+        f += 1u64
+    }
+}
+
+priv fn gif_remap_local_slice(mut cache: Vec<i32>, mut bin_errors: Vec<f64>, mut hist: Histogram, palette: [mudae_crop.core.Rgb], pixels: [u8], npixels: u64, mut dst: [u8], base: u64) -> f64 {
+    let labs = palette_labs(palette)
+    let acc: f64 = 0.0
+    let seen: u64 = 0u64
+    let p: u64 = 0u64
+    while p < npixels {
+        let src = p * 4u64
+        if pixels[src + 3u64] < 128u8 {
+            dst[base + p] = 0u8
+        } else {
+            let bin = bin_index_of(pixels[src], pixels[src + 1u64], pixels[src + 2u64])
+            let idx = cache[bin]
+            if idx < 0i32 {
+                let rgb = hist_rep_rgb(hist, bin)
+                let lab = mudae_crop.pixels.Oklab.from_rgb(rgb)
+                let best: u64 = 1u64
+                let best_dist = oklab_dist_sq(lab, labs[1u64])
+                let ci: u64 = 2u64
+                while ci < palette.len() {
+                    let d = oklab_dist_sq(lab, labs[ci])
+                    if d < best_dist {
+                        best_dist = d
+                        best = ci
+                    }
+                    ci += 1u64
+                }
+                idx = best.to_i32()
+                cache[bin] = idx
+                bin_errors[bin] = best_dist
+            }
+            dst[base + p] = idx.to_u8()
+            acc += bin_errors[bin]
+            seen += 1u64
+        }
+        p += 1u64
+    }
+    if seen == 0u64 { return 0.0 }
+    acc / seen.to_f64()
+}
+
+priv fn gif_new_prepared(width: u32, height: u32, frame_count: u64, move palette: Vec<mudae_crop.core.Rgb>, move indices: Vec<u8>, frames: [InputFrame]) -> Prepared {
+    let local_palettes: Vec<Vec<mudae_crop.core.Rgb>> = []
+    let f: u64 = 0u64
+    while f < frame_count {
+        let empty: Vec<mudae_crop.core.Rgb> = []
+        local_palettes.push(empty)
+        f += 1u64
+    }
+    let delays_cs: Vec<u32> = []
+    let errors: Vec<f64> = []
+    let d: u64 = 0u64
+    while d < frame_count {
+        delays_cs.push(gif_delay_cs(frames[d].delay_ms))
+        errors.push(0.0)
+        d += 1u64
+    }
+    Prepared {
+        width,
+        height,
+        frame_count,
+        palette,
+        local_palettes,
+        indices,
+        delays_cs,
+        errors,
+        rects: [],
+    }
+}
+
+/// Quantiza os quadros (paleta global + locais quando o erro pede) para
+/// índices de um byte, em sequência.
+pub fn gif_prepare(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions) -> Prepared fails { EncodeError } {
+    gif_validate(width, height, frames)?
+    let palette = gif_global_palette(frames, opts)
+    let npix = width.to_u64() * height.to_u64()
+    let hist = Histogram.new()
+    // O histograma da paleta global é refeito pelo cache: reconstruímos a
+    // média por bin a partir da mesma amostragem usada na paleta.
+    let total: u64 = 0u64
+    let fi: u64 = 0u64
+    while fi < frames.len() {
+        total += frames[fi].pixels.len() / 4u64
+        fi += 1u64
+    }
+    let step = total / HIST_SAMPLES
+    if step == 0u64 { step = 1u64 }
+    let hf: u64 = 0u64
+    while hf < frames.len() {
+        hist_add_frame(mut hist, frames[hf].pixels.view_of(), npix, step)
+        hf += 1u64
+    }
+    let cache = build_bin_cache(hist, palette.view_of())
+    let bin_index = cache.0
+    let bin_error = cache.1
+    let indices: Vec<u8> = Vec.filled(npix * frames.len(), 0u8)
+    let f: u64 = 0u64
+    while f < frames.len() {
+        let base = f * npix
+        let dst = indices.view_of_mut()
+        gif_map_frame_at(bin_index.view_of(), frames[f].pixels.view_of(), npix, mut dst, base)
+        f += 1u64
+    }
+    let prep = gif_new_prepared(width, height, frames.len(), move palette, move indices, frames)
+    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of())
+    let rf: u64 = 0u64
+    while rf < prep.frame_count {
+        prep.rects.push(gif_frame_rect(prep, rf))
+        rf += 1u64
+    }
+    prep
+}
+
+/// Como `gif_prepare`, mas o mapeamento pixel a pixel roda em faixas de
+/// quadros em paralelo (`std.tasks`). Determinístico: cada faixa escreve
+/// só o seu quadro.
+pub fn gif_prepare_parallel(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions) -> Prepared needs { std.tasks.Tasks } fails { EncodeError } {
+    gif_validate(width, height, frames)?
+    let palette = gif_global_palette(frames, opts)
+    let npix = width.to_u64() * height.to_u64()
+    let hist = Histogram.new()
+    let total: u64 = 0u64
+    let fi: u64 = 0u64
+    while fi < frames.len() {
+        total += frames[fi].pixels.len() / 4u64
+        fi += 1u64
+    }
+    let step = total / HIST_SAMPLES
+    if step == 0u64 { step = 1u64 }
+    let hf: u64 = 0u64
+    while hf < frames.len() {
+        hist_add_frame(mut hist, frames[hf].pixels.view_of(), npix, step)
+        hf += 1u64
+    }
+    let cache = build_bin_cache(hist, palette.view_of())
+    let bin_index = cache.0
+    let bin_error = cache.1
+    let indices: Vec<u8> = Vec.filled(npix * frames.len(), 0u8)
+    if npix > 0u64 {
+        let data = indices.view_of_mut()
+        let bin_view: [u8] = bin_index.view_of()
+        std.tasks.par_for_chunks_mut<u8>(mut data, npix, |ci: u64, mut chunk: [u8]| -> () {
+            let frame = ci
+            if frame >= frames.len() { return }
+            gif_map_frame_into(bin_view, frames[frame].pixels.view_of(), npix, mut chunk)
+        })
+    }
+    let prep = gif_new_prepared(width, height, frames.len(), move palette, move indices, frames)
+    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of())
+    let rects: Vec<FrameRect> = []
+    let ri: u64 = 0u64
+    while ri < prep.frame_count {
+        rects.push(FrameRect { x: 0u32, y: 0u32, w: 0u32, h: 0u32 })
+        ri += 1u64
+    }
+    let rect_data = rects.view_of_mut()
+    std.tasks.par_for_chunks_mut<FrameRect>(mut rect_data, 1u64, |ci: u64, mut chunk: [FrameRect]| -> () {
+        chunk[0] = gif_frame_rect(prep, ci)
+    })
+    prep.rects = rects
+    prep
+}
+
+priv fn gif_push_u16le(mut out: Vec<u8>, value: u64) {
+    out.push((value & 0xffu64).to_u8())
+    out.push(((value >> 8u64) & 0xffu64).to_u8())
+}
+
+priv fn gif_write_header(prep: Prepared, opts_loop: u32, mut out: Vec<u8>) {
+    let header: [u8; 6] = [71u8, 73u8, 70u8, 56u8, 57u8, 97u8]
+    let hi: u64 = 0u64
+    while hi < 6u64 {
+        out.push(header[hi])
+        hi += 1u64
+    }
+    gif_push_u16le(mut out, prep.width.to_u64())
+    gif_push_u16le(mut out, prep.height.to_u64())
+    let size = gif_table_size(prep.palette.len())
+    out.push(0x80u8 | 0x70u8 | ((gif_size_bits(size) - 1u32) & 7u32).to_u8())
+    out.push(0u8)
+    out.push(0u8)
+    let i: u64 = 0u64
+    while i < size {
+        if i < prep.palette.len() {
+            out.push(prep.palette[i].r)
+            out.push(prep.palette[i].g)
+            out.push(prep.palette[i].b)
+        } else {
+            out.push(0u8)
+            out.push(0u8)
+            out.push(0u8)
+        }
+        i += 1u64
+    }
+    // NETSCAPE2.0: a extensão de loop que todo leitor reconhece.
+    out.push(0x21u8)
+    out.push(0xffu8)
+    out.push(11u8)
+    let app: [u8; 8] = [78u8, 69u8, 84u8, 83u8, 67u8, 65u8, 80u8, 69u8]
+    let ai: u64 = 0u64
+    while ai < 8u64 {
+        out.push(app[ai])
+        ai += 1u64
+    }
+    out.push(50u8)
+    out.push(46u8)
+    out.push(48u8)
+    out.push(3u8)
+    out.push(1u8)
+    gif_push_u16le(mut out, opts_loop.to_u64())
+    out.push(0u8)
+}
+
+priv fn gif_write_frame_head(prep: Prepared, frame: u64, rect: FrameRect, emit_w: u32, emit_h: u32, mut out: Vec<u8>) {
+    // Graphics Control Extension: disposição 1 (deixar no lugar) e
+    // transparência no índice 0.
+    out.push(0x21u8)
+    out.push(0xf9u8)
+    out.push(4u8)
+    out.push(0x05u8)
+    gif_push_u16le(mut out, prep.delays_cs[frame].to_u64())
+    out.push(0u8)
+    out.push(0u8)
+    // Descritor de imagem.
+    out.push(0x2cu8)
+    gif_push_u16le(mut out, rect.x.to_u64())
+    gif_push_u16le(mut out, rect.y.to_u64())
+    gif_push_u16le(mut out, emit_w.to_u64())
+    gif_push_u16le(mut out, emit_h.to_u64())
+    let local = gif_palette_for(prep, frame)
+    if local.len() > 0u64 && prep.local_palettes[frame].len() > 0u64 {
+        let size = gif_table_size(local.len())
+        out.push(0x80u8 | ((gif_size_bits(size) - 1u32) & 7u32).to_u8())
+        let i: u64 = 0u64
+        while i < size {
+            if i < local.len() {
+                out.push(local[i].r)
+                out.push(local[i].g)
+                out.push(local[i].b)
+            } else {
+                out.push(0u8)
+                out.push(0u8)
+                out.push(0u8)
+            }
+            i += 1u64
+        }
+    } else {
+        out.push(0u8)
+    }
+}
+
+/// Extrai os índices do retângulo mudado de um quadro para `ws.rect_buf`,
+/// trocando pelo índice transparente 0 todo pixel cuja cor efetiva é a
+/// mesma do quadro anterior.
+pub fn gif_extract_rect(prep: Prepared, frame: u64, mut ws: Workspace) {
+    ws.rect_buf.clear()
+    let rect = prep.rects[frame]
+    let npix = prep.width.to_u64() * prep.height.to_u64()
+    if rect.w == 0u32 || rect.h == 0u32 {
+        ws.rect_buf.push(0u8)
+        return
+    }
+    let w = prep.width.to_u64()
+    let y: u64 = rect.y.to_u64()
+    while y < rect.y.to_u64() + rect.h.to_u64() {
+        let x: u64 = rect.x.to_u64()
+        while x < rect.x.to_u64() + rect.w.to_u64() {
+            let at = y * w + x
+            let cur = prep.indices[frame * npix + at]
+            let value = cur
+            if frame > 0u64 && !gif_pixel_differs(prep, frame, at) {
+                value = 0u8
+            }
+            ws.rect_buf.push(value)
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+/// Escreve o GIF inteiro de um `Prepared` em `out`, reusando os buffers
+/// do espaço de trabalho. `out` é esvaziado (a capacidade fica): depois
+/// de aquecido, o laço não aloca.
+pub fn gif_write_into(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, mut out: Vec<u8>) {
+    out.clear()
+    gif_write_header(prep, opts.loop_count, mut out)
+    let f: u64 = 0u64
+    while f < prep.frame_count {
+        let rect = prep.rects[f]
+        let empty = rect.w == 0u32 || rect.h == 0u32
+        let emit_w = if empty { 1u32 } else { rect.w }
+        let emit_h = if empty { 1u32 } else { rect.h }
+        let shown = if empty { FrameRect { x: 0u32, y: 0u32, w: 1u32, h: 1u32 } } else { rect }
+        gif_write_frame_head(prep, f, shown, emit_w, emit_h, mut out)
+        gif_extract_rect(prep, f, mut ws)
+        let pal = gif_palette_for(prep, f)
+        let min_code = gif_code_bits(pal.len())
+        out.push(min_code.to_u8())
+        lzw_compress_into(mut ws.dict, ws.rect_buf.view_of(), min_code, mut ws.comp_buf)
+        gif_write_subblocks(ws.comp_buf.view_of(), mut out)
+        f += 1u64
+    }
+    out.push(0x3bu8)
+}
+
+/// Escreve o GIF de um `Prepared` comprimindo cada quadro em paralelo
+/// (um dicionário LZW por tarefa) e montando a saída em sequência.
+pub fn gif_write_parallel(prep: Prepared, opts: EncodeOptions) -> Vec<u8> needs { std.tasks.Tasks } {
+    let comps: Vec<Vec<u8>> = []
+    let f: u64 = 0u64
+    while f < prep.frame_count {
+        let empty: Vec<u8> = []
+        comps.push(empty)
+        f += 1u64
+    }
+    let data = comps.view_of_mut()
+    std.tasks.par_for_chunks_mut<Vec<u8>>(mut data, 1u64, |ci: u64, mut chunk: [Vec<u8>]| -> () {
+        let ws = Workspace.new()
+        gif_extract_rect(prep, ci, mut ws)
+        let pal = gif_palette_for(prep, ci)
+        let min_code = gif_code_bits(pal.len())
+        lzw_compress_into(mut ws.dict, ws.rect_buf.view_of(), min_code, mut ws.comp_buf)
+        chunk[0] = ws.comp_buf
+    })
+    let out: Vec<u8> = []
+    gif_write_header(prep, opts.loop_count, mut out)
+    let g: u64 = 0u64
+    while g < prep.frame_count {
+        let rect = prep.rects[g]
+        let empty = rect.w == 0u32 || rect.h == 0u32
+        let emit_w = if empty { 1u32 } else { rect.w }
+        let emit_h = if empty { 1u32 } else { rect.h }
+        let shown = if empty { FrameRect { x: 0u32, y: 0u32, w: 1u32, h: 1u32 } } else { rect }
+        gif_write_frame_head(prep, g, shown, emit_w, emit_h, mut out)
+        let pal = gif_palette_for(prep, g)
+        out.push(gif_code_bits(pal.len()).to_u8())
+        gif_write_subblocks(comps[g].view_of(), mut out)
+        g += 1u64
+    }
+    out.push(0x3bu8)
+    out
+}
+
+/// Codifica quadros já unidos (`mudae_crop.anim.Frame`) em sequência.
+/// Os pixels e atrasos são os da linha do tempo, sem nova união.
+pub fn encode_anim_frames(width: u32, height: u32, frames: [mudae_crop.anim.Frame], opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+    let owned: Vec<InputFrame> = []
+    let i: u64 = 0u64
+    while i < frames.len() {
+        owned.push(InputFrame { pixels: frames[i].pixels.clone(), delay_ms: frames[i].delay_ms })
+        i += 1u64
+    }
+    let prep = gif_prepare(width, height, owned.view_of(), opts)?
+    let ws = Workspace.new()
+    let out: Vec<u8> = []
+    gif_write_into(prep, opts, mut ws, mut out)
+    out
+}
+
+/// Codifica em sequência: paleta global Oklab, índices de um byte,
+/// retângulo de diferença e LZW.
+pub fn gif_encode(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+    let prep = gif_prepare(width, height, frames, opts)?
+    let ws = Workspace.new()
+    let out: Vec<u8> = []
+    gif_write_into(prep, opts, mut ws, mut out)
+    out
+}
+
+/// Codifica com o mapeamento e a compressão em paralelo por faixas de
+/// quadros. O resultado é byte a byte o mesmo de `gif_encode`.
+pub fn gif_encode_parallel(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { EncodeError } {
+    let prep = gif_prepare_parallel(width, height, frames, opts)?
+    gif_write_parallel(prep, opts)
 }

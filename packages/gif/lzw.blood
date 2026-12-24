@@ -1,0 +1,208 @@
+/// LZW do GIF (spec §8, issue #51): códigos de largura variável
+/// empacotados LSB-first, reinício do dicionário aos 4096 códigos, e a
+/// saída já fatiada nos sub-blocos de até 255 bytes do formato (cada um
+/// precedido do próprio tamanho, terminador 0 no fim).
+///
+/// O dicionário é uma tabela hash aberta de 8192 posições sobre
+/// (prefixo, símbolo): `LzwDict` guarda a tabela e as entradas em buffers
+/// que o chamador pode reutilizar entre quadros (laço aquecido sem
+/// alocação). Sem perda de compressão nesta etapa (issue #51); a escada
+/// com tolerância é o ticket #52.
+namespace mudae_crop.gif
+
+/// Posições da tabela hash do dicionário (potência de dois, o dobro do
+/// máximo de entradas para manter a busca curta).
+pub const LZW_TABLE_SIZE: u64 = 8192u64
+
+/// Maior código do GIF (12 bits).
+pub const LZW_MAX_CODE: u64 = 4095u64
+
+/// Dicionário LZW reutilizável: tabela aberta (-1 = vaga) e entradas por
+/// código (prefixo e símbolo que o geraram).
+pub struct LzwDict {
+    pub table: Vec<i32>
+    pub prefix: Vec<u16>
+    pub suffix: Vec<u8>
+}
+
+/// Dicionário novo, com os buffers já dimensionados.
+pub fn LzwDict.new() -> LzwDict {
+    LzwDict {
+        table: Vec.filled(LZW_TABLE_SIZE, -1i32),
+        prefix: Vec.filled(4096u64, 0u16),
+        suffix: Vec.filled(4096u64, 0u8),
+    }
+}
+
+/// Esvazia a tabela sem desalocar (as entradas velhas são ignoradas).
+pub fn LzwDict.reset(mut dict: LzwDict) {
+    let i: u64 = 0u64
+    while i < LZW_TABLE_SIZE {
+        dict.table[i] = -1i32
+        i += 1u64
+    }
+}
+
+priv fn lzw_hash_of(prefix: u64, symbol: u64) -> u64 {
+    (((prefix * 4099u64) + symbol * 263u64) ^ (prefix << 5u64)) & (LZW_TABLE_SIZE - 1u64)
+}
+
+/// Procura (prefixo, símbolo); devolve o código ou -1.
+pub fn LzwDict.find(dict: LzwDict, prefix: u64, symbol: u64) -> i32 {
+    let slot = lzw_hash_of(prefix, symbol)
+    let start = slot
+    loop {
+        let code = dict.table[slot]
+        if code < 0i32 { return -1i32 }
+        let c = code.to_u64()
+        if dict.prefix[c] == prefix.to_u16() && dict.suffix[c] == symbol.to_u8() {
+            return code
+        }
+        slot = (slot + 1u64) & (LZW_TABLE_SIZE - 1u64)
+        if slot == start { return -1i32 }
+    }
+}
+
+/// Insere (prefixo, símbolo) como `code`. A tabela tem o dobro de
+/// posições do máximo de entradas, então vaga sempre existe.
+pub fn LzwDict.insert(mut dict: LzwDict, prefix: u64, symbol: u64, code: u64) {
+    let slot = lzw_hash_of(prefix, symbol)
+    loop {
+        if dict.table[slot] < 0i32 {
+            dict.table[slot] = code.to_i32()
+            dict.prefix[code] = prefix.to_u16()
+            dict.suffix[code] = symbol.to_u8()
+            return
+        }
+        slot = (slot + 1u64) & (LZW_TABLE_SIZE - 1u64)
+    }
+}
+
+/// Bits mínimos para representar `n` valores (piso 2, o mínimo do GIF).
+pub fn gif_code_bits(n: u64) -> u32 {
+    let bits: u32 = 2u32
+    let capacity: u64 = 4u64
+    while capacity < n && bits < 12u32 {
+        capacity *= 2u64
+        bits += 1u32
+    }
+    bits
+}
+
+/// Menor potência de dois ≥ `n`, mínimo 2 (o tamanho da tabela global).
+pub fn gif_table_size(n: u64) -> u64 {
+    let size: u64 = 2u64
+    while size < n {
+        size *= 2u64
+    }
+    size
+}
+
+/// Bits do campo de tamanho de uma tabela de `size` cores (size − 1).
+pub fn gif_size_bits(size: u64) -> u32 {
+    let bits: u32 = 1u32
+    let capacity: u64 = 2u64
+    while capacity < size {
+        capacity *= 2u64
+        bits += 1u32
+    }
+    bits
+}
+
+/// Escritor de bits LSB-first sobre um destino reutilizável.
+pub struct BitWriter {
+    pub buffer: u64
+    pub bits: u32
+}
+
+priv fn bit_write(mut writer: BitWriter, code: u64, width: u32, mut scratch: Vec<u8>) {
+    writer.buffer |= code << writer.bits.to_u64()
+    writer.bits += width
+    while writer.bits >= 8u32 {
+        scratch.push((writer.buffer & 0xffu64).to_u8())
+        writer.buffer >>= 8u64
+        writer.bits -= 8u32
+    }
+}
+
+/// Comprime `indices` com LZW em `scratch` (bytes crus, sem sub-blocos).
+/// Escreve códigos de `width` bits até o dicionário encher; aí emite o
+/// código de limpeza e recomeça. A largura sobe quando o próximo código
+/// livre passa do máximo representável — o mesmo ponto em que o leitor
+/// alarga a leitura (atraso de uma entrada entre os dois lados).
+pub fn lzw_compress_into(mut dict: LzwDict, indices: [u8], min_code_size: u32, mut scratch: Vec<u8>) {
+    scratch.clear()
+    if indices.len() == 0u64 { return }
+    let clear_code: u64 = 1u64 << min_code_size.to_u64()
+    let eoi_code: u64 = clear_code + 1u64
+    let writer = BitWriter { buffer: 0u64, bits: 0u32 }
+    dict.reset()
+    let width: u32 = min_code_size + 1u32
+    let next_code: u64 = eoi_code + 1u64
+    bit_write(mut writer, clear_code, width, mut scratch)
+    let prefix: u64 = indices[0].to_u64()
+    let i: u64 = 1u64
+    while i < indices.len() {
+        let symbol: u64 = indices[i].to_u64()
+        let found = dict.find(prefix, symbol)
+        if found >= 0i32 {
+            prefix = found.to_u64()
+        } else {
+            bit_write(mut writer, prefix, width, mut scratch)
+            if next_code <= LZW_MAX_CODE {
+                dict.insert(prefix, symbol, next_code)
+                next_code += 1u64
+                if next_code > (1u64 << width.to_u64()) && width < 12u32 {
+                    width += 1u32
+                }
+                if next_code > LZW_MAX_CODE {
+                    bit_write(mut writer, clear_code, width, mut scratch)
+                    dict.reset()
+                    next_code = eoi_code + 1u64
+                    width = min_code_size + 1u32
+                }
+            } else {
+                bit_write(mut writer, clear_code, width, mut scratch)
+                dict.reset()
+                next_code = eoi_code + 1u64
+                width = min_code_size + 1u32
+            }
+            prefix = symbol
+        }
+        i += 1u64
+    }
+    bit_write(mut writer, prefix, width, mut scratch)
+    bit_write(mut writer, eoi_code, width, mut scratch)
+    if writer.bits > 0u32 {
+        scratch.push((writer.buffer & 0xffu64).to_u8())
+    }
+}
+
+/// Acrescenta `raw` a `out` já fatiado em sub-blocos do formato (tamanho,
+/// até 255 bytes, ... , 0).
+pub fn gif_write_subblocks(raw: [u8], mut out: Vec<u8>) {
+    let at: u64 = 0u64
+    while at < raw.len() {
+        let remaining = raw.len() - at
+        let take = if remaining > 255u64 { 255u64 } else { remaining }
+        out.push(take.to_u8())
+        let k: u64 = 0u64
+        while k < take {
+            out.push(raw[at + k])
+            k += 1u64
+        }
+        at += take
+    }
+    out.push(0u8)
+}
+
+/// Comprime alocando o dicionário e o rascunho (caminho simples, fora do
+/// laço aquecido). O resultado já sai fatiado em sub-blocos.
+pub fn lzw_compress(indices: [u8], min_code_size: u32) -> Vec<u8> {
+    let dict = LzwDict.new()
+    let raw: Vec<u8> = []
+    lzw_compress_into(mut dict, indices, min_code_size, mut raw)
+    let out: Vec<u8> = []
+    gif_write_subblocks(raw.view_of(), mut out)
+    out
+}

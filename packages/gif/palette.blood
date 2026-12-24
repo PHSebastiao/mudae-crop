@@ -1,0 +1,400 @@
+/// Quantização para a paleta do GIF (spec §8, issue #51).
+///
+/// Método: histograma amostrado em bins de 5 bits por canal (32.768 bins),
+/// corte por mediana em Oklab sobre os bins presentes até o número de
+/// cores pedido, e cache bin → índice do vizinho mais próximo na paleta
+/// (também em Oklab). O cache torna o mapeamento pixel a pixel uma busca
+/// inteira barata: o custo Oklab (255 distâncias) acontece uma vez por bin,
+/// não por pixel. O índice 0 é sempre a transparência.
+namespace mudae_crop.gif
+
+/// Número de bins do histograma (2^15: 5 bits por canal).
+pub const HIST_BINS: u64 = 32768u64
+
+/// Amostras-alvo do histograma global (passo calculado sobre o total).
+pub const HIST_SAMPLES: u64 = 262144u64
+
+/// Amostras-alvo do erro por quadro e do histograma local.
+pub const FRAME_SAMPLES: u64 = 65536u64
+
+/// Um bin presente no histograma: cor média, contagem e Oklab dela.
+@derive(Copy, Show)
+pub struct HistBin {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub count: u64
+    pub lab: mudae_crop.pixels.Oklab
+}
+
+/// Histograma reutilizável de bins (contagem e somas por canal).
+pub struct Histogram {
+    pub count: Vec<u64>
+    pub sum_r: Vec<u64>
+    pub sum_g: Vec<u64>
+    pub sum_b: Vec<u64>
+}
+
+/// Histograma zerado, pronto para acumular.
+pub fn Histogram.new() -> Histogram {
+    Histogram {
+        count: Vec.filled(HIST_BINS, 0u64),
+        sum_r: Vec.filled(HIST_BINS, 0u64),
+        sum_g: Vec.filled(HIST_BINS, 0u64),
+        sum_b: Vec.filled(HIST_BINS, 0u64),
+    }
+}
+
+/// Zera o histograma sem desalocar os buffers.
+pub fn Histogram.reset(mut hist: Histogram) {
+    let i: u64 = 0u64
+    while i < HIST_BINS {
+        hist.count[i] = 0u64
+        hist.sum_r[i] = 0u64
+        hist.sum_g[i] = 0u64
+        hist.sum_b[i] = 0u64
+        i += 1u64
+    }
+}
+
+/// Índice do bin de um RGB (5 bits por canal).
+pub fn bin_index_of(r: u8, g: u8, b: u8) -> u64 {
+    ((r.to_u64() >> 3u64) << 10u64) | ((g.to_u64() >> 3u64) << 5u64) | (b.to_u64() >> 3u64)
+}
+
+priv fn hist_bin_center(bin: u64) -> mudae_crop.core.Rgb {
+    let rr = ((bin >> 10u64) & 31u64) * 8u64 + 4u64
+    let gg = ((bin >> 5u64) & 31u64) * 8u64 + 4u64
+    let bb = (bin & 31u64) * 8u64 + 4u64
+    mudae_crop.core.Rgb {
+        r: std.num.clamp<u64>(rr, 0u64, 255u64).to_u8(),
+        g: std.num.clamp<u64>(gg, 0u64, 255u64).to_u8(),
+        b: std.num.clamp<u64>(bb, 0u64, 255u64).to_u8(),
+    }
+}
+
+/// Cor representativa de um bin: a média medida, ou o centro se ele nunca
+/// foi amostrado (o mapeamento completo ainda acerta o bin certo).
+pub fn hist_rep_rgb(hist: Histogram, bin: u64) -> mudae_crop.core.Rgb {
+    let n = hist.count[bin]
+    if n == 0u64 { return hist_bin_center(bin) }
+    mudae_crop.core.Rgb {
+        r: ((hist.sum_r[bin] + n / 2u64) / n).to_u8(),
+        g: ((hist.sum_g[bin] + n / 2u64) / n).to_u8(),
+        b: ((hist.sum_b[bin] + n / 2u64) / n).to_u8(),
+    }
+}
+
+/// Acumula pixels opacos amostrados (passo em pixels) de um quadro RGBA.
+pub fn hist_add_frame(mut hist: Histogram, pixels: [u8], npixels: u64, step: u64) {
+    let stride = if step == 0u64 { 1u64 } else { step }
+    let p: u64 = 0u64
+    while p < npixels {
+        let base = p * 4u64
+        if pixels[base + 3u64] >= 128u8 {
+            let bin = bin_index_of(pixels[base], pixels[base + 1u64], pixels[base + 2u64])
+            hist.count[bin] += 1u64
+            hist.sum_r[bin] += pixels[base].to_u64()
+            hist.sum_g[bin] += pixels[base + 1u64].to_u64()
+            hist.sum_b[bin] += pixels[base + 2u64].to_u64()
+        }
+        p += stride
+    }
+}
+
+/// Os bins presentes no histograma, com cor média e Oklab.
+pub fn hist_present_bins(hist: Histogram) -> Vec<HistBin> {
+    let out: Vec<HistBin> = Vec.with_capacity(HIST_BINS)
+    let bin: u64 = 0u64
+    while bin < HIST_BINS {
+        let n = hist.count[bin]
+        if n > 0u64 {
+            let rgb = hist_rep_rgb(hist, bin)
+            out.push(HistBin { r: rgb.r, g: rgb.g, b: rgb.b, count: n, lab: mudae_crop.pixels.Oklab.from_rgb(rgb) })
+        }
+        bin += 1u64
+    }
+    out
+}
+
+priv fn hist_bin_cmp_count(a: HistBin, b: HistBin) -> std.Ordering {
+    if a.count > b.count { return .Less }
+    if a.count < b.count { return .Greater }
+    .Equal
+}
+
+priv fn hist_bin_cmp_channel(a: HistBin, b: HistBin, channel: u64) -> std.Ordering {
+    let av = if channel == 0u64 { a.lab.l } else if channel == 1u64 { a.lab.a } else { a.lab.b }
+    let bv = if channel == 0u64 { b.lab.l } else if channel == 1u64 { b.lab.a } else { b.lab.b }
+    if av < bv { return .Less }
+    if av > bv { return .Greater }
+    .Equal
+}
+
+/// Faixa (máx − mín) de um canal Oklab sobre uma caixa, e população dela.
+priv fn hist_box_range(boxes_bin: [HistBin], channel: u64) -> f64 {
+    let first = boxes_bin[0].lab
+    let lo = if channel == 0u64 { first.l } else if channel == 1u64 { first.a } else { first.b }
+    let hi = lo
+    let i: u64 = 0u64
+    while i < boxes_bin.len() {
+        let v = if channel == 0u64 {
+            boxes_bin[i].lab.l
+        } else if channel == 1u64 {
+            boxes_bin[i].lab.a
+        } else {
+            boxes_bin[i].lab.b
+        }
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+        i += 1u64
+    }
+    hi - lo
+}
+
+/// Canal Oklab de maior faixa da caixa e a própria faixa.
+priv fn hist_box_best_channel(boxes_bin: [HistBin]) -> (u64, f64) {
+    let rl = hist_box_range(boxes_bin, 0u64)
+    let ra = hist_box_range(boxes_bin, 1u64)
+    let rb = hist_box_range(boxes_bin, 2u64)
+    if rl >= ra && rl >= rb { return (0u64, rl) }
+    if ra >= rb { return (1u64, ra) }
+    (2u64, rb)
+}
+
+priv fn hist_box_population(boxes_bin: [HistBin]) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < boxes_bin.len() {
+        total += boxes_bin[i].count
+        i += 1u64
+    }
+    total
+}
+
+priv fn hist_box_average(boxes_bin: [HistBin]) -> mudae_crop.core.Rgb {
+    let pop = hist_box_population(boxes_bin)
+    if pop == 0u64 { return mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 } }
+    let sr: u64 = 0u64
+    let sg: u64 = 0u64
+    let sb: u64 = 0u64
+    let i: u64 = 0u64
+    while i < boxes_bin.len() {
+        let bin = boxes_bin[i]
+        sr += bin.r.to_u64() * bin.count
+        sg += bin.g.to_u64() * bin.count
+        sb += bin.b.to_u64() * bin.count
+        i += 1u64
+    }
+    mudae_crop.core.Rgb {
+        r: ((sr + pop / 2u64) / pop).to_u8(),
+        g: ((sg + pop / 2u64) / pop).to_u8(),
+        b: ((sb + pop / 2u64) / pop).to_u8(),
+    }
+}
+
+/// Estatística em cache de uma caixa do corte por mediana: população e
+/// faixas dos três canais Oklab. Recomputar só as caixas filhas (não todas
+/// a cada divisão) mantém o custo do corte em O(bins · log cores).
+@derive(Copy, Show)
+pub struct BoxStat {
+    pub pop: u64
+    pub rl: f64
+    pub ra: f64
+    pub rb: f64
+}
+
+/// Estatística de uma caixa numa passada só.
+pub fn hist_box_stat(boxes_bin: [HistBin]) -> BoxStat {
+    if boxes_bin.len() == 0u64 { return BoxStat { pop: 0u64, rl: 0.0, ra: 0.0, rb: 0.0 } }
+    let first = boxes_bin[0]
+    let lo_l = first.lab.l
+    let hi_l = first.lab.l
+    let lo_a = first.lab.a
+    let hi_a = first.lab.a
+    let lo_b = first.lab.b
+    let hi_b = first.lab.b
+    let pop: u64 = 0u64
+    let i: u64 = 0u64
+    while i < boxes_bin.len() {
+        let bin = boxes_bin[i]
+        pop += bin.count
+        if bin.lab.l < lo_l { lo_l = bin.lab.l }
+        if bin.lab.l > hi_l { hi_l = bin.lab.l }
+        if bin.lab.a < lo_a { lo_a = bin.lab.a }
+        if bin.lab.a > hi_a { hi_a = bin.lab.a }
+        if bin.lab.b < lo_b { lo_b = bin.lab.b }
+        if bin.lab.b > hi_b { hi_b = bin.lab.b }
+        i += 1u64
+    }
+    BoxStat { pop, rl: hi_l - lo_l, ra: hi_a - lo_a, rb: hi_b - lo_b }
+}
+
+/// Corte por mediana em Oklab: `target` cores a partir dos bins presentes.
+/// Com bins de sobra, a caixa de maior população × faixa abre pela mediana
+/// ponderada no canal de maior faixa. Devolve as cores sem a transparência.
+pub fn median_cut_palette(mut bins: Vec<HistBin>, target: u64) -> Vec<mudae_crop.core.Rgb> {
+    let out: Vec<mudae_crop.core.Rgb> = []
+    if target == 0u64 || bins.len() == 0u64 { return out }
+    if bins.len() <= target {
+        bins.sort_by(|a: HistBin, b: HistBin| -> std.Ordering { hist_bin_cmp_count(a, b) })
+        let i: u64 = 0u64
+        while i < bins.len() {
+            out.push(mudae_crop.core.Rgb { r: bins[i].r, g: bins[i].g, b: bins[i].b })
+            i += 1u64
+        }
+        return out
+    }
+    let stat0 = hist_box_stat(bins.view_of())
+    let boxes: Vec<Vec<HistBin>> = [bins]
+    let stats: Vec<BoxStat> = [stat0]
+    while boxes.len() < target {
+        let best_box: u64 = 0u64
+        let best_score: f64 = -1.0
+        let bi: u64 = 0u64
+        while bi < boxes.len() {
+            if boxes[bi].len() > 1u64 {
+                let st = stats[bi]
+                let range = if st.rl >= st.ra && st.rl >= st.rb { st.rl } else if st.ra >= st.rb { st.ra } else { st.rb }
+                let score = st.pop.to_f64() * range
+                if score > best_score {
+                    best_score = score
+                    best_box = bi
+                }
+            }
+            bi += 1u64
+        }
+        if best_score < 0.0 { break }
+        let opened: Vec<HistBin> = std.mem.replace(mut boxes[best_box], [])
+        let st0 = stats[best_box]
+        let channel = if st0.rl >= st0.ra && st0.rl >= st0.rb { 0u64 } else if st0.ra >= st0.rb { 1u64 } else { 2u64 }
+        opened.sort_by(|a: HistBin, b: HistBin| -> std.Ordering { hist_bin_cmp_channel(a, b, channel) })
+        let pop = st0.pop
+        let half = pop / 2u64
+        let acc: u64 = 0u64
+        let split: u64 = 1u64
+        let si: u64 = 0u64
+        while si < opened.len() {
+            acc += opened[si].count
+            if acc >= half {
+                split = si + 1u64
+                break
+            }
+            si += 1u64
+        }
+        if split >= opened.len() { split = opened.len() - 1u64 }
+        if split < 1u64 { split = 1u64 }
+        let left: Vec<HistBin> = []
+        let right: Vec<HistBin> = Vec.with_capacity(opened.len() - split)
+        let k: u64 = 0u64
+        while k < opened.len() {
+            if k < split { left.push(opened[k]) } else { right.push(opened[k]) }
+            k += 1u64
+        }
+        stats[best_box] = hist_box_stat(left.view_of())
+        stats.push(hist_box_stat(right.view_of()))
+        boxes[best_box] = left
+        boxes.push(right)
+    }
+    let bi: u64 = 0u64
+    while bi < boxes.len() {
+        if boxes[bi].len() > 0u64 {
+            out.push(hist_box_average(boxes[bi].view_of()))
+        }
+        bi += 1u64
+    }
+    bins = []
+    out
+}
+
+/// Distância quadrática em Oklab (sem raiz: só ordena e acumula erro).
+pub fn oklab_dist_sq(x: mudae_crop.pixels.Oklab, y: mudae_crop.pixels.Oklab) -> f64 {
+    let dl = x.l - y.l
+    let da = x.a - y.a
+    let db = x.b - y.b
+    dl * dl + da * da + db * db
+}
+
+/// Oklab de cada cor da paleta (ignorando a posição 0, a transparência).
+pub fn palette_labs(palette: [mudae_crop.core.Rgb]) -> Vec<mudae_crop.pixels.Oklab> {
+    let labs: Vec<mudae_crop.pixels.Oklab> = Vec.with_capacity(palette.len())
+    let i: u64 = 0u64
+    while i < palette.len() {
+        labs.push(mudae_crop.pixels.Oklab.from_rgb(palette[i]))
+        i += 1u64
+    }
+    labs
+}
+
+/// Cache bin → índice da paleta e erro quadrático do bin, para os 32.768
+/// bins. A cor do bin é a média do histograma quando amostrada, senão o
+/// centro do bin. `palette[0]` é a transparência e nunca é escolhida aqui.
+pub fn build_bin_cache(hist: Histogram, palette: [mudae_crop.core.Rgb]) -> (Vec<u8>, Vec<f64>) {
+    let index: Vec<u8> = Vec.filled(HIST_BINS, 1u8)
+    let error: Vec<f64> = Vec.filled(HIST_BINS, 0.0)
+    if palette.len() < 2u64 { return (index, error) }
+    let labs = palette_labs(palette)
+    let bin: u64 = 0u64
+    while bin < HIST_BINS {
+        let rgb = hist_rep_rgb(hist, bin)
+        let lab = mudae_crop.pixels.Oklab.from_rgb(rgb)
+        let best: u64 = 1u64
+        let best_dist: f64 = oklab_dist_sq(lab, labs[1u64])
+        let ci: u64 = 2u64
+        while ci < palette.len() {
+            let d = oklab_dist_sq(lab, labs[ci])
+            if d < best_dist {
+                best_dist = d
+                best = ci
+            }
+            ci += 1u64
+        }
+        index[bin] = best.to_u8()
+        error[bin] = best_dist
+        bin += 1u64
+    }
+    (index, error)
+}
+
+/// Vizinho mais próximo na paleta para um RGB qualquer, em Oklab.
+/// Devolve (índice, distância quadrática). É a versão sem histograma do
+/// cache, usada para montar um bin novo sob demanda.
+pub fn nearest_in_palette(rgb: mudae_crop.core.Rgb, palette: [mudae_crop.core.Rgb]) -> (u8, f64) {
+    if palette.len() < 2u64 { return (1u8, 0.0) }
+    let labs = palette_labs(palette)
+    let lab = mudae_crop.pixels.Oklab.from_rgb(rgb)
+    let best: u64 = 1u64
+    let best_dist: f64 = oklab_dist_sq(lab, labs[1u64])
+    let ci: u64 = 2u64
+    while ci < palette.len() {
+        let d = oklab_dist_sq(lab, labs[ci])
+        if d < best_dist {
+            best_dist = d
+            best = ci
+        }
+        ci += 1u64
+    }
+    (best.to_u8(), best_dist)
+}
+
+/// Erro quadrático médio amostrado de um quadro já mapeado: percorre os
+/// pixels opacos com o passo de amostragem e soma o erro do bin de cada um
+/// pelo cache. Quadro todo transparente devolve 0.
+pub fn frame_error_sampled(pixels: [u8], npixels: u64, bin_error: [f64]) -> f64 {
+    let step = if npixels > FRAME_SAMPLES { npixels / FRAME_SAMPLES } else { 1u64 }
+    let stride = if step == 0u64 { 1u64 } else { step }
+    let acc: f64 = 0.0
+    let seen: u64 = 0u64
+    let p: u64 = 0u64
+    while p < npixels {
+        let base = p * 4u64
+        if pixels[base + 3u64] >= 128u8 {
+            let bin = bin_index_of(pixels[base], pixels[base + 1u64], pixels[base + 2u64])
+            acc += bin_error[bin]
+            seen += 1u64
+        }
+        p += stride
+    }
+    if seen == 0u64 { return 0.0 }
+    acc / seen.to_f64()
+}

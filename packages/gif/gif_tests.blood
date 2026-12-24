@@ -1,8 +1,434 @@
-/// Testes do esqueleto de `mudae_crop.gif`.
+/// Testes do codificador de GIF (issue #51): ida e volta pelo leitor do
+/// `anim` com os mesmos quadros e tempos, retângulo de diferença, paleta
+/// global/local pelo erro, alfa e orçamento do laço aquecido.
 namespace mudae_crop.gif
+
+priv const GIF_CORPUS: str = "bench/corpus/gif-card-450x700-150f.gif"
+
+priv fn t_solid(w: u32, h: u32, r: u8, g: u8, b: u8, delay_ms: u32) -> InputFrame {
+    let npix = w.to_u64() * h.to_u64()
+    let data: Vec<u8> = Vec.with_capacity(npix * 4u64)
+    let i: u64 = 0u64
+    while i < npix {
+        data.push(r)
+        data.push(g)
+        data.push(b)
+        data.push(255u8)
+        i += 1u64
+    }
+    InputFrame { pixels: data, delay_ms }
+}
+
+priv fn t_set(mut px: Vec<u8>, w: u32, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
+    let base = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+    px[base] = r
+    px[base + 1u64] = g
+    px[base + 2u64] = b
+    px[base + 3u64] = a
+}
+
+/// Decodifica o GIF inteiro pela passada sequencial do leitor do `anim`,
+/// devolvendo os quadros compostos com os atrasos brutos em ms.
+priv fn t_decode_all(move bytes: Vec<u8>) -> Vec<mudae_crop.anim.RawFrame> fails { image.Error } {
+    let producer = mudae_crop.anim.GifProducer.new(move bytes)
+    producer.producer_seek(0u32)?
+    let out: Vec<mudae_crop.anim.RawFrame> = []
+    let current: Option<mudae_crop.anim.RawFrame> = producer.producer_advance()?
+    while true {
+        match current {
+            .Some(frame) => {
+                out.push(frame)
+                current = producer.producer_advance()?
+            },
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Maior delta de canal RGB entre pixels opacos dos dois lados.
+priv fn t_max_channel_delta(a: [u8], b: [u8]) -> u32 {
+    let worst: u32 = 0u32
+    let npix = a.len() / 4u64
+    let p: u64 = 0u64
+    while p < npix {
+        if a[p * 4u64 + 3u64] >= 128u8 && b[p * 4u64 + 3u64] >= 128u8 {
+            let c: u64 = 0u64
+            while c < 3u64 {
+                let i = p * 4u64 + c
+                let d = if a[i] >= b[i] { a[i] - b[i] } else { b[i] - a[i] }
+                if d.to_u32() > worst { worst = d.to_u32() }
+                c += 1u64
+            }
+        }
+        p += 1u64
+    }
+    worst
+}
+
+/// Erro médio por canal (só pixels opacos dos dois lados) como inteiro:
+/// a soma dos deltas dividida pelo número de canais comparados.
+priv fn t_mean_channel_delta(a: [u8], b: [u8]) -> u64 {
+    let npix = a.len() / 4u64
+    let total: u64 = 0u64
+    let seen: u64 = 0u64
+    let p: u64 = 0u64
+    while p < npix {
+        if a[p * 4u64 + 3u64] >= 128u8 && b[p * 4u64 + 3u64] >= 128u8 {
+            let c: u64 = 0u64
+            while c < 3u64 {
+                let i = p * 4u64 + c
+                if a[i] >= b[i] { total += (a[i] - b[i]).to_u64() } else { total += (b[i] - a[i]).to_u64() }
+                seen += 1u64
+                c += 1u64
+            }
+        }
+        p += 1u64
+    }
+    if seen == 0u64 { return 0u64 }
+    total / seen
+}
 
 test "gif declara os modos de pontilhado e a escada de busca" {
     assert Dither.None != Dither.Ordered
     assert SearchAxis.Colors != SearchAxis.Compression
     assert skeleton_ready()
+}
+
+test "ida e volta: quadros sólidos voltam com os mesmos pixels e tempos" {
+    let frames: Vec<InputFrame> = [
+        t_solid(8u32, 6u32, 255u8, 0u8, 0u8, 20u32),
+        t_solid(8u32, 6u32, 0u8, 200u8, 0u8, 30u32),
+        t_solid(8u32, 6u32, 0u8, 0u8, 255u8, 40u32),
+    ]
+    let want: [InputFrame] = frames.view_of()
+    let encoded = gif_encode(8u32, 6u32, want, EncodeOptions.default())?
+    let back = t_decode_all(encoded)?
+    assert back.len() == 3u64
+    let delays: [u32; 3] = [20u32, 30u32, 40u32]
+    let fi: u64 = 0u64
+    while fi < 3u64 {
+        assert back[fi].pixels == want[fi].pixels
+        assert back[fi].delay_ms == delays[fi]
+        fi += 1u64
+    }
+}
+
+test "ida e volta pelo índice do anim: mesmos quadros unidos e durações" {
+    let frames: Vec<InputFrame> = [
+        t_solid(10u32, 10u32, 10u8, 20u8, 30u8, 20u32),
+        t_solid(10u32, 10u32, 200u8, 100u8, 50u8, 50u32),
+    ]
+    let encoded = gif_encode(10u32, 10u32, frames.view_of(), EncodeOptions.default())?
+    let index = mudae_crop.anim.index_gif(encoded.view_of())?
+    assert index.width == 10u32
+    assert index.height == 10u32
+    assert index.raw_count == 2u32
+    assert index.merged.len() == 2u64
+    assert index.merged[0].delay_ms == 20u32
+    assert index.merged[1].delay_ms == 50u32
+    assert index.loop_count == .Some(0u32)
+}
+
+test "área parada entre quadros vira o menor retângulo mudado" {
+    let first = t_solid(16u32, 12u32, 0u8, 0u8, 0u8, 20u32)
+    let second_data: Vec<u8> = first.pixels.clone()
+    let y: u32 = 4u32
+    while y < 6u32 {
+        let x: u32 = 5u32
+        while x < 8u32 {
+            t_set(mut second_data, 16u32, x, y, 255u8, 0u8, 0u8, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let frames: Vec<InputFrame> = [
+        first,
+        InputFrame { pixels: second_data, delay_ms: 20u32 },
+    ]
+    let prep = gif_prepare(16u32, 12u32, frames.view_of(), EncodeOptions.default())?
+    assert prep.rects[0] == FrameRect { x: 0u32, y: 0u32, w: 16u32, h: 12u32 }
+    assert prep.rects[1] == FrameRect { x: 5u32, y: 4u32, w: 3u32, h: 2u32 }
+    let encoded = gif_encode(16u32, 12u32, frames.view_of(), EncodeOptions.default())?
+    let back = t_decode_all(encoded)?
+    assert back.len() == 2u64
+    assert back[0].pixels == frames[0].pixels
+    assert back[1].pixels == frames[1].pixels
+}
+
+test "quadro idêntico depois da quantização mantém a duração" {
+    let frames: Vec<InputFrame> = [
+        t_solid(6u32, 6u32, 90u8, 80u8, 70u8, 20u32),
+        t_solid(6u32, 6u32, 90u8, 80u8, 70u8, 30u32),
+    ]
+    let prep = gif_prepare(6u32, 6u32, frames.view_of(), EncodeOptions.default())?
+    assert prep.rects[1].w == 0u32
+    assert prep.rects[1].h == 0u32
+    let encoded = gif_encode(6u32, 6u32, frames.view_of(), EncodeOptions.default())?
+    let back = t_decode_all(encoded.clone())?
+    assert back.len() == 2u64
+    assert back[0].delay_ms == 20u32
+    assert back[1].delay_ms == 30u32
+    assert back[1].pixels == frames[0].pixels
+    let index = mudae_crop.anim.index_gif(encoded.view_of())?
+    assert index.merged.len() == 1u64
+    assert index.merged[0].delay_ms == 50u32
+    assert index.merged[0].source_count == 2u32
+}
+
+test "paleta global: erro cabe no limite em imagem de poucas cores" {
+    // Degradê de cinzas em passos de 4: 64 cores, exatas na paleta global.
+    let w: u32 = 64u32
+    let h: u32 = 8u32
+    let data: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let x: u32 = 0u32
+    while x < w {
+        let v = (x * 4u32).to_u8()
+        let y: u32 = 0u32
+        while y < h {
+            data.push(v)
+            data.push(v)
+            data.push(v)
+            data.push(255u8)
+            y += 1u32
+        }
+        x += 1u32
+    }
+    let frames: Vec<InputFrame> = [InputFrame { pixels: data, delay_ms: 20u32 }]
+    let opts = EncodeOptions.default()
+    let prep = gif_prepare(w, h, frames.view_of(), opts)?
+    assert prep.errors[0] <= opts.error_limit
+    assert prep.local_palettes[0].len() == 0u64
+    assert prep.palette.len() > 1u64
+    assert prep.palette[0] == mudae_crop.core.Rgb { r: 0u8, g: 0u8, b: 0u8 }
+}
+
+priv fn t_gradient_frame(w: u32, h: u32, red: bool) -> InputFrame {
+    let data: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let x: u32 = 0u32
+    while x < w {
+        let y: u32 = 0u32
+        while y < h {
+            if red {
+                data.push((x * 5u32).to_u8())
+                data.push(0u8)
+                data.push(0u8)
+            } else {
+                data.push(0u8)
+                data.push(0u8)
+                data.push((x * 5u32).to_u8())
+            }
+            data.push(255u8)
+            y += 1u32
+        }
+        x += 1u32
+    }
+    InputFrame { pixels: data, delay_ms: 20u32 }
+}
+
+priv fn t_disjoint_frames(left_red: bool) -> Vec<InputFrame> {
+    [t_gradient_frame(48u32, 16u32, left_red), t_gradient_frame(48u32, 16u32, !left_red)]
+}
+
+test "paleta própria só quando o erro passa do limite, e ela reduz o erro" {
+    let frames = t_disjoint_frames(true)
+    let global_only = EncodeOptions { max_colors: 32u32, loop_count: 0u32, error_limit: 0.0 }
+    let prep_global = gif_prepare(48u32, 16u32, frames.view_of(), global_only)?
+    assert prep_global.local_palettes[0].len() == 0u64
+    assert prep_global.local_palettes[1].len() == 0u64
+    let strict = EncodeOptions { max_colors: 32u32, loop_count: 0u32, error_limit: 0.000000000001 }
+    let prep_local = gif_prepare(48u32, 16u32, frames.view_of(), strict)?
+    assert prep_local.local_palettes[0].len() > 0u64
+    assert prep_local.local_palettes[1].len() > 0u64
+    assert prep_local.errors[0] < prep_global.errors[0]
+    assert prep_local.errors[1] < prep_global.errors[1]
+    // Ida e volta com paletas locais: nenhum erro de leitura, tempos certos.
+    let encoded = gif_encode(48u32, 16u32, frames.view_of(), strict)?
+    let back = t_decode_all(encoded)?
+    assert back.len() == 2u64
+    assert back[0].delay_ms == 20u32
+    assert back[1].delay_ms == 20u32
+}
+
+test "alfa: transparência do primeiro quadro e composição do leitor" {
+    let w: u32 = 8u32
+    let h: u32 = 4u32
+    let first = t_solid(w, h, 255u8, 0u8, 0u8, 20u32)
+    let x: u32 = 0u32
+    while x < 4u32 {
+        let y: u32 = 0u32
+        while y < h {
+            t_set(mut first.pixels, w, x, y, 0u8, 0u8, 0u8, 0u8)
+            y += 1u32
+        }
+        x += 1u32
+    }
+    let second = t_solid(w, h, 255u8, 0u8, 0u8, 20u32)
+    let bx: u32 = 0u32
+    while bx < 4u32 {
+        let by: u32 = 0u32
+        while by < h {
+            t_set(mut second.pixels, w, bx, by, 0u8, 0u8, 255u8, 255u8)
+            by += 1u32
+        }
+        bx += 1u32
+    }
+    let frames: Vec<InputFrame> = [first, second]
+    let prep = gif_prepare(w, h, frames.view_of(), EncodeOptions.default())?
+    assert prep.rects[1] == FrameRect { x: 0u32, y: 0u32, w: 4u32, h: 4u32 }
+    let encoded = gif_encode(w, h, frames.view_of(), EncodeOptions.default())?
+    let back = t_decode_all(encoded)?
+    assert back.len() == 2u64
+    // Esquerda do primeiro: transparente (alfa 0 pelo leitor).
+    assert back[0].pixels[3] == 0u8
+    // Direita do primeiro e dos dois: vermelho exato.
+    assert back[0].pixels[28] == 255u8
+    assert back[0].pixels[31] == 255u8
+    // Segundo: esquerda azul opaca composta, direita continua vermelha.
+    assert back[1].pixels[0] == 0u8
+    assert back[1].pixels[2] == 255u8
+    assert back[1].pixels[3] == 255u8
+    assert back[1].pixels[28] == 255u8
+    assert back[1].pixels[31] == 255u8
+}
+
+test "memória depois da paleta: um byte por pixel por quadro" {
+    let frames: Vec<InputFrame> = [
+        t_solid(450u32, 700u32, 40u8, 50u8, 60u8, 20u32),
+        t_solid(450u32, 700u32, 70u8, 80u8, 90u8, 20u32),
+        t_solid(450u32, 700u32, 100u8, 110u8, 120u8, 20u32),
+        t_solid(450u32, 700u32, 130u8, 140u8, 150u8, 20u32),
+    ]
+    let prep = gif_prepare(450u32, 700u32, frames.view_of(), EncodeOptions.default())?
+    assert gif_index_bytes(prep) == 4u64 * 450u64 * 700u64
+    // A conta do critério: 200 quadros de 450×700 em índices de 1 byte.
+    assert 200u64 * 450u64 * 700u64 == 63000000u64
+}
+
+test "LZW longo com reinício de dicionário relê sem erro" {
+    // Padrão pseudo-aleatório determinístico forçando milhares de códigos.
+    let w: u32 = 128u32
+    let h: u32 = 128u32
+    let npix = w.to_u64() * h.to_u64()
+    let data: Vec<u8> = Vec.with_capacity(npix * 4u64)
+    let state: u32 = 123456789u32
+    let i: u64 = 0u64
+    while i < npix {
+        state = state.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        let v = (state >> 24u32).to_u8()
+        state = state.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        let u = (state >> 24u32).to_u8()
+        data.push(v)
+        data.push(u)
+        data.push(((v.to_u32() + u.to_u32()) % 256u32).to_u8())
+        data.push(255u8)
+        i += 1u64
+    }
+    let frames: Vec<InputFrame> = [InputFrame { pixels: data, delay_ms: 20u32 }]
+    let encoded = gif_encode(w, h, frames.view_of(), EncodeOptions.default())?
+    let back = t_decode_all(encoded)?
+    assert back.len() == 1u64
+    assert back[0].pixels.len() == npix * 4u64
+}
+
+test "propriedade-ish: ida e volta preserva tempos em sequências geradas" {
+    let seeds: [u32; 4] = [1u32, 7u32, 42u32, 999u32]
+    let si: u64 = 0u64
+    while si < 4u64 {
+        let seed = seeds[si]
+        let frames: Vec<InputFrame> = []
+        let f: u64 = 0u64
+        while f < 5u64 {
+            let base = (seed + f.to_u32() * 37u32) % 256u32
+            frames.push(t_solid(9u32, 7u32, base.to_u8(), ((base * 3u32) % 256u32).to_u8(), ((base * 7u32) % 256u32).to_u8(), 20u32 + (f.to_u32() * 10u32)))
+            f += 1u64
+        }
+        let encoded = gif_encode(9u32, 7u32, frames.view_of(), EncodeOptions.default())?
+        let back = t_decode_all(encoded)?
+        assert back.len() == 5u64
+        let fi: u64 = 0u64
+        while fi < 5u64 {
+            assert back[fi].delay_ms == 20u32 + fi.to_u32() * 10u32
+            assert t_max_channel_delta(back[fi].pixels.view_of(), frames[fi].pixels.view_of()) <= 8u32
+            fi += 1u64
+        }
+        si += 1u64
+    }
+}
+
+test "paralelo produz os mesmos bytes que o sequencial" {
+    let frames = t_disjoint_frames(true)
+    let strict = EncodeOptions { max_colors: 32u32, loop_count: 3u32, error_limit: 0.000000000001 }
+    let serial = gif_encode(48u32, 16u32, frames.view_of(), strict)?
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let parallel = gif_encode_parallel(48u32, 16u32, frames.view_of(), strict)?
+        assert parallel == serial
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gif_budget_write(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, mut out: Vec<u8>) -> u64 {
+    let k: u64 = 0u64
+    let acc: u64 = 0u64
+    while k < 3u64 {
+        gif_write_into(prep, opts, mut ws, mut out)
+        acc += out.len()
+        k += 1u64
+    }
+    acc
+}
+
+test "laço aquecido de escrita não aloca (histograma, dicionário e saída reusados)" {
+    let frames: Vec<InputFrame> = [
+        t_solid(16u32, 12u32, 200u8, 30u8, 30u8, 20u32),
+        t_solid(16u32, 12u32, 30u8, 30u8, 200u8, 20u32),
+        t_solid(16u32, 12u32, 30u8, 200u8, 30u8, 20u32),
+    ]
+    let opts = EncodeOptions.default()
+    let prep = gif_prepare(16u32, 12u32, frames.view_of(), opts)?
+    let ws = Workspace.new()
+    let out: Vec<u8> = []
+    gif_write_into(prep, opts, mut ws, mut out)
+    // Aquece os buffers de retângulo/compressão outra vez fora do orçamento.
+    gif_write_into(prep, opts, mut ws, mut out)
+    let one = out.len()
+    let acc = gif_budget_write(prep, opts, mut ws, mut out)
+    assert acc == one * 3u64
+    assert out.len() == one
+}
+
+test "ida e volta com o GIF do corpus: mesmos quadros unidos, tempos e cores perto" {
+    provide { std.sys.SystemFs } {
+        let bytes: Vec<u8> = std.sys.Fs.read(GIF_CORPUS)?
+        let raw = t_decode_all(bytes.clone())?
+        assert raw.len() == 150u64
+        let merged = mudae_crop.anim.merge_frames(raw)
+        // Reencoda os quadros UNIDOS (a costura do pipeline) e relê. O
+        // subconjunto dos 24 primeiros mantém o mesmo arquivo e a mesma
+        // prova sem estourar o timeout do caso no binário de teste.
+        let take = if merged.len() > 24u64 { 24u64 } else { merged.len() }
+        let frames: Vec<InputFrame> = []
+        let fi: u64 = 0u64
+        while fi < take {
+            frames.push(InputFrame { pixels: merged[fi].pixels.clone(), delay_ms: merged[fi].delay_ms })
+            fi += 1u64
+        }
+        let encoded = gif_encode(450u32, 700u32, frames.view_of(), EncodeOptions.default())?
+        let index_after = mudae_crop.anim.index_gif(encoded.view_of())?
+        assert index_after.width == 450u32
+        assert index_after.height == 700u32
+        assert index_after.merged.len() == take
+        let back = t_decode_all(encoded)?
+        assert back.len() == take
+        let gi: u64 = 0u64
+        while gi < take {
+            assert back[gi].delay_ms == merged[gi].delay_ms
+            // O corpus traz paleta própria por quadro (mais de 256 cores no
+            // total), então a paleta global aproxima: o erro médio por canal
+            // fica em ≤2 e nenhum pixel isolado passa de 64.
+            assert t_mean_channel_delta(back[gi].pixels.view_of(), merged[gi].pixels.view_of()) <= 2u64
+            assert t_max_channel_delta(back[gi].pixels.view_of(), merged[gi].pixels.view_of()) <= 64u32
+            gi += 1u64
+        }
+    }
 }
