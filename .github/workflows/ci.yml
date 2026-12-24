@@ -3,7 +3,7 @@ name: CI
 # CI do esqueleto Mudae Crop (issue #29, spec #27 seção 4/15) e do compilador
 # unificado (issue #70).
 # Roda check/test/build em Linux e Windows com o Blood preso em
-# toolchain/blood/versions.env (v0.0.19, commit 0154c82c). Os dois jobs baixam
+# toolchain/blood/versions.env (v0.0.21, commit 37743b76). Os dois jobs baixam
 # artefatos do workflow blood-windows.yml (Blood toolchain), construídos do
 # mesmo commit preso: blood-linux-x86_64 e blood-windows-x86_64. O seed oficial
 # v0.0.19 é usado só como bootstrap da construção do compilador, não aqui no CI.
@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       blood_g1_run_id:
-        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com os artefatos blood-linux-x86_64 e blood-windows-x86_64 (padrão: 51462803539)'
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com os artefatos blood-linux-x86_64 e blood-windows-x86_64 (padrão: 51646866212)'
         required: false
-        default: '51462803539'
+        default: '51646866212'
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51462803539' }}
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
 
 jobs:
   linux:

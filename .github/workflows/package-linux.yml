@@ -1,7 +1,7 @@
 name: Pacote Linux (issue #69)
 
 # Pacote do Linux (spec §3 S5, §13, §14): compila o mudae_crop com o Blood
-# pinado (mesmo artefato do CI, run 51462803539) contra a libwgpu
+# pinado (mesmo artefato do CI, run 51646866212) contra a libwgpu
 # econômica recompilada do fonte (packaging/build-wgpu-economical.sh —
 # primeiros blocos de 8 MiB em vez de 128 MiB) e gera, para cada variante,
 # tar.gz e AppImage:
@@ -25,9 +25,9 @@ on:
         required: false
         default: '0.1.0'
       blood_g1_run_id:
-        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51462803539)'
+        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51646866212)'
         required: false
-        default: '51462803539'
+        default: '51646866212'
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51462803539' }}
+  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
   PACKAGE_VERSION: ${{ inputs.version || '0.1.0' }}
   # appimagetool do AppImageKit (release "continuous", commit 5735cc5):
   # baixado e conferido por SHA-256 antes de rodar. Se o upstream
