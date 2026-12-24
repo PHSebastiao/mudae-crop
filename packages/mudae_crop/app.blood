@@ -54,6 +54,16 @@ pub enum Msg {
     ZoomIn
     ZoomOut
     EyedropperToggle
+    /// Exportar PNG do bloco ativo (issue #48): botão Exportar e Ctrl+S.
+    ExportPng
+    /// Escolhas de tamanho de saída (E2): nativo, Carta 1×/2×, personalizado.
+    SetOutNative
+    SetOutCard1
+    SetOutCard2
+    SetOutCustom
+    ToggleCustomLock
+    CustomWidthChanged(str)
+    CustomHeightChanged(str)
 }
 
 /// Fase do bloco único desta etapa (a prancheta completa é outro ticket).
@@ -154,6 +164,27 @@ pub struct Tile {
     pub tex_frame: u32
     /// Reprodução do bloco animado, quando a origem tem mais de um quadro.
     pub anim: Option<AnimTile>
+    /// Exportação PNG (issue #48): estimativa corrente e seu bilhete, e o
+    /// estado do arquivo salvo/falho. `exp_status`: 0 parado, 1 exportando,
+    /// 2 salvo (`exp_path`/`exp_w`/`exp_h`), 3 falhou (`exp_error`).
+    pub est_kind: u8
+    pub est_bytes: u64
+    pub est_w: u32
+    pub est_h: u32
+    pub est_dirty: bool
+    pub est_in_flight: bool
+    pub est_req_seq: u64
+    pub est_applied_seq: u64
+    pub exp_seq: u64
+    pub exp_applied_seq: u64
+    pub exp_status: u8
+    pub exp_path: str
+    pub exp_w: u32
+    pub exp_h: u32
+    pub exp_error: Option<mudae_crop.export_png.ExportError>
+    /// Textos vivos dos campos de tamanho personalizado.
+    pub custom_w_text: str
+    pub custom_h_text: str
 }
 
 priv fn fresh_tile(move name: str, generation: u64) -> Tile {
@@ -209,6 +240,23 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         adj_tex_next: 0u64,
         adj_has_texture: false,
         adj_tex_seq: 0u64,
+        est_kind: 0u8,
+        est_bytes: 0u64,
+        est_w: 0u32,
+        est_h: 0u32,
+        est_dirty: false,
+        est_in_flight: false,
+        est_req_seq: 0u64,
+        est_applied_seq: 0u64,
+        exp_seq: 0u64,
+        exp_applied_seq: 0u64,
+        exp_status: 0u8,
+        exp_path: "",
+        exp_w: 0u32,
+        exp_h: 0u32,
+        exp_error: .None,
+        custom_w_text: "",
+        custom_h_text: "",
     }
 }
 
@@ -251,6 +299,11 @@ pub struct State {
     pub paste_requested: bool
     pub path_submit_requested: bool
     pub cancel_requested: bool
+    /// Pedido de exportação PNG (botão/Ctrl+S) e a pasta já escolhida para
+    /// ele, consumidos no laço da janela (issue #48).
+    pub export_requested: bool
+    pub export_folder: str
+    pub has_export_folder: bool
     /// Pedidos da linha do tempo (issue #49), executados no laço com o
     /// relógio da janela, como os demais pedidos de efeito colateral.
     pub toggle_play_requested: bool
@@ -283,6 +336,9 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         paste_requested: false,
         path_submit_requested: false,
         cancel_requested: false,
+        export_requested: false,
+        export_folder: "",
+        has_export_folder: false,
         toggle_play_requested: false,
         trim_start_requested: false,
         trim_end_requested: false,
@@ -366,8 +422,172 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ZoomIn => zoom_tile(mut s, mudae_crop.crop.ZOOM_STEP),
         .ZoomOut => zoom_tile(mut s, 1.0 / mudae_crop.crop.ZOOM_STEP),
         .EyedropperToggle => toggle_eyedropper(mut s),
+        .ExportPng => {
+            s.export_requested = true
+            let taken_exp: Option<Tile> = std.mem.replace(mut s.tile, .None)
+            match taken_exp {
+                .Some(tile) => {
+                    let tile = tile
+                    if tile_ready(tile) && tile.exp_status != 1u8 {
+                        tile.exp_status = 1u8
+                        tile.exp_error = .None
+                    }
+                    s.tile = .Some(tile)
+                },
+                .None => {}
+            }
+        },
+        .SetOutNative => set_tile_out(mut s, mudae_crop.core.OutSize.Native),
+        .SetOutCard1 => set_tile_out(mut s, mudae_crop.core.OutSize.Card { scale: 1u8 }),
+        .SetOutCard2 => set_tile_out(mut s, mudae_crop.core.OutSize.Card { scale: 2u8 }),
+        .SetOutCustom => {
+            let taken_cust: Option<Tile> = std.mem.replace(mut s.tile, .None)
+            match taken_cust {
+                .Some(tile) => {
+                    let tile = tile
+                    if tile_ready(tile) {
+                        let source = tile_source(tile)
+                        let (cur_w, cur_h) = tile.doc.output_size()
+                        tile.doc = mudae_crop.export_png.with_out_size(
+                            tile.doc, source, .Custom { w: cur_w, h: cur_h, locked: true },
+                        )
+                        sync_custom_texts(mut tile)
+                        tile.est_dirty = true
+                    }
+                    s.tile = .Some(tile)
+                },
+                .None => {}
+            }
+        },
+        .ToggleCustomLock => toggle_tile_custom_lock(mut s),
+        .CustomWidthChanged(text) => custom_width_changed(mut s, text),
+        .CustomHeightChanged(text) => custom_height_changed(mut s, text),
     }
     cmds
+}
+
+/// Textos dos campos de tamanho a partir das dimensões correntes da saída.
+pub fn sync_custom_texts(mut tile: Tile) {
+    let (w, h) = tile.doc.output_size()
+    tile.custom_w_text = "$w"
+    tile.custom_h_text = "$h"
+}
+
+priv fn set_tile_out(mut s: State, out: mudae_crop.core.OutSize) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                tile.doc = mudae_crop.export_png.with_out_size(tile.doc, source, out)
+                sync_custom_texts(mut tile)
+                tile.est_dirty = true
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn toggle_tile_custom_lock(mut s: State) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            if tile_ready(tile) {
+                let source = tile_source(tile)
+                tile.doc = mudae_crop.export_png.toggle_custom_lock(tile.doc, source)
+                sync_custom_texts(mut tile)
+                tile.est_dirty = true
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn parse_custom_side(text: str) -> Option<u32> {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() == 0u64 { return .None }
+    let value: u64 = try {
+        std.text.parse_u64(trimmed)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    if value == 0u64 { return .None }
+    if value > 999_999u64 { return .Some(999_999u32) }
+    .Some(value.to_u32())
+}
+
+priv fn custom_width_changed(mut s: State, text: str) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.custom_w_text = text.clone()
+            if tile_ready(tile) {
+                match parse_custom_side(text) {
+                    .Some(width) => {
+                        let source = tile_source(tile)
+                        let locked = match tile.doc.out {
+                            .Custom { locked, .. } => locked,
+                            _ => false,
+                        }
+                        if locked {
+                            tile.doc = mudae_crop.export_png.with_custom_width(tile.doc, source, width)
+                        } else {
+                            let (_, cur_h) = tile.doc.output_size()
+                            tile.doc = mudae_crop.export_png.with_out_size(
+                                tile.doc, source, .Custom { w: width, h: cur_h, locked: false },
+                            )
+                        }
+                        let (ow, oh) = tile.doc.output_size()
+                        tile.custom_h_text = "$oh"
+                        let _ = ow
+                        tile.est_dirty = true
+                    },
+                    .None => {}
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
+}
+
+priv fn custom_height_changed(mut s: State, text: str) {
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            tile.custom_h_text = text.clone()
+            if tile_ready(tile) {
+                match parse_custom_side(text) {
+                    .Some(height) => {
+                        let source = tile_source(tile)
+                        match tile.doc.out {
+                            .Custom { .. } => {
+                                tile.doc = mudae_crop.export_png.with_custom_height(tile.doc, source, height)
+                            },
+                            _ => {
+                                let (cur_w, _) = tile.doc.output_size()
+                                tile.doc = mudae_crop.export_png.with_out_size(
+                                    tile.doc, source, .Custom { w: cur_w, h: height, locked: false },
+                                )
+                            },
+                        }
+                        let (ow, _) = tile.doc.output_size()
+                        tile.custom_w_text = "$ow"
+                        tile.est_dirty = true
+                    },
+                    .None => {}
+                }
+            }
+            s.tile = .Some(tile)
+        },
+        .None => {}
+    }
 }
 
 /// O nó focável do palco: imagem (ou quadro) no modo normal, sobreposição
@@ -463,6 +683,8 @@ priv fn tile_ready(tile: Tile) -> bool {
 /// prévia (Preview durante, Final ao concluir pelo chamador); no Ajustar a
 /// textura é a origem inteira e quem redesenha é a sobreposição da UI.
 priv fn tile_after_gesture(mut tile: Tile, final_: bool) {
+    // Toda mudança do Doc invalida a estimativa de tamanho (issue #48).
+    tile.est_dirty = true
     if !tile.adjust {
         tile_request_crop(mut tile, final_)
     }
@@ -983,6 +1205,9 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     // O recorte nasce normalizado da origem, como no render.
                     tile.doc = mudae_crop.core.Doc.default()
                         .normalize(mudae_crop.core.SourceInfo.still(src_w, src_h))
+                    sync_custom_texts(mut tile)
+                    tile.est_dirty = true
+                    tile.est_kind = 0u8
                     // A prévia da importação é a primeira a subir: seq 1.
                     tile.crop_applied_seq += 1u64
                     // GIF animado: os bytes ficam para decodificar os
@@ -1718,6 +1943,198 @@ priv fn draw_adjust_stage(s: State, tile: Tile, mut v: ui.View<Msg>) {
     let _ = s
 }
 
+/// Seção de exportação PNG do bloco (issue #48): tamanhos (E2), avisos,
+/// estimativa (E3) perto do botão e o estado salvo/falho. Só desenha; quem
+/// despacha é o laço, pelo trabalhador permanente.
+priv fn draw_export_section(s: State, tile: Tile, mut v: ui.View<Msg>) {
+    let small_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let field_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        bg: .Some(mudae_crop.theme.raised())
+        color: .Some(mudae_crop.theme.text())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let accent = mudae_crop.theme.accent()
+    let accent_ink = mudae_crop.theme.accent_ink()
+    let export_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        bg: .Some(accent)
+        hover_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(accent, accent_ink, 0.16))
+        color: .Some(accent_ink)
+        hover_color: .Some(accent_ink)
+        pressed_color: .Some(accent_ink)
+        radius: 8.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+    let meta_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.text_dim())
+    })
+    let warn_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.warn())
+    })
+    let ok_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.ok())
+    })
+    let error_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
+        color: .Some(mudae_crop.theme.danger())
+    })
+    let source = tile_source(tile)
+    let (out_w, out_h) = tile.doc.output_size()
+    let size_text = s.i18n.text(.ExportSizeHeading)
+    v.col("tile-export", ui.Box {
+        w: .Fixed { pt: TILE_META_W }
+        h: .Hug
+        align: .Center
+        gap: 6.0
+    }) { mut v =>
+        v.text("tile-export-heading", "$size_text · ${out_w}×${out_h}", meta_style)
+        v.row("tile-export-sizes", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.button_box("tile-export-native", s.i18n.text(.ExportNative), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SetOutNative)
+            v.button_box("tile-export-carta1", s.i18n.text(.ExportCarta1), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SetOutCard1)
+            v.button_box("tile-export-carta2", s.i18n.text(.ExportCarta2), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SetOutCard2)
+            v.button_box("tile-export-custom", s.i18n.text(.ExportCustom), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .SetOutCustom)
+        }
+        let locked = match tile.doc.out {
+            .Custom { locked, .. } => locked,
+            _ => true,
+        }
+        let lock_label = if locked {
+            s.i18n.text(.ExportLockedTitle)
+        } else {
+            s.i18n.text(.ExportUnlockedTitle)
+        }
+        v.row("tile-export-custom-row", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.field(
+                "tile-export-width",
+                s.i18n.text(.ExportWidthLabel),
+                tile.custom_w_text.clone(),
+                ui.FieldSpec { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: OPEN_BUTTON_H }, style: field_style },
+                |move text: str| -> Msg { .CustomWidthChanged(text) },
+            )
+            v.button_box("tile-export-lock", lock_label.clone(), .Hug, .Fixed { pt: OPEN_BUTTON_H }, small_style, .ToggleCustomLock)
+            v.field(
+                "tile-export-height",
+                s.i18n.text(.ExportHeightLabel),
+                tile.custom_h_text.clone(),
+                ui.FieldSpec { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: OPEN_BUTTON_H }, style: field_style },
+                |move text: str| -> Msg { .CustomHeightChanged(text) },
+            )
+        }
+        let warnings = mudae_crop.export_png.export_warnings(tile.doc.clone(), source)
+        for warning in warnings.view_of() {
+            match warning {
+                .AboveNative => {
+                    v.text("tile-export-warn-upscale", s.i18n.text(.ExportAboveNativeHint), warn_style)
+                },
+                .OffCardRatio => {
+                    v.text("tile-export-warn-ratio", s.i18n.text(.ExportOffRatioHint), warn_style)
+                },
+                .NativeCapped => {
+                    let (nat_w, nat_h) = mudae_crop.core.native_size(tile.doc.crop.rect)
+                    let hint = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportNativeCappedHint)
+                            .uint("width", nat_w.to_u64())
+                            .uint("height", nat_h.to_u64())
+                            .uint("side", mudae_crop.core.EXPORT_SIDE_LIMIT.to_u64()),
+                    )
+                    v.text("tile-export-warn-capped", hint, warn_style)
+                },
+            }
+        }
+        let estimate_text = if tile.est_kind == 1u8 {
+            mudae_crop.export_png.format_byte_size(tile.est_bytes)
+        } else if tile.est_kind == 2u8 {
+            s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportEstimateApproximate)
+                    .text("size", mudae_crop.export_png.format_byte_size(tile.est_bytes)),
+            )
+        } else {
+            s.i18n.text(.ExportNoDimensions)
+        }
+        let export_label = if tile.exp_status == 1u8 {
+            s.i18n.text(.ExportExporting)
+        } else {
+            s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportExport).text("format", "PNG"),
+            )
+        }
+        v.row("tile-export-row", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 8.0
+        }) { mut v =>
+            v.text("tile-export-estimate", estimate_text, meta_style)
+            v.button_box("tile-export-btn", export_label, .Hug, .Fixed { pt: OPEN_BUTTON_H }, export_style, .ExportPng)
+        }
+        if tile.exp_status == 2u8 {
+            let saved = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppExported)
+                    .text("label", "PNG")
+                    .uint("width", tile.exp_w.to_u64())
+                    .uint("height", tile.exp_h.to_u64())
+                    .text("name", tile.exp_path.clone()),
+            )
+            v.col("tile-export-saved-row", ui.Box {
+                w: .Fixed { pt: TILE_META_W }
+                h: .Hug
+                align: .Center
+            }) { mut v =>
+                v.text_box("tile-export-saved", saved, .Fill, .Hug, ok_style)
+            }
+        }
+        if tile.exp_status == 3u8 {
+            match tile.exp_error {
+                .Some(error) => {
+                    let reason = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
+                            .text("name", tile.exp_path.clone())
+                            .text("reason", tile.name.clone())
+                            .text("detail", tile.name.clone()),
+                    )
+                    let failed = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.AppExportFailed)
+                            .text("label", "PNG")
+                            .text("reason", reason),
+                    )
+                    v.col("tile-export-failed-row", ui.Box {
+                        w: .Fixed { pt: TILE_META_W }
+                        h: .Hug
+                        align: .Center
+                    }) { mut v =>
+                        v.text_box("tile-export-failed", failed, .Fill, .Hug, error_style)
+                    }
+                },
+                .None => {}
+            }
+        }
+    }
+}
+
 priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
     let name_style = v.style(ui.Style {
         font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Center)
@@ -1813,6 +2230,7 @@ priv fn draw_tile(s: State, tile: Tile, mut v: ui.View<Msg>) {
                     mudae_crop.i18n.TextRef.new(.AppPadColor).text("hex", pad_hex),
                 )
                 v.text("tile-pad-color", pad_text, meta_style)
+                draw_export_section(s, tile, mut v)
                 if tile.adjust {
                     v.text("tile-adjust-hint", s.i18n.text(.CropAdjustHint), meta_style)
                 }
@@ -1891,6 +2309,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }) { mut v =>
         v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
         v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
         v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
         v.row("topbar", ui.Box {
             w: .Fill
@@ -2531,9 +2950,256 @@ priv fn render_worker(
     }
 }
 
+/// Pacote de um pedido ao trabalhador permanente de exportação (issue #48):
+/// estimativa de tamanho ou gravação do PNG, sempre com a cópia do `Doc` e
+/// da origem decodificada do momento do despacho.
+pub struct ExportJob {
+    pub generation: u64
+    pub seq: u64
+    pub is_file: bool
+    pub folder: str
+    pub existing: Vec<str>
+    pub source_name: str
+    pub source_path: str
+    pub doc: mudae_crop.core.Doc
+    pub pixels: Vec<u8>
+    pub src_w: u32
+    pub src_h: u32
+}
+
+/// Resultado de um pedido de exportação, entregue pelo canal com o acorde.
+pub struct ExportOutcome {
+    pub generation: u64
+    pub seq: u64
+    pub is_file: bool
+    pub ok: bool
+    pub path: str
+    pub width: u32
+    pub height: u32
+    pub est_kind: u8
+    pub est_bytes: u64
+    pub error: Option<mudae_crop.export_png.ExportError>
+}
+
+/// Instante local para o nome do arquivo, via relógio do sistema; a zona
+/// entra pelo deslocamento atual e qualquer falha cai para UTC.
+priv fn local_export_stamp() -> mudae_crop.core.DateParts needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let offset: i64 = try {
+        std.sys.Clock.zone_offset(wall)?
+    } catch {
+        std.sys.IoError { .. } => 0i64,
+    }
+    mudae_crop.export_png.date_parts_from_unix_ns(wall.ns, offset)
+}
+
+/// Trabalhador permanente da exportação (issue #48, molde da #46): um fork
+/// só por sessão, pedidos pelo canal. Estimativa codifica a imagem ou a
+/// amostra pela mesma porta do arquivo; gravação lista a pasta pela costura
+/// `Shelf.list_names`, renderiza em qualidade final e grava por temporário
+/// irmão + renomeio, sem sobrescrever.
+priv fn export_worker(
+    jobs: std.sync.Channel<ExportJob>,
+    move sink: std.sync.Sink<ExportOutcome>,
+    host: u64,
+    move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys, std.sys.Fs, std.sys.Clock } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        let job: ExportJob = match got_job {
+            .Ok(value) => value,
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move live_gen)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+        }
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let outcome = ExportOutcome {
+            generation: job.generation,
+            seq: job.seq,
+            is_file: job.is_file,
+            ok: false,
+            path: "",
+            width: 0u32,
+            height: 0u32,
+            est_kind: 0u8,
+            est_bytes: 0u64,
+            error: .None,
+        }
+        if job.is_file {
+            // A listagem da pasta veio da thread da janela pela costura
+            // `Shelf.list_names` (a camada viva depende do `Native`, que não
+            // é shareable e não pode ser alcançado deste trabalhador); o
+            // `Fs` daqui só renomeia o temporário já conferido.
+            let existing: Vec<str> = job.existing.clone()
+            if !gen_is_current(live_gen, job.generation) {
+                continue
+            }
+            let stamp = local_export_stamp()
+            let saved: Option<mudae_crop.core.ExportTarget> = try {
+                .Some(mudae_crop.export_png.export_png_to_folder_fs(
+                    job.folder.clone(), existing, job.source_path.clone(), job.source_name.clone(),
+                    stamp, job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(),
+                )?)
+            } catch {
+                e => {
+                    outcome.error = .Some(e)
+                    .None
+                },
+            }
+            match saved {
+                .Some(target) => {
+                    outcome.ok = true
+                    outcome.path = target.path
+                    let (fw, fh) = job.doc.output_size()
+                    outcome.width = fw
+                    outcome.height = fh
+                },
+                .None => {}
+            }
+        } else {
+            let estimate: Option<mudae_crop.export_png.PngEstimate> = try {
+                .Some(mudae_crop.export_png.estimate_png_size(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone())?)
+            } catch {
+                e => {
+                    outcome.error = .Some(e)
+                    .None
+                },
+            }
+            match estimate {
+                .Some(est) => {
+                    outcome.ok = true
+                    outcome.width = est.width
+                    outcome.height = est.height
+                    outcome.est_bytes = est.bytes
+                    outcome.est_kind = match est.kind {
+                        .Exact => 1u8,
+                        .Approximate => 2u8,
+                    }
+                },
+                .None => {}
+            }
+        }
+        if !gen_is_current(live_gen, job.generation) {
+            continue
+        }
+        let sent = std.sync.Sink.send(sink, move outcome)
+        match sent {
+            .Ok(()) => wake_window(host),
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Aplica um resultado de exportação/estimativa ao estado. Bilhete vencido
+/// (geração antiga ou sequência já superada) é descartado e devolve `false`;
+/// o chamador libera a vaga da fila nos dois casos.
+pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
+    if !s.queue.is_current(outcome.generation) {
+        s.queue.finish(outcome.generation)
+        return false
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let same = tile.generation == outcome.generation
+            if outcome.is_file {
+                if same && outcome.seq >= tile.exp_applied_seq {
+                    tile.exp_applied_seq = outcome.seq
+                    if outcome.ok {
+                        tile.exp_status = 2u8
+                        tile.exp_path = outcome.path.clone()
+                        tile.exp_w = outcome.width
+                        tile.exp_h = outcome.height
+                        tile.exp_error = .None
+                    } else {
+                        tile.exp_status = 3u8
+                        tile.exp_error = outcome.error
+                    }
+                }
+            } else if same && outcome.seq >= tile.est_applied_seq {
+                tile.est_applied_seq = outcome.seq
+                tile.est_in_flight = false
+                if outcome.ok {
+                    tile.est_kind = outcome.est_kind
+                    tile.est_bytes = outcome.est_bytes
+                    tile.est_w = outcome.width
+                    tile.est_h = outcome.height
+                    if outcome.seq == tile.est_req_seq {
+                        tile.est_dirty = false
+                    }
+                } else if outcome.seq == tile.est_req_seq {
+                    tile.est_dirty = false
+                    tile.est_kind = 0u8
+                }
+            }
+            s.tile = .Some(tile)
+            s.queue.finish(outcome.generation)
+            same
+        },
+        .None => {
+            s.queue.finish(outcome.generation)
+            false
+        },
+    }
+}
+
+/// Escolhe a pasta da exportação pelo diálogo do sistema (issue #48).
+/// Cancelar desfaz o "exportando"; falha do host vira o estado falho do
+/// bloco com a chave própria. Devolve `true` quando há pasta pronta para o
+/// despacho no laço. O retorno `false` por ausência/falha não é o mesmo que
+/// cancelar a importação: `error_reason` guarda o detalhe técnico.
+pub fn choose_export_folder(mut s: State) -> bool needs { mudae_crop.os.Dialogs } {
+    let title = s.i18n.text(.DialogExportFolder)
+    let failed = false
+    let picked: Option<str> = try {
+        mudae_crop.os.Dialogs.choose_folder(title)?
+    } catch {
+        e => {
+            failed = true
+            s.error_reason = "$e"
+            .None
+        }
+    }
+    let taken: Option<Tile> = std.mem.replace(mut s.tile, .None)
+    match taken {
+        .Some(tile) => {
+            if failed {
+                tile.exp_status = 3u8
+                tile.exp_error = .Some(.FolderUnavailable)
+                s.tile = .Some(tile)
+                return false
+            }
+            match picked {
+                .Some(folder) => {
+                    s.export_folder = folder
+                    s.has_export_folder = true
+                    s.tile = .Some(tile)
+                    true
+                },
+                .None => {
+                    tile.exp_status = 0u8
+                    s.tile = .Some(tile)
+                    false
+                },
+            }
+        },
+        .None => false,
+    }
+}
+
 /// Abre a janela 1200×800 (mínimo 960×640) e roda o laço dirigido por evento.
 /// Devolve 0 no fechamento limpo, 2 quando a janela não abre.
-pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, mudae_crop.net.Http } {
+pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mudae_crop.os.Clip, mudae_crop.os.Native, mudae_crop.os.Shelf, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.net.Http } {
     let diag = diag_enabled()
     let locale = startup_locale()
     let start_ns = ui.WindowHost.now_ns()
@@ -2570,6 +3236,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
     let render_outcomes = std.sync.Channel.unbounded<RenderOutcome>()
     let render_jobs = std.sync.Channel.unbounded<RenderJob>()
+    let export_outcomes = std.sync.Channel.unbounded<ExportOutcome>()
+    let export_jobs = std.sync.Channel.unbounded<ExportJob>()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)
     let curl_program: str = match mudae_crop.os.resolve_curl_program() {
@@ -2604,6 +3272,10 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             anim_worker(anim_jobs, outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
         }
         tasks.push(anim_task)
+        let export_task = fork {
+            export_worker(export_jobs, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+        }
+        tasks.push(export_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -2671,6 +3343,17 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             if state.cancel_requested {
                 state.cancel_requested = false
                 cancel_import(mut state)
+                changed = true
+            }
+            if state.export_requested {
+                state.export_requested = false
+                let export_ready_now = match state.tile {
+                    .Some(tile) => tile.phase is .Ready,
+                    .None => false,
+                }
+                if export_ready_now {
+                    let _ = choose_export_folder(mut state)
+                }
                 changed = true
             }
             // Linha do tempo (issue #49): os pedidos são executados aqui com
@@ -2762,6 +3445,28 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
             if got_r > 0u64 {
+                ui.Scene.invalidate(mut w)
+            }
+
+            // Drena estimativas e gravações (issue #48) pelo mesmo bilhete.
+            let drained_e: Vec<ExportOutcome> = []
+            let got_e = std.sync.Channel.drain(export_outcomes, mut drained_e)
+            let drain_e_i: u64 = 0u64
+            while drain_e_i < drained_e.len() {
+                let outcome_e: ExportOutcome = std.mem.replace(
+                    mut drained_e[drain_e_i],
+                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None },
+                )
+                drain_e_i += 1u64
+                let gen_e = outcome_e.generation
+                let file_e = outcome_e.is_file
+                if apply_export_outcome(mut state, move outcome_e) {
+                    diag_log(diag, "export applied gen=$gen_e file=$file_e")
+                } else {
+                    diag_log(diag, "export discarded stale gen=$gen_e file=$file_e")
+                }
+            }
+            if got_e > 0u64 {
                 ui.Scene.invalidate(mut w)
             }
 
@@ -3089,6 +3794,121 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
                 }
             }
 
+            // Despacha a estimativa suja (prioridade abaixo da prévia do
+            // gesto, já despachada acima) e a gravação pedida com pasta
+            // escolhida. Um pedido por vez cada; o Doc muda, o próximo
+            // despacho lê o Doc corrente.
+            let est_ready = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight,
+                .None => false,
+            }
+            if est_ready && state.queue.can_dispatch() {
+                let e_gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let ticket_e = mudae_crop.queue.Ticket { generation: e_gen, priority: 2u32 }
+                if state.queue.mark_started(ticket_e) {
+                    let taken_e: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                    match taken_e {
+                        .Some(tile) => {
+                            let tile = tile
+                            tile.est_req_seq += 1u64
+                            tile.est_in_flight = true
+                            let e_job = ExportJob {
+                                generation: e_gen,
+                                seq: tile.est_req_seq,
+                                is_file: false,
+                                folder: "",
+                                existing: [],
+                                source_name: tile.name.clone(),
+                                source_path: tile.source_path.clone(),
+                                doc: tile.doc.clone(),
+                                pixels: tile.source_pixels.clone(),
+                                src_w: tile.src_w,
+                                src_h: tile.src_h,
+                            }
+                            state.tile = .Some(tile)
+                            diag_log(diag, "estimate dispatched gen=$e_gen seq=${e_job.seq}")
+                            let queued_e = std.sync.Channel.send(export_jobs, move e_job)
+                            match queued_e {
+                                .Ok(()) => {}
+                                .Err(_) => {}
+                            }
+                            ui.Scene.invalidate(mut w)
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            let exp_ready = match state.tile {
+                .Some(tile) => tile.phase is .Ready && tile.exp_status == 1u8,
+                .None => false,
+            }
+            if exp_ready && state.has_export_folder && state.queue.can_dispatch() {
+                let listed_x: Option<Vec<str>> = try {
+                    .Some(mudae_crop.os.Shelf.list_names(state.export_folder.clone())?)
+                } catch {
+                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => .None,
+                }
+                let existing_x: Vec<str> = match listed_x {
+                    .Some(names) => names,
+                    .None => {
+                        let taken_xf: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                        match taken_xf {
+                            .Some(tile) => {
+                                let tile = tile
+                                tile.exp_status = 3u8
+                                tile.exp_error = .Some(.FolderUnavailable)
+                                state.tile = .Some(tile)
+                                state.has_export_folder = false
+                            },
+                            .None => {}
+                        }
+                        []
+                    },
+                }
+                if listed_x.is_some() {
+                let x_gen: u64 = match state.tile {
+                    .Some(tile) => tile.generation,
+                    .None => 0u64,
+                }
+                let ticket_x = mudae_crop.queue.Ticket { generation: x_gen, priority: 3u32 }
+                if state.queue.mark_started(ticket_x) {
+                    let taken_x: Option<Tile> = std.mem.replace(mut state.tile, .None)
+                    match taken_x {
+                        .Some(tile) => {
+                            let tile = tile
+                            tile.exp_seq += 1u64
+                            let x_job = ExportJob {
+                                generation: x_gen,
+                                seq: tile.exp_seq,
+                                is_file: true,
+                                folder: state.export_folder.clone(),
+                                existing: existing_x.clone(),
+                                source_name: tile.name.clone(),
+                                source_path: tile.source_path.clone(),
+                                doc: tile.doc.clone(),
+                                pixels: tile.source_pixels.clone(),
+                                src_w: tile.src_w,
+                                src_h: tile.src_h,
+                            }
+                            state.has_export_folder = false
+                            state.tile = .Some(tile)
+                            diag_log(diag, "export dispatched gen=$x_gen seq=${x_job.seq} folder=${x_job.folder}")
+                            let queued_x = std.sync.Channel.send(export_jobs, move x_job)
+                            match queued_x {
+                                .Ok(()) => {}
+                                .Err(_) => {}
+                            }
+                            ui.Scene.invalidate(mut w)
+                        },
+                        .None => {}
+                    }
+                }
+                }
+            }
+
             let _ = applied_any
             let kind = w.step_host_with(state, mut sh, draw)
             if !(kind is ui.engine.FrameKind.Idle) {
@@ -3114,6 +3934,8 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
     std.sync.Channel.release(outcomes)
     std.sync.Channel.release(render_jobs)
     std.sync.Channel.release(render_outcomes)
+    std.sync.Channel.release(export_jobs)
+    std.sync.Channel.release(export_outcomes)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)
     let total_ms = elapsed_ms(start_ns, ui.WindowHost.now_ns())

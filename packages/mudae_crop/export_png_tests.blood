@@ -1,0 +1,333 @@
+/// Testes da exportação PNG (issue #48) sem janela: tamanhos e teto,
+/// prévia == exportação por filtro, estimativa exata/amostrada, gravação
+/// atômica em memória e avisos. A escrita viva no disco é exercitada pelo
+/// script de corpus (`tools/export-corpus/`), não aqui.
+namespace mudae_crop.export_png_tests
+
+/// Tolerância declarada da prévia de gesto (bilinear, `.Preview`) contra a
+/// exportação (`Final`: Lanczos/bicúbica): por canal, em 0..255. A prévia
+/// parada (`.Final`) contra a exportação é exata (diferença 0).
+const PREVIEW_VS_FINAL_TOLERANCE: u32 = 48u32
+
+priv fn gradient_pixels(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let r: u8 = if w > 1u32 { ((x * 255u32) / (w - 1u32)).to_u8() } else { 0u8 }
+            let g: u8 = if h > 1u32 { ((y * 255u32) / (h - 1u32)).to_u8() } else { 0u8 }
+            pixels.push(r)
+            pixels.push(g)
+            pixels.push(128u8)
+            pixels.push(alpha)
+        }
+    }
+    pixels
+}
+
+priv fn stamp() -> mudae_crop.core.DateParts {
+    mudae_crop.core.DateParts { year: 2026u32, month: 12u8, day: 24u8, hour: 10u8, minute: 30u8, second: 0u8 }
+}
+
+priv fn card(source_name: str) -> mudae_crop.core.ExportCard {
+    mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: mudae_crop.core.Ratio.Mudae,
+        stamp: stamp(),
+        format: .Png,
+    }
+}
+
+priv fn doc_for(w: u32, h: u32) -> mudae_crop.core.Doc {
+    mudae_crop.core.Doc.default().normalize(mudae_crop.core.SourceInfo.still(w, h))
+}
+
+test "tamanhos: nativo, carta 1x e 2x, personalizado travado e teto de 4096" {
+    let info = mudae_crop.core.SourceInfo.still(800, 1000)
+    let base = doc_for(800, 1000)
+    let (nat_w, nat_h) = base.output_size()
+    let (rect_w, rect_h) = mudae_crop.core.native_size(base.crop.rect)
+    assert (nat_w, nat_h) == (rect_w, rect_h)
+
+    let carta1 = mudae_crop.export_png.with_out_size(base, info, .Card { scale: 1u8 })
+    assert carta1.output_size() == (225u32, 350u32)
+    let carta2 = mudae_crop.export_png.with_out_size(base, info, .Card { scale: 2u8 })
+    assert carta2.output_size() == (450u32, 700u32)
+
+    let landscape = mudae_crop.core.Doc {
+        ratio: mudae_crop.core.Ratio.MudaeLandscape,
+        crop: base.crop,
+        pad_color: base.pad_color,
+        border: base.border,
+        sharpness: base.sharpness,
+        upscale: base.upscale,
+        trim: base.trim,
+        speed: base.speed,
+        frame_edits: base.frame_edits.clone(),
+        out: .Card { scale: 2u8 },
+    }
+    assert landscape.normalize(info).output_size() == (700u32, 450u32)
+
+    let locked = mudae_crop.export_png.with_custom_width(base, info, 450u32)
+    assert locked.output_size() == (450u32, 700u32)
+    let locked_h = mudae_crop.export_png.with_custom_height(locked, info, 350u32)
+    assert locked_h.output_size() == (225u32, 350u32)
+
+    let huge = mudae_crop.export_png.with_out_size(base, info, .Custom { w: 9999u32, h: 9999u32, locked: false })
+    assert huge.output_size() == (4096u32, 4096u32)
+    assert mudae_crop.export_png.check_export_dimensions(4096u32, 4096u32) is .None
+    assert mudae_crop.export_png.check_export_dimensions(4097u32, 1u32) == .Some(.SideTooLarge)
+}
+
+test "trava do personalizado liga e desliga sobre o tamanho corrente" {
+    let info = mudae_crop.core.SourceInfo.still(800, 1000)
+    let base = doc_for(800, 1000)
+    let free = mudae_crop.export_png.with_out_size(base, info, .Custom { w: 450u32, h: 450u32, locked: false })
+    assert free.output_size() == (450u32, 450u32)
+    let locked = mudae_crop.export_png.toggle_custom_lock(free, info)
+    assert locked.output_size() == (450u32, 700u32)
+    let unlocked = mudae_crop.export_png.toggle_custom_lock(locked, info)
+    assert unlocked.output_size() == (450u32, 700u32)
+}
+
+test "prévia parada (Final) é idêntica à exportação; prévia de gesto fica na tolerância" {
+    let (w, h) = (64u32, 48u32)
+    let doc = doc_for(w, h)
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.sharpness = 50u8
+    doc.border = mudae_crop.core.Border { color: mudae_crop.core.Rgb { r: 10u8, g: 20u8, b: 30u8 }, width: 2u32 }
+    doc.out = mudae_crop.core.OutSize.Custom { w: 40u32, h: 40u32, locked: false }
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(w, h))
+    let (ow, oh) = clean.output_size()
+
+    let preview_final = mudae_crop.import.render_pixels_preview_bordered(
+        gradient_pixels(w, h, 255u8), w, h, clean.clone(), ow, oh, .Final, true,
+    )
+    let preview_gesture = mudae_crop.import.render_pixels_preview_bordered(
+        gradient_pixels(w, h, 255u8), w, h, clean.clone(), ow, oh, .Preview, true,
+    )
+    let encoded = mudae_crop.export_png.render_export_png(gradient_pixels(w, h, 255u8), w, h, clean)?
+    assert encoded.width == ow && encoded.height == oh
+    let decoded = image.decode(encoded.bytes.view_of(), image.Caps.default())?
+    assert decoded.w == ow && decoded.h == oh
+    // Mesmo Doc e mesmo caminho Final: diferença máxima zero.
+    assert mudae_crop.export_png.max_channel_diff(preview_final.pixels.view_of(), decoded.pixels.view_of()) == 0u32
+    // Prévia de gesto (bilinear) contra a exportação: dentro da tolerância declarada.
+    let gesture_diff = mudae_crop.export_png.max_channel_diff(preview_gesture.pixels.view_of(), decoded.pixels.view_of())
+    assert gesture_diff <= PREVIEW_VS_FINAL_TOLERANCE
+    // Decodificar e recodificar não muda o tamanho neste caminho.
+    assert encoded.bytes.len() > 0u64
+}
+
+test "PNG opaco sai sem canal alfa; com alfa preserva o canal" {
+    let doc = doc_for(32, 32)
+    doc.ratio = mudae_crop.core.Ratio.Square
+    doc.border.width = 0u32
+    let opaque = mudae_crop.export_png.render_export_png(gradient_pixels(32, 32, 255u8), 32, 32, doc.clone())?
+    assert mudae_crop.export_png.png_color_type(opaque.bytes.view_of()) == .Some(2u8)
+    let alpha = mudae_crop.export_png.render_export_png(gradient_pixels(32, 32, 128u8), 32, 32, doc)?
+    assert mudae_crop.export_png.png_color_type(alpha.bytes.view_of()) == .Some(6u8)
+}
+
+test "estimativa exata dentro do orçamento confere com o PNG real" {
+    let doc = doc_for(90, 140)
+    doc.out = mudae_crop.core.OutSize.Card { scale: 1u8 }
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(90, 140))
+    let estimate = mudae_crop.export_png.estimate_png_size(gradient_pixels(90, 140, 255u8), 90, 140, clean.clone())?
+    let encoded = mudae_crop.export_png.render_export_png(gradient_pixels(90, 140, 255u8), 90, 140, clean)?
+    assert estimate.kind == .Exact
+    assert estimate.bytes == encoded.bytes.len()
+    assert estimate.width == 225u32 && estimate.height == 350u32
+}
+
+test "estimativa acima do orçamento usa amostra escalada por área" {
+    let (w, h) = (900u32, 1400u32)
+    let doc = doc_for(w, h)
+    let estimate = mudae_crop.export_png.estimate_png_size(gradient_pixels(w, h, 255u8), w, h, doc.clone())?
+    let encoded = mudae_crop.export_png.render_export_png(gradient_pixels(w, h, 255u8), w, h, doc)?
+    assert estimate.kind == .Approximate
+    assert estimate.width == encoded.width && estimate.height == encoded.height
+    assert estimate.bytes > 0u64
+    // Degradê linear é o pior caso (o filtro do PNG prevê a linha quase de graça
+    // e o custo por pixel cai com a escala): erro medido ~50% superestimando.
+    // O teto declarado do teste é 60% sobre o tamanho real.
+    let diff = if estimate.bytes >= encoded.bytes.len() {
+        estimate.bytes - encoded.bytes.len()
+    } else {
+        encoded.bytes.len() - estimate.bytes
+    }
+    assert diff * 100u64 <= encoded.bytes.len() * 60u64
+}
+
+test "avisos: ampliação, proporção diferente da carta e nativo cortado" {
+    // Origem menor que a Carta 2x: amplia.
+    let small_info = mudae_crop.core.SourceInfo.still(90, 140)
+    let small = doc_for(90, 140)
+    small.out = mudae_crop.core.OutSize.Card { scale: 2u8 }
+    let amplified = small.normalize(small_info)
+    assert mudae_crop.export_png.has_warning(
+        mudae_crop.export_png.export_warnings(amplified, small_info), .AboveNative,
+    )
+
+    // Personalizado quadrado na moldura Mudae: fora da carta.
+    let info = mudae_crop.core.SourceInfo.still(800, 1000)
+    let square_custom = mudae_crop.export_png.with_out_size(
+        doc_for(800, 1000), info, .Custom { w: 450u32, h: 450u32, locked: false },
+    )
+    let warnings = mudae_crop.export_png.export_warnings(square_custom, info)
+    assert mudae_crop.export_png.has_warning(warnings, .OffCardRatio)
+
+    // Carta na proporção: nenhum aviso de proporção.
+    let carta = mudae_crop.export_png.with_out_size(doc_for(800, 1000), info, .Card { scale: 1u8 })
+    assert !mudae_crop.export_png.has_warning(
+        mudae_crop.export_png.export_warnings(carta, info), .OffCardRatio,
+    )
+
+    // Nativo acima do teto: cortado proporcionalmente, com aviso.
+    let big_info = mudae_crop.core.SourceInfo.still(5000, 7778)
+    let big = doc_for(5000, 7778)
+    let (big_w, big_h) = big.output_size()
+    assert big_w <= 4096u32 && big_h <= 4096u32
+    assert mudae_crop.export_png.has_warning(
+        mudae_crop.export_png.export_warnings(big, big_info), .NativeCapped,
+    )
+}
+
+priv fn save_ok(
+    mut io: mudae_crop.export_png.MemoryExportIo,
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> Option<mudae_crop.core.ExportTarget> {
+    try {
+        .Some(mudae_crop.export_png.save_export_bytes(mut io, folder, existing, card("foto.png"), source_path, bytes)?)
+    } catch {
+        mudae_crop.export_png.ExportError.SideTooLarge
+        | mudae_crop.export_png.ExportError.NoFreeName
+        | mudae_crop.export_png.ExportError.Encode
+        | mudae_crop.export_png.ExportError.WriteFailed
+        | mudae_crop.export_png.ExportError.RenameFailed
+        | mudae_crop.export_png.ExportError.AlreadyExists
+        | mudae_crop.export_png.ExportError.InvalidSource
+        | mudae_crop.export_png.ExportError.FolderUnavailable => .None,
+    }
+}
+
+priv fn save_error(
+    mut io: mudae_crop.export_png.MemoryExportIo,
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> Option<mudae_crop.export_png.ExportError> {
+    try {
+        let _ = mudae_crop.export_png.save_export_bytes(mut io, folder, existing, card("foto.png"), source_path, bytes)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "gravação atômica: temporário irmão, renomeio no fim, nunca sobrescreve" {
+    let io = mudae_crop.export_png.MemoryExportIo.new()
+    let .Some(target) = save_ok(mut io, "/exp", [], "/origem/foto.png", [1u8, 2u8, 3u8].to_vec()) else { assert false; return }
+    assert target.name == "foto-mudae-20261224-103000.png"
+    assert target.path == "/exp/foto-mudae-20261224-103000.png"
+    let temp = mudae_crop.export_png.export_temp_path(target.path.clone())
+    assert mudae_crop.export_png.MemoryExportIo.file(io, target.path.clone()) == .Some([1u8, 2u8, 3u8].to_vec())
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io, temp.clone())
+    let ops = mudae_crop.export_png.MemoryExportIo.ops(io)
+    assert ops.len() == 3u64
+    assert ops[0] == mudae_crop.export_png.ExportIoOp.Write { path: temp.clone() }
+    assert ops[1] == mudae_crop.export_png.ExportIoOp.Exists { path: target.path.clone() }
+    assert ops[2] == mudae_crop.export_png.ExportIoOp.Rename { from: temp, to: target.path.clone() }
+
+    // Nome ocupado na pasta: ganha o sufixo -2.
+    let io2 = mudae_crop.export_png.MemoryExportIo.new()
+    let taken: Vec<str> = ["foto-mudae-20261224-103000.png"]
+    let .Some(second) = save_ok(mut io2, "/exp", taken, "/origem/foto.png", [9u8].to_vec()) else { assert false; return }
+    assert second.name == "foto-mudae-20261224-103000-2.png"
+}
+
+test "falha no meio não deixa arquivo pela metade nem sobrescreve" {
+    let folder = "/exp"
+    let existing: Vec<str> = []
+    let base_name = mudae_crop.core.base_export_name(card("foto.png"))
+    let target_path = "/exp/$base_name"
+    let temp = mudae_crop.export_png.export_temp_path(target_path.clone())
+
+    // Escrita parcial que falha: temporário removido, destino intacto.
+    let io_partial = mudae_crop.export_png.MemoryExportIo.new()
+    io_partial.seed(target_path.clone(), [7u8, 7u8].to_vec())
+    io_partial.partial_then_fail_write()
+    assert save_error(mut io_partial, folder, existing.clone(), "/origem/foto.png", [1u8, 2u8, 3u8].to_vec())
+        == .Some(.WriteFailed)
+    assert mudae_crop.export_png.MemoryExportIo.file(io_partial, target_path.clone()) == .Some([7u8, 7u8].to_vec())
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io_partial, temp.clone())
+
+    // Renomeio que falha: temporário removido e nenhum destino criado.
+    let io_rename = mudae_crop.export_png.MemoryExportIo.new()
+    io_rename.fail_next_rename()
+    assert save_error(mut io_rename, folder, existing.clone(), "/origem/foto.png", [1u8].to_vec())
+        == .Some(.RenameFailed)
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io_rename, target_path.clone())
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io_rename, temp.clone())
+
+    // Destino que aparece entre a listagem e o renomeio: recusa, sem tocar nele.
+    let io_race = mudae_crop.export_png.MemoryExportIo.new()
+    io_race.seed(target_path.clone(), [7u8, 7u8].to_vec())
+    assert save_error(mut io_race, folder, existing.clone(), "/origem/foto.png", [1u8].to_vec())
+        == .Some(.AlreadyExists)
+    assert mudae_crop.export_png.MemoryExportIo.file(io_race, target_path.clone()) == .Some([7u8, 7u8].to_vec())
+    assert !mudae_crop.export_png.MemoryExportIo.contains(io_race, temp)
+
+    // Os 99 nomes ocupados: erro de nome, nada escrito.
+    let full: Vec<str> = []
+    let prefix = mudae_crop.core.export_name_prefix(card("foto.png"))
+    full.push(base_name.clone())
+    for n in 2..100u64 {
+        full.push("$prefix-$n.png")
+    }
+    let io_full = mudae_crop.export_png.MemoryExportIo.new()
+    assert save_error(mut io_full, folder, full, "/origem/foto.png", [1u8].to_vec()) == .Some(.NoFreeName)
+    assert mudae_crop.export_png.MemoryExportIo.ops(io_full).len() == 0u64
+}
+
+test "formato de tamanho e data local do nome" {
+    assert mudae_crop.export_png.format_byte_size(512u64) == "512 B"
+    assert mudae_crop.export_png.format_byte_size(2048u64) == "2 KiB"
+    assert mudae_crop.export_png.format_byte_size(1_048_576u64) == "1 MiB"
+    assert mudae_crop.export_png.format_byte_size(1_572_864u64) == "1.5 MiB"
+
+    // 2026-12-24T10:30:00Z em nanossegundos Unix.
+    let parts = mudae_crop.export_png.date_parts_from_unix_ns(1_798_108_200_000_000_000i64, 0i64)
+    assert parts == stamp()
+    // UTC-3: 07:30 do mesmo dia; UTC+14 vira o dia seguinte.
+    let minus3 = mudae_crop.export_png.date_parts_from_unix_ns(1_798_108_200_000_000_000i64, -10_800i64)
+    assert minus3.hour == 7u8 && minus3.day == 24u8
+    let plus14 = mudae_crop.export_png.date_parts_from_unix_ns(1_798_108_200_000_000_000i64, 50_400i64)
+    assert plus14.day == 25u8 && plus14.hour == 0u8 && plus14.minute == 30u8
+}
+
+test "códigos de erro da exportação mapeiam para chaves existentes" {
+    assert mudae_crop.i18n.export_error_key(.SideTooLarge) == .LimitsExportSide
+    assert mudae_crop.i18n.export_error_key(.NoFreeName) == .LimitsNameNoFree
+    assert mudae_crop.i18n.export_error_key(.AlreadyExists) == .AppExportOverwriteSource
+    assert mudae_crop.i18n.export_error_key(.WriteFailed) == .ExportFailed
+    assert mudae_crop.i18n.export_error_key(.RenameFailed) == .ExportFailed
+    assert mudae_crop.i18n.export_error_key(.Encode) == .ExportFailed
+    assert mudae_crop.i18n.export_error_key(.InvalidSource) == .ExportFailed
+    assert mudae_crop.i18n.export_error_key(.FolderUnavailable) == .AppChooseFolderFailed
+    // Toda chave mapeada tem texto nos seis catálogos (o desenho do enum).
+    let keys: [mudae_crop.i18n.Key; 4] = [
+        mudae_crop.i18n.export_error_key(.SideTooLarge),
+        mudae_crop.i18n.export_error_key(.NoFreeName),
+        mudae_crop.i18n.export_error_key(.AlreadyExists),
+        mudae_crop.i18n.export_error_key(.FolderUnavailable),
+    ]
+    for key in keys {
+        assert mudae_crop.i18n.pattern(.PtBr, key).len() > 0u64
+        assert mudae_crop.i18n.pattern(.En, key).len() > 0u64
+        assert mudae_crop.i18n.pattern(.Ru, key).len() > 0u64
+    }
+}

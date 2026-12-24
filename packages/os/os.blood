@@ -79,10 +79,23 @@ pub service Clip {
     fn write_text(text: str) -> () fails { ClipError }
 }
 
-/// Mostrar na pasta e abrir link (histórico E7, spec §13).
+/// Mostrar na pasta e abrir link (histórico E7, spec §13). `list_names`
+/// entra com a exportação (issue #48): os nomes já presentes numa pasta,
+/// para o naming do núcleo escolher um nome livre sem sobrescrever.
 pub service Shelf {
     fn reveal(path: str) -> () fails { ShelfError }
     fn open_link(uri: str) -> () fails { ShelfError }
+    fn list_names(folder: str) -> Vec<str> fails { ShelfError }
+}
+
+/// Nomes de uma listagem de pasta, na ordem em que o `Fs` os devolve
+/// (ordenada por nome na camada viva).
+pub fn folder_names(entries: [std.sys.DirEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        out.push(entry.name.clone())
+    }
+    out
 }
 
 /// Camada C mínima da plataforma. A Etapa 2 substitui por `extern service`
@@ -818,7 +831,7 @@ priv fn detached_xdg_open(target: str) -> CmdOutcome needs { Runner } {
 /// reserva `xdg-open`; mostrar na pasta abre a pasta pai com `xdg-open`
 /// (a portal não tem "revelar e selecionar" — limitação registrada).
 /// No Windows o serviço responde `Unsupported` até a camada própria.
-pub layer Shelf.Live: Shelf needs { Native, Runner, std.sys.Env } {
+pub layer Shelf.Live: Shelf needs { Native, Runner, std.sys.Env, std.sys.Fs } {
     fn reveal(path: str) -> () fails { ShelfError } {
         let parent: Option<str> = try {
             .Some(std.path.parent(path)?)
@@ -852,5 +865,14 @@ pub layer Shelf.Live: Shelf needs { Native, Runner, std.sys.Env } {
         if opened.code != 0i64 {
             fail .Failed { message: "xdg-open failed with code ${opened.code}" }
         }
+    }
+
+    fn list_names(folder: str) -> Vec<str> fails { ShelfError } {
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(folder)?
+        } catch {
+            std.sys.IoError { .. } => fail .Failed { message: "could not list folder: $folder" },
+        }
+        folder_names(entries.view_of())
     }
 }

@@ -1,0 +1,672 @@
+/// Exportação PNG do bloco ativo (spec §11, issue #48; E1/E2/E3).
+///
+/// O render é o mesmo caminho da prévia parada (`Final` de
+/// `mudae_crop.import.render_pixels_preview_bordered`: amostragem →
+/// nitidez → borda), para o arquivo salvo ser o que apareceu na tela.
+/// Tamanhos: `Doc.output_size` já resolve Nativo/Carta 1×/2×/personalizado
+/// com o teto de 4096 px do núcleo; aqui entram o código PNG, a gravação por
+/// temporário irmão + renomeio (molde de `core.save_settings`, via costura
+/// `ExportIo` injetada), os avisos e a estimativa.
+///
+/// Estimativa (E3, regra da spec §11): exata quando a saída cabe no
+/// orçamento (`ESTIMATE_EXACT_PIXEL_BUDGET` pixels — codifica de verdade e
+/// mede os bytes); acima dele, amostra reduzida codificada e escalada por
+/// área, marcada como aproximada (`~` na tela). PNG opaco sai sem canal
+/// alfa porque `image.png_encode` grava RGB8 quando todo alfa é 255.
+namespace mudae_crop.export_png
+
+/// Orçamento da estimativa exata, em pixels da imagem de saída.
+pub const ESTIMATE_EXACT_PIXEL_BUDGET: u64 = 1_000_000u64
+
+/// Teto de pixels da amostra da estimativa aproximada.
+pub const ESTIMATE_SAMPLE_PIXELS: u64 = 262_144u64
+
+/// Sufixo do arquivo temporário irmão da gravação atômica.
+pub const EXPORT_TEMP_SUFFIX: str = ".tmp"
+
+/// Erros da exportação PNG como códigos pequenos do app; o mapeamento para
+/// chave de tradução mora em `mudae_crop.export_map` (neste arquivo, fim).
+@derive(Copy, Eq, Show)
+pub enum ExportError {
+    /// Lado acima de 4096 px (código do núcleo `LimitError.ExportSideTooLarge`).
+    SideTooLarge
+    /// Os 99 nomes possíveis estão ocupados na pasta.
+    NoFreeName
+    /// O render/codificação PNG falhou.
+    Encode
+    /// A escrita do temporário falhou; o destino nunca foi tocado.
+    WriteFailed
+    /// O renomeio do temporário falhou; o temporário foi removido.
+    RenameFailed
+    /// O destino apareceu entre a escolha do nome e o renomeio: nunca sobrescreve.
+    AlreadyExists
+    /// Dimensões ou pixels inválidos para renderizar.
+    InvalidSource
+    /// A pasta de destino não pôde ser escolhida/listada.
+    FolderUnavailable
+}
+
+/// Resultado de uma codificação: bytes PNG e tamanho final.
+pub struct EncodedPng {
+    pub bytes: Vec<u8>
+    pub width: u32
+    pub height: u32
+}
+
+/// Tipo da estimativa de tamanho (spec §11): exata ou aproximada (`~`).
+@derive(Copy, Eq, Show)
+pub enum EstimateKind {
+    Exact
+    Approximate
+}
+
+/// Estimativa de tamanho do PNG: bytes medidos ou escalados por área.
+@derive(Copy, Eq, Show)
+pub struct PngEstimate {
+    pub kind: EstimateKind
+    pub bytes: u64
+    pub width: u32
+    pub height: u32
+}
+
+/// Avisos da saída (spec §11): o app traduz cada um para a sua chave.
+@derive(Copy, Eq, Show)
+pub enum ExportWarning {
+    /// Saída maior que o recorte nativo em algum lado: amplia.
+    AboveNative
+    /// Proporção da saída diferente da carta (moldura Mudae): estica.
+    OffCardRatio
+    /// Nativo acima de 4096 px por lado, reduzido proporcionalmente.
+    NativeCapped
+}
+
+/// Confere o teto de lado sobre as dimensões finais. `Doc.output_size` já
+/// limita pelos lados, então isto é a última linha de defesa do caminho.
+pub fn check_export_dimensions(width: u32, height: u32) -> Option<ExportError> {
+    match mudae_crop.core.check_export_side(width, height) {
+        .Some(_) => .Some(.SideTooLarge),
+        .None => .None,
+    }
+}
+
+/// Avisos de uma saída: ampliação sobre o nativo do recorte, proporção
+/// diferente da carta nas molduras Mudae e nativo cortado no teto de 4096.
+pub fn export_warnings(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> Vec<ExportWarning> {
+    let clean = doc.normalize(source)
+    let (out_w, out_h) = clean.output_size()
+    let (native_w, native_h) = mudae_crop.core.native_size(clean.crop.rect)
+    let out: Vec<ExportWarning> = []
+    match clean.out {
+        .Native => {
+            if native_w > mudae_crop.core.EXPORT_SIDE_LIMIT || native_h > mudae_crop.core.EXPORT_SIDE_LIMIT {
+                out.push(.NativeCapped)
+            }
+        },
+        _ => {
+            if out_w > native_w || out_h > native_h {
+                out.push(.AboveNative)
+            }
+        },
+    }
+    let ratio = clean.ratio.normalized()
+    let is_card = ratio == mudae_crop.core.Ratio.Mudae || ratio == mudae_crop.core.Ratio.MudaeLandscape
+    if is_card && out_h > 0u32 {
+        let expected = ratio.value()
+        let actual = out_w.to_f64() / out_h.to_f64()
+        let rel = if expected > 0.0 { std.f64.abs(actual - expected) / expected } else { 0.0 }
+        if rel > 0.005 {
+            out.push(.OffCardRatio)
+        }
+    }
+    out
+}
+
+pub fn has_warning(warnings: [ExportWarning], want: ExportWarning) -> bool {
+    for warning in warnings {
+        if warning == want { return true }
+    }
+    false
+}
+
+/// Aplica uma escolha de tamanho ao `Doc`, sempre pela normalização do
+/// núcleo (personalizado travado segue a moldura; lados presos em 4096).
+pub fn with_out_size(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, out: mudae_crop.core.OutSize) -> mudae_crop.core.Doc {
+    let rebuilt = mudae_crop.core.Doc {
+        ratio: doc.ratio,
+        crop: doc.crop,
+        pad_color: doc.pad_color,
+        border: doc.border,
+        sharpness: doc.sharpness,
+        upscale: doc.upscale,
+        trim: doc.trim,
+        speed: doc.speed,
+        frame_edits: doc.frame_edits.clone(),
+        out,
+    }
+    rebuilt.normalize(source)
+}
+
+/// Personalizado com trava a partir da largura pedida: a altura segue a
+/// moldura na normalização do núcleo.
+pub fn with_custom_width(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, width: u32) -> mudae_crop.core.Doc {
+    with_out_size(doc, source, .Custom { w: width, h: 1u32, locked: true })
+}
+
+/// Personalizado: a largura pedida com a altura corrente destravada (ou
+/// recalculada pela moldura quando travado, via altura pedida).
+pub fn with_custom_height(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo, height: u32) -> mudae_crop.core.Doc {
+    let clean = doc.normalize(source)
+    match clean.out {
+        .Custom { w, locked } => {
+            if locked {
+                let ratio = clean.ratio.normalized().value()
+                let wf = std.f64.round(height.to_f64() * ratio)
+                let width = if wf < 1.0 { 1u32 } else { wf.to_u32() }
+                with_out_size(clean, source, .Custom { w: width, h: height, locked: true })
+            } else {
+                with_out_size(clean, source, .Custom { w, h: height, locked: false })
+            }
+        },
+        _ => {
+            let (_, cur_h) = clean.output_size()
+            let _ = cur_h
+            with_out_size(clean, source, .Custom { w: 1u32, h: height, locked: false })
+        },
+    }
+}
+
+/// Liga/desliga a trava do personalizado mantendo o tamanho corrente; ao
+/// ligar, a altura passa a seguir a moldura na normalização.
+pub fn toggle_custom_lock(doc: mudae_crop.core.Doc, source: mudae_crop.core.SourceInfo) -> mudae_crop.core.Doc {
+    let clean = doc.normalize(source)
+    match clean.out {
+        .Custom { w, h, locked } => with_out_size(clean, source, .Custom { w, h, locked: !locked }),
+        _ => {
+            let (w, h) = clean.output_size()
+            with_out_size(clean, source, .Custom { w, h, locked: true })
+        },
+    }
+}
+
+/// Renderiza e codifica o PNG final. Mesmo caminho da prévia parada:
+/// `plan_quality(Final)` + nitidez + borda, via a porta única da importação.
+pub fn render_export_png(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> EncodedPng fails { ExportError } {
+    if width == 0u32 || height == 0u32 || pixels.len() != width.to_u64() * height.to_u64() * 4u64 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let (out_w, out_h) = clean.output_size()
+    match check_export_dimensions(out_w, out_h) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    let rendered = mudae_crop.import.render_pixels_preview_bordered(
+        move pixels, width, height, clean, out_w, out_h, .Final, true,
+    )
+    let bytes: Vec<u8> = try {
+        image.png_encode(image.Image { w: rendered.width, h: rendered.height, pixels: rendered.pixels })?
+    } catch {
+        image.Error.Unsupported | image.Error.Malformed | image.Error.PixelLimit { .. } => fail .Encode,
+    }
+    EncodedPng { bytes, width: rendered.width, height: rendered.height }
+}
+
+/// O tipo de cor do IHDR de um PNG codificado: 2 = RGB sem alfa, 6 = RGBA.
+/// `None` quando os bytes nem são um PNG legível pelo cabeçalho.
+pub fn png_color_type(bytes: [u8]) -> Option<u8> {
+    if bytes.len() < 26u64 { return .None }
+    if bytes[24] != 8u8 { return .None }
+    .Some(bytes[25])
+}
+
+/// `true` quando todo pixel é opaco (alfa 255): o PNG sai sem canal alfa.
+pub fn pixels_are_opaque(pixels: [u8]) -> bool {
+    if pixels.len() % 4u64 != 0u64 { return false }
+    let i: u64 = 3u64
+    while i < pixels.len() {
+        if pixels[i] != 255u8 { return false }
+        i += 4u64
+    }
+    true
+}
+
+/// Maior diferença por canal entre dois rasters RGBA do mesmo tamanho;
+/// tamanhos diferentes ou vazios devolvem o teto `u32::MAX` (nunca iguais).
+pub fn max_channel_diff(a: [u8], b: [u8]) -> u32 {
+    if a.len() != b.len() || a.len() == 0u64 { return std.u32.MAX }
+    let worst: u32 = 0u32
+    let i: u64 = 0u64
+    while i < a.len() {
+        let d = if a[i] >= b[i] { (a[i] - b[i]).to_u32() } else { (b[i] - a[i]).to_u32() }
+        if d > worst { worst = d }
+        i += 1u64
+    }
+    worst
+}
+
+priv fn with_out(doc: mudae_crop.core.Doc, out: mudae_crop.core.OutSize) -> mudae_crop.core.Doc {
+    mudae_crop.core.Doc {
+        ratio: doc.ratio,
+        crop: doc.crop,
+        pad_color: doc.pad_color,
+        border: doc.border,
+        sharpness: doc.sharpness,
+        upscale: doc.upscale,
+        trim: doc.trim,
+        speed: doc.speed,
+        frame_edits: doc.frame_edits.clone(),
+        out,
+    }
+}
+
+/// Estimativa de tamanho do PNG (E3). Até o orçamento, codifica a imagem
+/// inteira e mede os bytes (exata). Acima, codifica uma amostra reduzida
+/// ao teto de pixels e escala por área (aproximada, marca `~` na tela).
+pub fn estimate_png_size(
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> PngEstimate fails { ExportError } {
+    if width == 0u32 || height == 0u32 || pixels.len() != width.to_u64() * height.to_u64() * 4u64 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let (out_w, out_h) = clean.output_size()
+    let total: u64 = out_w.to_u64() * out_h.to_u64()
+    if total <= ESTIMATE_EXACT_PIXEL_BUDGET {
+        let encoded = render_export_png(move pixels, width, height, clean)?
+        return PngEstimate {
+            kind: .Exact,
+            bytes: encoded.bytes.len(),
+            width: encoded.width,
+            height: encoded.height,
+        }
+    }
+    let scale = std.f64.sqrt(ESTIMATE_SAMPLE_PIXELS.to_f64() / total.to_f64())
+    let sw_f = std.f64.round(out_w.to_f64() * scale)
+    let sh_f = std.f64.round(out_h.to_f64() * scale)
+    let sample_w = if sw_f < 1.0 { 1u32 } else { sw_f.to_u32() }
+    let sample_h = if sh_f < 1.0 { 1u32 } else { sh_f.to_u32() }
+    let sample = with_out(clean, .Custom { w: sample_w, h: sample_h, locked: false })
+    let encoded = render_export_png(move pixels, width, height, sample)?
+    let sample_pixels: u64 = encoded.width.to_u64() * encoded.height.to_u64()
+    if sample_pixels == 0u64 {
+        return PngEstimate { kind: .Approximate, bytes: 0u64, width: out_w, height: out_h }
+    }
+    // Escala por área com arredondamento ao byte mais próximo.
+    let scaled: u64 = (encoded.bytes.len() * total + sample_pixels / 2u64) / sample_pixels
+    PngEstimate { kind: .Approximate, bytes: scaled, width: out_w, height: out_h }
+}
+
+/// Formata bytes para a tela: `123 B`, `45 KiB`, `1,5 MiB` em valores
+/// compactos com uma casa decimal em MiB (ponto, invariante da máquina).
+pub fn format_byte_size(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        return "$bytes B"
+    }
+    if bytes < 1024u64 * 1024u64 {
+        let kib: u64 = (bytes + 512u64) / 1024u64
+        return "$kib KiB"
+    }
+    let tenths: u64 = (bytes * 10u64 + 512_000u64) / 1_048_576u64
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    if frac == 0u64 {
+        return "$whole MiB"
+    }
+    "$whole.$frac MiB"
+}
+
+/// Caminho do arquivo temporário irmão do destino final.
+pub fn export_temp_path(target_path: str) -> str {
+    let out: str = target_path.clone()
+    out.push(EXPORT_TEMP_SUFFIX)
+    out
+}
+
+/// Costura de escrita da gravação atômica, no molde de `core.SettingsIo`:
+/// o caminho puro só conhece estas operações; a camada viva é o `Fs` do
+/// sistema e, nos testes, a memória com falhas injetáveis.
+pub trait ExportIo {
+    fn exp_write_bytes(mut io: Self, path: str, bytes: Vec<u8>) -> bool
+    fn exp_exists(mut io: Self, path: str) -> bool
+    fn exp_rename_path(mut io: Self, from: str, to: str) -> bool
+    fn exp_remove_path(mut io: Self, path: str) -> bool
+}
+
+/// Operação registrada pela costura de memória, para os testes conferirem
+/// a ordem temporário → renomeio e a limpeza nas falhas.
+@derive(Eq, Show)
+pub enum ExportIoOp {
+    Write { path: str }
+    Exists { path: str }
+    Rename { from: str, to: str }
+    Remove { path: str }
+}
+
+@derive(Eq, Show)
+struct MemoryExportFile {
+    path: str
+    bytes: Vec<u8>
+}
+
+/// Costura em memória: arquivos simulados, registro de operações e falhas
+/// injetáveis (escrita parcial, escrita seca, renomeio que falha).
+pub struct MemoryExportIo {
+    priv files: Vec<MemoryExportFile>
+    priv ops: Vec<ExportIoOp>
+    priv fail_write: bool
+    priv partial_write: bool
+    priv fail_rename: bool
+}
+
+pub fn MemoryExportIo.new() -> MemoryExportIo {
+    MemoryExportIo { files: [], ops: [], fail_write: false, partial_write: false, fail_rename: false }
+}
+
+pub fn MemoryExportIo.seed(mut io: MemoryExportIo, path: str, move bytes: Vec<u8>) {
+    for i in 0..io.files.len() {
+        if io.files[i].path == path {
+            io.files[i] = MemoryExportFile { path: path.clone(), bytes }
+            return
+        }
+    }
+    io.files.push(MemoryExportFile { path: path.clone(), bytes })
+}
+
+pub fn MemoryExportIo.file(io: MemoryExportIo, path: str) -> Option<Vec<u8>> {
+    for i in 0..io.files.len() {
+        if io.files[i].path == path {
+            return .Some(io.files[i].bytes.clone())
+        }
+    }
+    .None
+}
+
+pub fn MemoryExportIo.contains(io: MemoryExportIo, path: str) -> bool {
+    MemoryExportIo.file(io, path).is_some()
+}
+
+pub fn MemoryExportIo.ops(io: MemoryExportIo) -> Vec<ExportIoOp> {
+    let out: Vec<ExportIoOp> = []
+    for i in 0..io.ops.len() {
+        out.push(io.ops[i].clone())
+    }
+    out
+}
+
+pub fn MemoryExportIo.fail_next_write(mut io: MemoryExportIo) {
+    io.fail_write = true
+}
+
+pub fn MemoryExportIo.partial_then_fail_write(mut io: MemoryExportIo) {
+    io.partial_write = true
+}
+
+pub fn MemoryExportIo.fail_next_rename(mut io: MemoryExportIo) {
+    io.fail_rename = true
+}
+
+impl ExportIo for MemoryExportIo {
+    fn exp_write_bytes(mut io: Self, path: str, bytes: Vec<u8>) -> bool {
+        io.ops.push(.Write { path: path.clone() })
+        if io.partial_write {
+            io.partial_write = false
+            let cut: Vec<u8> = if bytes.len() > 0u64 { bytes.view_of()[0..1].to_vec() } else { bytes.clone() }
+            io.seed(path, move cut)
+            return false
+        }
+        if io.fail_write {
+            io.fail_write = false
+            return false
+        }
+        io.seed(path, bytes.clone())
+        true
+    }
+
+    fn exp_exists(mut io: Self, path: str) -> bool {
+        io.ops.push(.Exists { path: path.clone() })
+        MemoryExportIo.contains(io, path)
+    }
+
+    fn exp_rename_path(mut io: Self, from: str, to: str) -> bool {
+        io.ops.push(.Rename { from: from.clone(), to: to.clone() })
+        if io.fail_rename {
+            io.fail_rename = false
+            return false
+        }
+        match MemoryExportIo.file(io, from) {
+            .Some(bytes) => {
+                io.seed(to, bytes)
+                MemoryExportIo.remove_file(mut io, from)
+                true
+            },
+            .None => false,
+        }
+    }
+
+    fn exp_remove_path(mut io: Self, path: str) -> bool {
+        io.ops.push(.Remove { path: path.clone() })
+        MemoryExportIo.remove_file(mut io, path)
+        true
+    }
+}
+
+priv fn MemoryExportIo.remove_file(mut io: MemoryExportIo, path: str) {
+    let kept: Vec<MemoryExportFile> = []
+    for i in 0..io.files.len() {
+        if io.files[i].path != path {
+            kept.push(MemoryExportFile { path: io.files[i].path.clone(), bytes: io.files[i].bytes.clone() })
+        }
+    }
+    io.files = kept
+}
+
+/// Escolhe o destino final pelo naming do núcleo e recusa a própria origem.
+pub fn plan_save_target(
+    folder: str,
+    existing: Vec<str>,
+    card: mudae_crop.core.ExportCard,
+    source_path: str,
+) -> mudae_crop.core.ExportTarget fails { ExportError } {
+    let target: mudae_crop.core.ExportTarget = try {
+        mudae_crop.core.choose_export_name(folder, existing, card)?
+    } catch {
+        mudae_crop.core.NameError.NoFreeName => fail .NoFreeName,
+    }
+    if target.path == source_path {
+        fail .AlreadyExists
+    }
+    target
+}
+
+priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn fs_remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Grava bytes PNG por temporário irmão + renomeio no `Fs` vivo (o caminho
+/// do trabalhador de exportação). Mesmas garantias de `save_export_bytes`:
+/// nunca sobrescreve e remove o temporário em qualquer falha.
+pub fn save_export_bytes_fs(
+    folder: str,
+    existing: Vec<str>,
+    card: mudae_crop.core.ExportCard,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> mudae_crop.core.ExportTarget needs { std.sys.Fs } fails { ExportError } {
+    let target: mudae_crop.core.ExportTarget = plan_save_target(folder, existing, card, source_path)?
+    let temp: str = export_temp_path(target.path)
+    let wrote: bool = try {
+        std.sys.Fs.write(temp.clone(), bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !wrote {
+        fs_remove_quiet(temp)
+        fail .WriteFailed
+    }
+    if fs_exists(target.path.clone()) {
+        fs_remove_quiet(temp)
+        fail .AlreadyExists
+    }
+    let renamed: bool = try {
+        std.sys.Fs.rename(temp.clone(), target.path.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !renamed {
+        fs_remove_quiet(temp)
+        fail .RenameFailed
+    }
+    target
+}
+
+/// Grava bytes PNG por temporário irmão + renomeio, escolhendo o nome pelo
+/// naming do núcleo sobre a lista de existentes da pasta. Nunca sobrescreve:
+/// o destino é conferido antes do renomeio e o temporário é removido em
+/// qualquer falha — nenhum arquivo pela metade no caminho final.
+pub fn save_export_bytes<D: ExportIo>(
+    mut io: D,
+    folder: str,
+    existing: Vec<str>,
+    card: mudae_crop.core.ExportCard,
+    source_path: str,
+    bytes: Vec<u8>,
+) -> mudae_crop.core.ExportTarget fails { ExportError } {
+    let target: mudae_crop.core.ExportTarget = plan_save_target(folder, existing, card, source_path)?
+    let temp: str = export_temp_path(target.path)
+    if !io.exp_write_bytes(temp.clone(), bytes) {
+        let _ = io.exp_remove_path(temp)
+        fail .WriteFailed
+    }
+    if io.exp_exists(target.path.clone()) {
+        let _ = io.exp_remove_path(temp)
+        fail .AlreadyExists
+    }
+    if !io.exp_rename_path(temp.clone(), target.path.clone()) {
+        let _ = io.exp_remove_path(temp)
+        fail .RenameFailed
+    }
+    target
+}
+
+/// Renderiza, codifica e grava o PNG do bloco numa operação só: o caminho
+/// que o botão Exportar e o CLI de corpus vão compartilhar.
+pub fn export_png_to_folder<D: ExportIo>(
+    mut io: D,
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    source_name: str,
+    stamp: mudae_crop.core.DateParts,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.core.ExportTarget fails { ExportError } {
+    if width == 0u32 || height == 0u32 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let encoded = render_export_png(move pixels, width, height, clean)?
+    let card = mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: clean.ratio.normalized(),
+        stamp,
+        format: .Png,
+    }
+    save_export_bytes(mut io, folder, existing, card, source_path, encoded.bytes)?
+}
+
+/// Igual a `export_png_to_folder` sobre o `Fs` vivo (trabalhador de
+/// exportação do app e script de corpus).
+pub fn export_png_to_folder_fs(
+    folder: str,
+    existing: Vec<str>,
+    source_path: str,
+    source_name: str,
+    stamp: mudae_crop.core.DateParts,
+    move pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+) -> mudae_crop.core.ExportTarget needs { std.sys.Fs } fails { ExportError } {
+    if width == 0u32 || height == 0u32 {
+        fail .InvalidSource
+    }
+    let info = mudae_crop.core.SourceInfo.still(width, height)
+    let clean = doc.normalize(info)
+    let encoded = render_export_png(move pixels, width, height, clean)?
+    let card = mudae_crop.core.ExportCard {
+        source_name: source_name.clone(),
+        ratio: clean.ratio.normalized(),
+        stamp,
+        format: .Png,
+    }
+    save_export_bytes_fs(folder, existing, card, source_path, encoded.bytes)?
+}
+
+priv fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0i64 && ((r < 0i64) != (b < 0i64)) { q - 1i64 } else { q }
+}
+
+/// Data/hora local (`DateParts` do naming) a partir do instante Unix em
+/// nanossegundos e do deslocamento da zona em segundos. Conversão civil
+/// pura (algoritmo de Howard Hinnant), testável sem relógio.
+pub fn date_parts_from_unix_ns(unix_ns: i64, offset_seconds: i64) -> mudae_crop.core.DateParts {
+    let local_ns: i64 = unix_ns + offset_seconds * 1_000_000_000i64
+    let day_ns: i64 = 86_400_000_000_000i64
+    let days: i64 = floor_div_i64(local_ns, day_ns)
+    let secs_of_day: i64 = local_ns - days * day_ns
+    let hour: u8 = (secs_of_day / 3_600_000_000_000i64).to_u32().to_u8()
+    let after_hour: i64 = secs_of_day % 3_600_000_000_000i64
+    let minute: u8 = (after_hour / 60_000_000_000i64).to_u32().to_u8()
+    let after_minute: i64 = after_hour % 60_000_000_000i64
+    let second: u8 = (after_minute / 1_000_000_000i64).to_u32().to_u8()
+    let z: i64 = days + 719_468i64
+    let era: i64 = floor_div_i64(z, 146_097i64)
+    let doe: i64 = z - era * 146_097i64
+    let yoe: i64 = (doe - doe / 1_460i64 + doe / 36_524i64 - doe / 146_096i64) / 365i64
+    let year: i64 = yoe + era * 400i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let day: u8 = (doy - (153i64 * mp + 2i64) / 5i64 + 1i64).to_u32().to_u8()
+    let month: u8 = if mp < 10i64 { (mp + 3i64).to_u32().to_u8() } else { (mp - 9i64).to_u32().to_u8() }
+    if month <= 2u8 {
+        year += 1i64
+    }
+    mudae_crop.core.DateParts {
+        year: if year < 0i64 { 0u32 } else { year.to_u32() },
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }
+}
