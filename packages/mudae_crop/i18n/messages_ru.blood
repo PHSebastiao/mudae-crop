@@ -711,5 +711,7 @@ priv fn ru(key: Key) -> str {
         .ExportAllProgress => "Экспортировано {done} из {total} ({percent}%)",
         .ExportAllCancel => "Отменить экспорт",
         .ExportAllMissing => "Не экспортировано: {names}",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "Отменить импорт",
     }
 }

@@ -77,7 +77,21 @@ static void mc_on_response(
     if (code == 0u && results != NULL) {
         const gchar *const *uris = NULL;
         if (g_variant_lookup(results, "uris", "^a&s", &uris) && uris != NULL && uris[0] != NULL) {
-            resp->uri = g_strdup(uris[0]);
+            /* Todos os URIs escolhidos (issue #56): cada um vira caminho e
+               entra na resposta unido por '\n' — com um só, é o caminho
+               puro, como antes. */
+            GString *joined = g_string_new(NULL);
+            for (gsize i = 0u; uris[i] != NULL; i++) {
+                GFile *file = g_file_new_for_uri(uris[i]);
+                gchar *path = g_file_get_path(file);
+                if (path != NULL) {
+                    if (joined->len > 0u) g_string_append_c(joined, '\n');
+                    g_string_append(joined, path);
+                    g_free(path);
+                }
+                g_object_unref(file);
+            }
+            resp->uri = g_string_free(joined, FALSE);
         }
     }
     if (results != NULL) g_variant_unref(results);
@@ -104,6 +118,7 @@ static int32_t mc_copy_path(const gchar *path, uint8_t *out, uint64_t out_cap) {
 static int32_t mc_run_chooser(
     const gchar *title,
     gboolean directory,
+    gboolean multiple,
     uint8_t *out,
     uint64_t out_cap
 ) {
@@ -125,7 +140,7 @@ static int32_t mc_run_chooser(
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
-    g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
+    g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(multiple));
     if (directory) {
         g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(TRUE));
     }
@@ -202,11 +217,8 @@ static int32_t mc_run_chooser(
         goto cleanup;
     }
     {
-        GFile *file = g_file_new_for_uri(resp.uri);
-        gchar *path = g_file_get_path(file);
-        result = mc_copy_path(path, out, out_cap);
-        if (path != NULL) g_free(path);
-        g_object_unref(file);
+        /* resp.uri já é o caminho (ou os caminhos unidos por '\n'). */
+        result = mc_copy_path(resp.uri, out, out_cap);
     }
 
 cleanup:
@@ -238,7 +250,25 @@ int32_t mudae_crop_os_dialog_open_file_portal(
     (void)exts_len;
     gchar *title_s = mc_utf8_dup(title, title_len);
     if (title_s == NULL) return -3;
-    int32_t result = mc_run_chooser(title_s, FALSE, out, out_cap);
+    int32_t result = mc_run_chooser(title_s, FALSE, FALSE, out, out_cap);
+    g_free(title_s);
+    return result;
+}
+
+/* Seleção múltipla (issue #56): opção `multiple` do portal ligada. */
+int32_t mudae_crop_os_dialog_open_files_portal(
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *filter_label, uint64_t filter_label_len,
+    const uint8_t *exts, uint64_t exts_len,
+    uint8_t *out, uint64_t out_cap
+) {
+    (void)filter_label;
+    (void)filter_label_len;
+    (void)exts;
+    (void)exts_len;
+    gchar *title_s = mc_utf8_dup(title, title_len);
+    if (title_s == NULL) return -3;
+    int32_t result = mc_run_chooser(title_s, FALSE, TRUE, out, out_cap);
     g_free(title_s);
     return result;
 }
@@ -249,7 +279,7 @@ int32_t mudae_crop_os_dialog_choose_folder_portal(
 ) {
     gchar *title_s = mc_utf8_dup(title, title_len);
     if (title_s == NULL) return -3;
-    int32_t result = mc_run_chooser(title_s, TRUE, out, out_cap);
+    int32_t result = mc_run_chooser(title_s, TRUE, FALSE, out, out_cap);
     g_free(title_s);
     return result;
 }
@@ -318,6 +348,23 @@ int32_t mudae_crop_os_portal_open_uri(
 #else /* sem GIO em tempo de compilação: stub não suportado */
 
 int32_t mudae_crop_os_dialog_open_file_portal(
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *filter_label, uint64_t filter_label_len,
+    const uint8_t *exts, uint64_t exts_len,
+    uint8_t *out, uint64_t out_cap
+) {
+    (void)title;
+    (void)title_len;
+    (void)filter_label;
+    (void)filter_label_len;
+    (void)exts;
+    (void)exts_len;
+    (void)out;
+    (void)out_cap;
+    return -2;
+}
+
+int32_t mudae_crop_os_dialog_open_files_portal(
     const uint8_t *title, uint64_t title_len,
     const uint8_t *filter_label, uint64_t filter_label_len,
     const uint8_t *exts, uint64_t exts_len,

@@ -711,5 +711,7 @@ priv fn zh_hans(key: Key) -> str {
         .ExportAllProgress => "已导出 {done}/{total}（{percent}%）",
         .ExportAllCancel => "取消导出",
         .ExportAllMissing => "未导出：{names}",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "取消导入",
     }
 }

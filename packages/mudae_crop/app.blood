@@ -33,6 +33,10 @@ pub enum Msg {
     Open
     Paste
     CancelImport
+    /// Lote (issue #56): alterna somar/substituir nos próximos imports e
+    /// pede o cancelamento das importações do lote em voo.
+    ToggleImportMode
+    CancelBatchImport
     SubmitPath
     PathChanged(str)
     /// Espaço: reproduzir/pausar o bloco animado (issue #49).
@@ -436,6 +440,12 @@ pub struct State {
     pub paste_requested: bool
     pub path_submit_requested: bool
     pub cancel_requested: bool
+    /// Importação em lote (issue #56): somar à prancheta ou substituí-la,
+    /// as gerações do último lote (progresso/cancelamento) e o pedido de
+    /// cancelar o lote em voo, consumido no laço como os demais pedidos.
+    pub import_mode: mudae_crop.core.ImportMode
+    pub batch_generations: Vec<u64>
+    pub batch_cancel_requested: bool
     /// Pedido de exportação PNG (botão/Ctrl+S) e a pasta já escolhida para
     /// ele, consumidos no laço da janela (issue #48).
     pub export_requested: bool
@@ -551,6 +561,9 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         paste_requested: false,
         path_submit_requested: false,
         cancel_requested: false,
+        import_mode: .Append,
+        batch_generations: [],
+        batch_cancel_requested: false,
         export_requested: false,
         export_folder: "",
         has_export_folder: false,
@@ -725,6 +738,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Open => s.open_requested = true,
         .Paste => s.paste_requested = true,
         .CancelImport => s.cancel_requested = true,
+        .ToggleImportMode => toggle_import_mode(mut s),
+        .CancelBatchImport => s.batch_cancel_requested = true,
         .TogglePlay => s.toggle_play_requested = true,
         .TrimStartHere => s.trim_start_requested = true,
         .TrimEndHere => s.trim_end_requested = true,
@@ -2423,6 +2438,151 @@ pub fn begin_import_link(mut s: State, move url: str) -> u64 {
     append_tile(mut s, move tile)
     reset_panels(mut s)
     ticket.generation
+}
+
+/// Alterna o modo de importação (O8): somar à prancheta ou substituí-la
+/// nas próximas aberturas em lote.
+pub fn toggle_import_mode(mut s: State) {
+    s.import_mode = match s.import_mode {
+        .Append => .Replace,
+        .Replace => .Append,
+    }
+}
+
+/// Começa a importação em lote de vários caminhos (O7/O8, issue #56): um
+/// bloco novo em `Importing` por arquivo, todos na prancheta já — cada um
+/// vira `Ready` (ou `Failed`, com o erro traduzido) assim que a tarefa dele
+/// entrega, fora da ordem em que foram pedidos, e o despacho respeita o
+/// teto `núcleos − 1` da fila (`queue.cap`), então a thread da UI nunca
+/// decodifica nada disto. Devolve as gerações, na ordem dos caminhos.
+///
+/// Histórico — decisão registrada: o lote inteiro é **um passo só**
+/// (`core.ReplaceBoard`): somando, o `before` é a prancheta sem o lote e o
+/// `after` a prancheta com ele; substituindo, o `before` é a prancheta
+/// anterior inteira. Um Ctrl+Z desfaz o lote todo (no substituir, restaura
+/// a prancheta anterior inteira). Importação de um arquivo só continua com
+/// o passo `Add` de sempre (`begin_import_path`).
+pub fn begin_import_paths(mut s: State, move paths: Vec<str>, mode: mudae_crop.core.ImportMode) -> Vec<u64> {
+    if paths.is_empty() {
+        return []
+    }
+    sync_core_board(mut s)
+    let inherit: Option<mudae_crop.core.Doc> = match active_tile(s) {
+        .Some(tile) => .Some(tile.doc.clone()),
+        .None => .None,
+    }
+    if mode is .Replace {
+        // Substituir: os blocos atuais vão para o estoque de retirados (o
+        // desfazer os restaura com pixels e Doc) e os bilhetes deles vencem,
+        // então resultado em voo de bloco antigo é descartado.
+        while !s.tiles.is_empty() {
+            match take_at(mut s, 0u64) {
+                .Some(old) => {
+                    s.queue.retire(old.generation)
+                    s.retired.push(old)
+                },
+                .None => break,
+            }
+        }
+    }
+    let first_new: u64 = s.tiles.len()
+    let generations: Vec<u64> = []
+    let last_name: str = ""
+    for pi in 0..paths.len() {
+        let path: str = paths[pi].clone()
+        let ticket = s.queue.begin()
+        let tile = fresh_tile(move mudae_crop.import.display_name(path.clone()), ticket.generation)
+        tile.source_path = path.clone()
+        last_name = path.clone()
+        match inherit {
+            .Some(doc) => tile.doc = mudae_crop.board.inherited_doc(doc.clone()),
+            .None => {}
+        }
+        let source = tile.source
+        s.tiles.push(move tile)
+        generations.push(ticket.generation)
+        let depot = s.depot
+        depot.preload(mudae_crop.core.SourceId.new(source), 1024u64)
+        s.depot = depot
+        let _ = ticket
+    }
+    s.picked_path = last_name.clone()
+    s.active = first_new
+    // O passo único do lote: a prancheta do core depois do lote.
+    let after: Vec<mudae_crop.core.Tile> = []
+    for tile in s.tiles.view_of() {
+        after.push(mudae_crop.core.Tile.new(
+            mudae_crop.core.TileId.new(tile.id),
+            mudae_crop.core.SourceId.new(tile.source),
+            tile.doc.clone(),
+        ))
+    }
+    let history = s.history
+    let board = s.core_board
+    let depot = s.depot
+    let _ = history.replace_board(mut board, mut depot, after, 0u64)
+    s.history = history
+    s.core_board = board
+    s.depot = depot
+    s.batch_generations = generations.clone()
+    reset_panels(mut s)
+    generations
+}
+
+/// Progresso do último lote: `(concluídos, total)`, contando só os blocos
+/// dele ainda na prancheta; concluído é `Ready` ou `Failed` (um arquivo
+/// ruim termina o bloco dele em erro, sem derrubar os outros).
+pub fn batch_progress(s: State) -> (u64, u64) {
+    let done: u64 = 0u64
+    let total: u64 = 0u64
+    for gen in s.batch_generations.view_of() {
+        match find_generation(s, gen) {
+            .Some(idx) => {
+                total += 1u64
+                if !(s.tiles[idx].phase is .Importing) {
+                    done += 1u64
+                }
+            },
+            .None => {}
+        }
+    }
+    (done, total)
+}
+
+/// Algum bloco do último lote ainda está importando?
+pub fn batch_importing(s: State) -> bool {
+    let (done, total) = batch_progress(s)
+    total > done
+}
+
+/// Cancela as importações ainda em voo do último lote: os blocos em
+/// `Importing` dele saem da prancheta para o estoque de retirados e os
+/// bilhetes vencem (resultado tardio é descartado); os já concluídos —
+/// prontos ou em erro — ficam. Não é um passo do histórico: o passo do lote
+/// segue valendo, e desfazê-lo/refazê-lo reconcilia pelo estoque como as
+/// demais remoções. Devolve quantos blocos saíram.
+pub fn cancel_batch_import(mut s: State) -> u64 {
+    let removed: u64 = 0u64
+    for gen in s.batch_generations.view_of() {
+        match find_generation(s, gen) {
+            .Some(idx) => {
+                if s.tiles[idx].phase is .Importing {
+                    match take_at(mut s, idx) {
+                        .Some(tile) => {
+                            s.queue.retire(gen)
+                            s.retired.push(tile)
+                            removed += 1u64
+                        },
+                        .None => {}
+                    }
+                }
+            },
+            .None => {}
+        }
+    }
+    clamp_active(mut s)
+    s.pal_snapshot = .None
+    removed
 }
 
 /// Traduz o erro do download para o código do bloco (a frase completa sai
@@ -4906,6 +5066,22 @@ priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
         v.button_box("left-redo-btn", s.i18n.text(.BoardRedoLabel), .Fill, .Fixed { pt: 28.0 }, btn_style, .RedoBoard)
         let remove_label = s.i18n.text(.BoardRemoveLabel)
         v.button_box("left-remove-btn", remove_label, .Fill, .Fixed { pt: 28.0 }, btn_style, .RemoveActiveTile)
+        // Modo de importação do lote (O8, issue #56): o rótulo é o modo
+        // corrente; clicar alterna somar × substituir.
+        v.text("left-import-mode-title", s.i18n.text(.SettingsImportMode), section_style)
+        let mode_label: mudae_crop.i18n.Key = match s.import_mode {
+            .Append => .SettingsImportAppend,
+            .Replace => .SettingsImportReplace,
+        }
+        v.button_box("left-import-mode-btn", s.i18n.text(mode_label), .Fill, .Fixed { pt: 28.0 }, btn_style, .ToggleImportMode)
+        if batch_importing(s) {
+            let (done, total) = batch_progress(s)
+            let progress_text = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppImportingCount).uint("done", done).uint("total", total),
+            )
+            v.text("left-batch-progress", progress_text, meta_style)
+            v.button_box("left-batch-cancel-btn", s.i18n.text(.BatchCancelImports), .Fill, .Fixed { pt: 28.0 }, btn_style, .CancelBatchImport)
+        }
         // Aplicar a todos (issue #57): o botão abre o diálogo de escolha dos
         // tipos; com um bloco só, abrir é ignorado no estado.
         let applyall_label = s.i18n.text(.ApplyAllTitle)
@@ -5112,8 +5288,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Abre o diálogo nativo. Cancelar mantém o estado; uma falha do host vira
-/// uma frase traduzida na tela vazia. Escolha vira importação pelo caminho.
+/// Abre o diálogo nativo em seleção múltipla (O1/O7, issue #56). Cancelar
+/// mantém o estado; uma falha do host vira uma frase traduzida na tela
+/// vazia. A escolha vira importação pelo caminho: um arquivo só no modo
+/// somar segue o passo `Add` de sempre; vários de uma vez — ou o modo
+/// substituir com qualquer quantidade — entram como lote (um passo só).
 pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
     let title = s.i18n.text(.DialogOpenMedia)
     let filter_label = s.i18n.text(.DialogMediaFilter)
@@ -5122,8 +5301,8 @@ pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
         extensions.push(extension.clone())
     }
     let failed = false
-    let picked: Option<str> = try {
-        mudae_crop.os.Dialogs.open_file(title, filter_label, extensions)?
+    let picked: Option<Vec<str>> = try {
+        mudae_crop.os.Dialogs.open_files(title, filter_label, extensions)?
     } catch {
         e => {
             failed = true
@@ -5133,8 +5312,15 @@ pub fn request_open(mut s: State) needs { mudae_crop.os.Dialogs } {
     }
     if failed { return }
     s.error_reason = ""
-    if picked is .Some(path) {
-        let _ = begin_import_path(mut s, move path)
+    match picked {
+        .Some(paths) => {
+            if !paths.is_empty() && (s.import_mode is .Replace || paths.len() > 1u64) {
+                let _ = begin_import_paths(mut s, paths, s.import_mode)
+            } else if !paths.is_empty() {
+                let _ = begin_import_path(mut s, paths[0u64].clone())
+            }
+        },
+        .None => {}
     }
 }
 
@@ -5160,7 +5346,13 @@ pub fn request_paste(mut s: State) needs { mudae_crop.os.Clip } {
         mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => []
     }
     if files.len() > 0u64 {
-        let _ = begin_import_path(mut s, move files[0u64].clone())
+        // Vários arquivos colados entram como lote (issue #56), no modo de
+        // importação corrente; um só segue o caminho de sempre.
+        if files.len() > 1u64 {
+            let _ = begin_import_paths(mut s, files, s.import_mode)
+        } else {
+            let _ = begin_import_path(mut s, move files[0u64].clone())
+        }
         return
     }
     let text: Option<str> = try {
@@ -7033,6 +7225,11 @@ pub fn run() -> u8 needs { ui.WindowHost, HostPostSys, mudae_crop.os.Dialogs, mu
             if state.cancel_requested {
                 state.cancel_requested = false
                 cancel_import(mut state)
+                changed = true
+            }
+            if state.batch_cancel_requested {
+                state.batch_cancel_requested = false
+                let _ = cancel_batch_import(mut state)
                 changed = true
             }
             if state.upload_cancel_requested {

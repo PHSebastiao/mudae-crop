@@ -715,6 +715,8 @@ pub enum Key {
     ExportAllProgress,
     ExportAllCancel,
     ExportAllMissing,
+    // --- lote de importação (issue #56) ---
+    BatchCancelImports,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1429,5 +1431,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.ExportAllProgress)
     keys.push(Key.ExportAllCancel)
     keys.push(Key.ExportAllMissing)
+    // --- lote de importação (issue #56) ---
+    keys.push(Key.BatchCancelImports)
     keys
 }

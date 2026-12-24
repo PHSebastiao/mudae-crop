@@ -64,9 +64,13 @@ pub shareable service Runner {
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome
 }
 
-/// Diálogos do sistema. `None` quer dizer que a pessoa cancelou.
+/// Diálogos do sistema. `None`/`[]` quer dizer que a pessoa cancelou
+/// (`open_files` nunca devolve lista vazia: sem escolha é `None`).
 pub service Dialogs {
     fn open_file(title: str, filter_label: str, extensions: [str]) -> Option<str> fails { DialogError }
+    /// Seleção múltipla de uma vez (O1/O7, issue #56): vários arquivos na
+    /// mesma abertura do diálogo, na ordem escolhida.
+    fn open_files(title: str, filter_label: str, extensions: [str]) -> Option<Vec<str>> fails { DialogError }
     fn choose_folder(title: str) -> Option<str> fails { DialogError }
 }
 
@@ -110,12 +114,26 @@ pub extern service Native {
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_open_file"
 
+    fn dialog_open_files(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_files"
+
     fn dialog_open_file_portal(
         title: [u8],
         filter_label: [u8],
         extensions_nl: [u8],
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_open_file_portal"
+
+    fn dialog_open_files_portal(
+        title: [u8],
+        filter_label: [u8],
+        extensions_nl: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_open_files_portal"
 
     fn dialog_choose_folder_portal(
         title: [u8],
@@ -315,6 +333,8 @@ pub layer Runner.Live: Runner needs { std.sys.Process } {
 /// Resultado de uma tentativa de diálogo (nativo, portal ou reserva).
 pub enum PickResult {
     Picked { path: str }
+    /// Seleção múltipla (issue #56), na ordem escolhida; nunca vazia.
+    PickedMany { paths: Vec<str> }
     Cancelled
     Unsupported
     Failed { message: str }
@@ -328,7 +348,9 @@ pub enum PickResult {
 /// `Unsupported` sem spawnar nem abrir janela alguma.
 pub service NativeDialogs {
     fn open_file_native(title: str, filter_label: str, extensions: [str]) -> PickResult
+    fn open_files_native(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
+    fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn choose_folder_portal(title: str) -> PickResult
 }
 
@@ -350,6 +372,39 @@ priv fn decode_pick_buffer(raw: std.bytes.Bytes, rc: i32) -> PickResult {
     .Picked { path }
 }
 
+/// Linhas não vazias de um texto, já aparadas: os caminhos devolvidos
+/// pelos diálogos múltiplos (nativo e reservas) vêm um por linha.
+pub fn paths_from_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() > 0u64 { out.push(trimmed.clone()) }
+    }
+    out
+}
+
+/// Converte o retorno da ABI C dos diálogos múltiplos (caminhos separados
+/// por `\n`) no resultado da tentativa.
+priv fn decode_pick_buffer_many(raw: std.bytes.Bytes, rc: i32) -> PickResult {
+    if rc == -1 { return .Cancelled }
+    if rc == -2 { return .Unsupported }
+    if rc < 0 { return .Failed { message: "native file dialog failed ($rc)" } }
+    let len: u64 = rc.to_u64()
+    if len == 0u64 || len > DIALOG_PATH_CAP {
+        return .Failed { message: "native file dialog returned an invalid path length" }
+    }
+    let text: str = try {
+        std.bytes.Bytes.to_str_range(raw, 0u64, len)?
+    } catch {
+        std.Malformed { .. } => return .Failed { message: "native file dialog returned invalid UTF-8" }
+    }
+    let paths = paths_from_lines(text)
+    if paths.len() == 0u64 {
+        return .Failed { message: "native file dialog returned no paths" }
+    }
+    .PickedMany { paths }
+}
+
 priv fn native_open_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
     let encoded = encode_extensions(extensions)
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
@@ -366,6 +421,22 @@ priv fn portal_open_pick(title: str, filter_label: str, extensions: [str]) -> Pi
     decode_pick_buffer(raw, rc)
 }
 
+priv fn native_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+    let encoded = encode_extensions(extensions)
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.dialog_open_files(title, filter_label, encoded, mut dst)
+    decode_pick_buffer_many(raw, rc)
+}
+
+priv fn portal_open_many_pick(title: str, filter_label: str, extensions: [str]) -> PickResult needs { Native } {
+    let encoded = encode_extensions(extensions)
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.dialog_open_files_portal(title, filter_label, encoded, mut dst)
+    decode_pick_buffer_many(raw, rc)
+}
+
 priv fn portal_folder_pick(title: str) -> PickResult needs { Native } {
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
@@ -379,8 +450,16 @@ pub layer NativeDialogs.Live: NativeDialogs needs { Native } {
         native_open_pick(title, filter_label, extensions)
     }
 
+    fn open_files_native(title: str, filter_label: str, extensions: [str]) -> PickResult {
+        native_open_many_pick(title, filter_label, extensions)
+    }
+
     fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult {
         portal_open_pick(title, filter_label, extensions)
+    }
+
+    fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> PickResult {
+        portal_open_many_pick(title, filter_label, extensions)
     }
 
     fn choose_folder_portal(title: str) -> PickResult {
@@ -392,6 +471,22 @@ pub layer NativeDialogs.Live: NativeDialogs needs { Native } {
 pub fn zenity_open_args(title: str, filter_label: str, extensions: [str]) -> Vec<str> {
     let args: Vec<str> = []
     args.push("--file-selection")
+    args.push("--title=$title".clone())
+    if extensions.len() > 0u64 {
+        let patterns: str = extension_patterns(extensions)
+        args.push("--file-filter=$filter_label | $patterns".clone())
+    }
+    args
+}
+
+/// Argumentos do `zenity --file-selection` para vários arquivos de uma vez
+/// (issue #56): `--multiple` com separador de linha nova, para os caminhos
+/// voltarem um por linha.
+pub fn zenity_open_many_args(title: str, filter_label: str, extensions: [str]) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("--file-selection")
+    args.push("--multiple")
+    args.push("--separator=\n")
     args.push("--title=$title".clone())
     if extensions.len() > 0u64 {
         let patterns: str = extension_patterns(extensions)
@@ -471,6 +566,54 @@ priv fn runner_pick(outcome: CmdOutcome, helper: str) -> PickResult {
     }
 }
 
+/// Lê a saída de um reserva de seleção múltipla: como `runner_pick`, mas
+/// cada linha não vazia é um caminho escolhido.
+priv fn runner_pick_many(outcome: CmdOutcome, helper: str) -> PickResult {
+    if outcome.spawn_failed { return .Unsupported }
+    if outcome.code == 1i64 { return .Cancelled }
+    if outcome.code != 0i64 {
+        return .Failed { message: "$helper exited with code ${outcome.code}" }
+    }
+    let text: Option<str> = try {
+        .Some(std.text.from_utf8(outcome.stdout)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match text {
+        .Some(value) => {
+            let paths = paths_from_lines(value)
+            if paths.len() == 0u64 {
+                .Failed { message: "$helper returned no paths" }
+            } else {
+                .PickedMany { paths }
+            }
+        },
+        .None => .Failed { message: "$helper returned invalid UTF-8" },
+    }
+}
+
+/// Fecha a cadeia de diálogos múltiplos: escolha e cancelamento valem na
+/// hora; o resto segue a mesma regra de `finish_pick`.
+priv fn finish_pick_many(
+    move last: PickResult,
+    any_failed: bool,
+    move failure_message: str,
+) -> Option<Vec<str>> fails { DialogError } {
+    match last {
+        .PickedMany { paths } => .Some(paths),
+        .Picked { path } => .Some(one_arg(path)),
+        .Cancelled => .None,
+        .Unsupported => {
+            if any_failed {
+                fail .Failed { message: failure_message }
+            } else {
+                fail .Unsupported
+            }
+        },
+        .Failed { message } => fail .Failed { message },
+    }
+}
+
 /// Fecha a cadeia de diálogos: escolha e cancelamento valem na hora;
 /// `Unsupported`/`Failed` de uma tentativa passam para a próxima e, no
 /// fim, viram `Unsupported` (nada existe) ou `Failed` (algo falhou).
@@ -481,6 +624,15 @@ priv fn finish_pick(
 ) -> Option<str> fails { DialogError } {
     match last {
         .Picked { path } => .Some(path),
+        // Seleção múltipla numa abertura simples não acontece; se um dia
+        // acontecer, vale o primeiro caminho escolhido.
+        .PickedMany { paths } => {
+            if paths.len() > 0u64 {
+                .Some(paths[0u64].clone())
+            } else {
+                fail .Failed { message: "native file dialog returned no paths" }
+            }
+        },
         .Cancelled => .None,
         .Unsupported => {
             if any_failed {
@@ -534,13 +686,13 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
         let failure_message: str = ""
         let (native, failed1, msg1) = remember_failure(NativeDialogs.open_file_native(title, filter_label, extensions), any_failed, move failure_message)
         match native {
-            .Picked { .. } | .Cancelled => return finish_pick(move native, failed1, move msg1)?,
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move native, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}
         }
         let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.open_file_portal(title, filter_label, extensions) }
         let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
         match portal {
-            .Picked { .. } | .Cancelled => return finish_pick(move portal, failed2, move msg2)?,
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move portal, failed2, move msg2)?,
             .Unsupported | .Failed { .. } => {}
         }
         let (zenity, failed3, msg3) = remember_failure(
@@ -549,7 +701,7 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
             move msg2,
         )
         match zenity {
-            .Picked { .. } | .Cancelled => return finish_pick(move zenity, failed3, move msg3)?,
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move zenity, failed3, move msg3)?,
             .Unsupported | .Failed { .. } => {}
         }
         let (kdialog, failed4, msg4) = remember_failure(
@@ -560,13 +712,47 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
         finish_pick(move kdialog, failed4, move msg4)?
     }
 
+    /// Seleção múltipla (issue #56): mesma cadeia do `open_file`, com as
+    /// tentativas múltiplas; o `kdialog` não tem modo múltiplo na CLI e
+    /// entra como reserva de um caminho só (a lista nasce com ele).
+    fn open_files(title: str, filter_label: str, extensions: [str]) -> Option<Vec<str>> fails { DialogError } {
+        let any_failed = false
+        let failure_message: str = ""
+        let (native, failed1, msg1) = remember_failure(NativeDialogs.open_files_native(title, filter_label, extensions), any_failed, move failure_message)
+        match native {
+            .PickedMany { .. } | .Picked { .. } | .Cancelled => return finish_pick_many(move native, failed1, move msg1)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.open_files_portal(title, filter_label, extensions) }
+        let (portal, failed2, msg2) = remember_failure(portal_try, failed1, move msg1)
+        match portal {
+            .PickedMany { .. } | .Picked { .. } | .Cancelled => return finish_pick_many(move portal, failed2, move msg2)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (zenity, failed3, msg3) = remember_failure(
+            runner_pick_many(Runner.run("zenity", zenity_open_many_args(title, filter_label, extensions)), "zenity"),
+            failed2,
+            move msg2,
+        )
+        match zenity {
+            .PickedMany { .. } | .Picked { .. } | .Cancelled => return finish_pick_many(move zenity, failed3, move msg3)?,
+            .Unsupported | .Failed { .. } => {}
+        }
+        let (kdialog, failed4, msg4) = remember_failure(
+            runner_pick_many(Runner.run("kdialog", kdialog_open_args(filter_label, extensions)), "kdialog"),
+            failed3,
+            move msg3,
+        )
+        finish_pick_many(move kdialog, failed4, move msg4)?
+    }
+
     fn choose_folder(title: str) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
         let portal_try = if portal_disabled() { PickResult.Unsupported } else { NativeDialogs.choose_folder_portal(title) }
         let (portal, failed1, msg1) = remember_failure(portal_try, any_failed, move failure_message)
         match portal {
-            .Picked { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}
         }
         let (zenity, failed2, msg2) = remember_failure(
@@ -575,7 +761,7 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner, std.sys.Env } {
             move msg1,
         )
         match zenity {
-            .Picked { .. } | .Cancelled => return finish_pick(move zenity, failed2, move msg2)?,
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move zenity, failed2, move msg2)?,
             .Unsupported | .Failed { .. } => {}
         }
         let (kdialog, failed3, msg3) = remember_failure(

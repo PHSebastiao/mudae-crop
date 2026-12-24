@@ -4,7 +4,9 @@
 /// bloco/prancheta que ele precisa, sem pixels e sem estado de UI. Cada passo
 /// guarda o bloco e o `Doc` antes e depois (ausente de um lado em adicionar e
 /// remover); adicionar, remover, reordenar, substituir e aplicar a todos são um
-/// passo cada. Um gesto contínuo (`Drag`, `Wheel`, `Slider`) coalesce no passo
+/// passo cada, e um lote de importação (somando ou substituindo a prancheta
+/// inteira) é um passo só via `ReplaceBoard` (issue #56). Um gesto contínuo
+/// (`Drag`, `Wheel`, `Slider`) coalesce no passo
 /// aberto enquanto os eventos chegam dentro de `GESTURE_PAUSE_MS` (400 ms),
 /// com o relógio injetado em cada chamada para os testes não dependerem de
 /// `std.sys.Clock`.
@@ -101,13 +103,17 @@ pub struct BlockChange {
 /// A alteração de um passo. Adicionar e remover guardam o bloco com o `Doc`
 /// resultante/canônico; reordenar guarda o bloco (doc antes == depois);
 /// substituir guarda o bloco antigo e o novo; editar e aplicar a todos usam
-/// `BlockChange` com os dois Docs.
+/// `BlockChange` com os dois Docs. `ReplaceBoard` (issue #56) guarda a
+/// prancheta inteira dos dois lados: é o passo único de um lote importado
+/// somando (antes = prancheta sem o lote, depois = com ele) ou substituindo
+/// (antes = prancheta anterior inteira) — desfazer volta ao `before` inteiro.
 @derive(Eq)
 pub enum StepKind {
     Add { index: u64, tile: Tile }
     Remove { index: u64, tile: Tile }
     Reorder { from: u64, to: u64, tile: Tile }
     Replace { index: u64, before: Tile, after: Tile }
+    ReplaceBoard { before: Vec<Tile>, after: Vec<Tile> }
     ApplyAll { changes: Vec<BlockChange> }
     Edit { change: BlockChange }
 }
@@ -373,6 +379,14 @@ priv fn kind_sources(kind: StepKind) -> Vec<SourceId> {
             out.push(before.source)
             if after.source != before.source { out.push(after.source) }
         },
+        .ReplaceBoard { before, after } => {
+            for i in 0..before.len() {
+                push_unique_source(mut out, before[i].source)
+            }
+            for i in 0..after.len() {
+                push_unique_source(mut out, after[i].source)
+            }
+        },
         .ApplyAll { changes } => {
             for i in 0..changes.len() {
                 push_unique_source(mut out, changes[i].source)
@@ -480,6 +494,10 @@ priv fn apply_undo(mut board: Board, kind: StepKind) -> bool {
             board.tiles[at] = before.clone()
             true
         },
+        .ReplaceBoard { before, .. } => {
+            board.tiles = before.clone()
+            true
+        },
         .ApplyAll { changes } => {
             let i = changes.len()
             while i > 0u64 {
@@ -538,6 +556,10 @@ priv fn apply_redo(mut board: Board, kind: StepKind) -> bool {
                 .None => return false,
             } }
             board.tiles[at] = after.clone()
+            true
+        },
+        .ReplaceBoard { after, .. } => {
+            board.tiles = after.clone()
             true
         },
         .ApplyAll { changes } => {
@@ -654,6 +676,34 @@ pub fn History.replace<D: SourceDepot>(
     board.tiles[idx] = after.clone()
     history.push(move Step {
         kind: .Replace { index: idx, before, after: after.clone() },
+        at_ms: now_ms,
+        gesture: .None,
+    })
+    reconcile(board, history, mut depot)
+    .Changed
+}
+
+/// Troca a prancheta inteira por `after` num passo só (issue #56): importar
+/// em lote somando ou substituindo. O `before` guardado é a prancheta
+/// corrente inteira, então desfazer restaura a anterior por completo e
+/// refazer volta à nova. Nada muda quando os dois lados são a mesma lista.
+pub fn History.replace_board<D: SourceDepot>(
+    mut history: History,
+    mut board: Board,
+    mut depot: D,
+    after: Vec<Tile>,
+    now_ms: u64,
+) -> Outcome {
+    let before = board.tiles.clone()
+    if before == after { return .Nothing }
+    for i in 0..after.len() {
+        if !depot.ensure(after[i].source) {
+            return .MissingOrigin { source: after[i].source }
+        }
+    }
+    board.tiles = after.clone()
+    history.push(move Step {
+        kind: .ReplaceBoard { before, after: after.clone() },
         at_ms: now_ms,
         gesture: .None,
     })

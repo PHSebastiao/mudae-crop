@@ -711,5 +711,7 @@ priv fn es(key: Key) -> str {
         .ExportAllProgress => "{done} de {total} exportados ({percent}%)",
         .ExportAllCancel => "Cancelar exportación",
         .ExportAllMissing => "Faltaron: {names}",
+        // --- lote de importação (issue #56) ---
+        .BatchCancelImports => "Cancelar importaciones",
     }
 }
