@@ -5,9 +5,16 @@ name: Pacote Windows (issue #68)
 # cada variante, zip portátil e instalador NSIS:
 #   - basic: waifu2x, sem ffmpeg (origem de vídeo desligada);
 #   - full:  waifu2x + ffmpeg/ffprobe LGPL pinados por SHA-256.
-# Só workflow_dispatch, para não gerar pacote a cada push. Os artefatos
-# do run são a entrega desta issue (nenhum release é publicado aqui).
+# Os artefatos do run são a entrega desta issue (nenhum release é
+# publicado aqui).
 on:
+  # O dispatch manual exige o workflow na branch default; o push restrito
+  # à branch deste ticket permite disparar da própria branch (G1 fez o
+  # mesmo molde com blood-g1). Após o merge na blood-rewrite este push
+  # não dispara mais nada — volta a ser só dispatch manual.
+  push:
+    branches:
+      - blood-pkgwin
   workflow_dispatch:
     inputs:
       version:
