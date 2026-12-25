@@ -97,6 +97,16 @@ function New-Stage([string]$Variant) {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $stage 'mudae_crop.exe')
+    # O compilador gera subsistema de console, e o duplo clique abriria um
+    # terminal junto da janela. No pacote o exe vira app de janela
+    # (Subsystem 3 -> 2 no cabeçalho PE); a saída do CLI segue indo para
+    # pipe ou arquivo.
+    $exeOut = Join-Path $stage 'mudae_crop.exe'
+    $pe = [System.IO.File]::ReadAllBytes($exeOut)
+    $sub = [System.BitConverter]::ToInt32($pe, 60) + 24 + 68
+    if ($pe[$sub] -ne 3 -or $pe[$sub + 1] -ne 0) { throw "unexpected PE subsystem in $exeOut" }
+    $pe[$sub] = 2
+    [System.IO.File]::WriteAllBytes($exeOut, $pe)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mudae-crop.ico') -Destination $stage
 
     # waifu2x: executável, DLL do runtime OpenMP e as pastas de modelo no
@@ -180,7 +190,7 @@ de executá-los (valores em licenses/THIRD-PARTY-NOTICES.txt).
 "@
     Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encoding utf8
 
-    $exeSha = (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $exeSha = (Get-FileHash -LiteralPath (Join-Path $stage 'mudae_crop.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     $info = [ordered]@{
         product        = 'Mudae Crop'
         version        = $Version

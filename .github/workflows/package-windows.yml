@@ -161,8 +161,9 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $zipDir $rel))) { throw "basic zip missing $rel" }
           }
           if (Test-Path -LiteralPath (Join-Path $zipDir 'ffmpeg.exe')) { throw "basic zip must not carry ffmpeg.exe" }
-          & (Join-Path $zipDir 'mudae_crop.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw "extracted mudae_crop.exe --version failed" }
+          # App de janela: sem o pipe o PowerShell não espera o fim dele.
+          $v = (& (Join-Path $zipDir 'mudae_crop.exe') --version | Out-String).Trim()
+          if ($v -ne "mudae_crop $env:PACKAGE_VERSION" -or $LASTEXITCODE -ne 0) { throw "extracted mudae_crop.exe --version failed" }
           # instalador full: instala silencioso, confere o ffmpeg pinado no
           # disco, roda o exe e desinstala silencioso
           $setup = Join-Path $out "mudae_crop-$env:PACKAGE_VERSION-windows-full-setup.exe"
@@ -173,8 +174,8 @@ jobs:
           foreach ($rel in @('mudae_crop.exe', 'ffmpeg.exe', 'ffprobe.exe', 'waifu2x-ncnn-vulkan.exe', 'uninstall.exe')) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $rel))) { throw "installed tree missing $rel" }
           }
-          & (Join-Path $installDir 'mudae_crop.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw "installed mudae_crop.exe --version failed" }
+          $v = (& (Join-Path $installDir 'mudae_crop.exe') --version | Out-String).Trim()
+          if ($v -ne "mudae_crop $env:PACKAGE_VERSION" -or $LASTEXITCODE -ne 0) { throw "installed mudae_crop.exe --version failed" }
           $up = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($up.ExitCode -ne 0) { throw "uninstaller exited with $($up.ExitCode)" }
           if (Test-Path -LiteralPath $installDir) { throw "install dir remained after uninstall" }
