@@ -1,0 +1,510 @@
+/// Testes do tour (issue #87) sem janela: alvo e cartão de cada passo nas
+/// duas janelas de referência, virada do básico para o do editor, "já visto"
+/// separado, teclado, foco, passo interativo, movimento e redimensionar.
+namespace mudae_crop.tour_tests
+
+const SIZES: [(f32, f32); 2] = [(960.0, 640.0), (1200.0, 800.0)]
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+/// Uma prancheta com `count` imagens prontas, na janela dada.
+priv fn board_of(count: u64, locale: mudae_crop.i18n.Locale, vw: f32, vh: f32) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(locale)
+    s.viewport_w = vw
+    s.viewport_h = vh
+    for i in 0..count { add_image(mut s, i) }
+    if count > 0u64 { mudae_crop.app.fit_board(mut s) }
+    s
+}
+
+priv fn add_image(mut s: mudae_crop.app.State, i: u64) {
+    let generation = mudae_crop.app.begin_import_path(mut s, "/fotos/carta-${i}.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, .Done {
+        generation,
+        kind: .Png,
+        src_w: 450u32,
+        src_h: 700u32,
+        preview_w: 270u32,
+        preview_h: 420u32,
+        pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
+        source_pixels: Vec.filled(64u64, 200u8),
+    })
+}
+
+/// Um giro do laço da janela: desenha e mede, até assentar.
+priv fn settle(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State) {
+    let turns: u64 = 0u64
+    while turns < 12u64 {
+        step(mut w, s)
+        if !mudae_crop.app.sync_tour(mut s, mut w) { return }
+        turns += 1u64
+    }
+    assert false
+}
+
+priv fn step(mut w: ui.Scene<mudae_crop.app.Msg>, s: mudae_crop.app.State) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+}
+
+priv fn scene(vw: f32, vh: f32) -> ui.Scene<mudae_crop.app.Msg> {
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+    w.prefer(.Instant)
+    w
+}
+
+priv fn press(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, .Key { key, mods }, mudae_crop.app.draw, mudae_crop.app.on)
+    settle(mut w, mut s)
+}
+
+priv fn click(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, at: ui.Rect) {
+    let x = at.x + at.w * 0.5
+    let y = at.y + at.h * 0.5
+    w.input_with(mut s, .Move { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    settle(mut w, mut s)
+}
+
+priv fn rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
+    match ui.Scene.rect_of(w, id) {
+        .Some(at) => at,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+priv fn body() -> ui.Id { ui.key("root").child("root-body") }
+priv fn topbar() -> ui.Id { body().child("topbar") }
+priv fn stage() -> ui.Id { body().child("stage-all").child("stage") }
+priv fn action(name: str) -> ui.Id { mudae_crop.app.tour_card_id().child("tour-actions").child(name) }
+
+/// Os elementos que o holofote tem de cobrir em cada passo, na ordem do
+/// roteiro. Lista vazia é passo centrado.
+priv fn expected(editor: bool, at: u64) -> Vec<ui.Id> {
+    let left = stage().child("left-panel")
+    if !editor {
+        return match at {
+            1u64 => [topbar().child("path"), mudae_crop.app.top_button_id("open-path")],
+            2u64 => [stage().child("stage-center").child("stage-stack").child("board").child("empty").child("empty-card").child("empty-frame")],
+            3u64 => [mudae_crop.app.top_button_id("top-shortcuts")],
+            4u64 => [mudae_crop.app.top_button_id("top-settings")],
+            _ => [],
+        }
+    }
+    match at {
+        1u64 => [left.child("left-ratio-row").child("left-ratio-btn-box").child("left-ratio-btn"), left.child("left-ratio-row").child("left-invert-ratio-btn-box").child("left-invert-ratio-btn")],
+        2u64 => [left.child("left-scale-row-ab"), left.child("left-scale-row-cd"), left.child("left-sharp-row")],
+        3u64 => [stage().child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-stage-frame")],
+        4u64 => [stage().child("output-panel")],
+        5u64 => [body().child("panels").child("border-bar")],
+        6u64 => [mudae_crop.app.top_button_id("top-settings")],
+        _ => [],
+    }
+}
+
+priv fn covers(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.right() <= outer.right() + 0.5 && inner.bottom() <= outer.bottom() + 0.5
+}
+
+priv fn apart(a: ui.Rect, b: ui.Rect) -> bool {
+    a.right() <= b.x + 0.5 || b.right() <= a.x + 0.5 || a.bottom() <= b.y + 0.5 || b.bottom() <= a.y + 0.5
+}
+
+/// Percorre um roteiro inteiro e acumula o que estiver errado.
+priv fn walk(editor: bool, locale: mudae_crop.i18n.Locale, vw: f32, vh: f32) -> str {
+    let out: str = ""
+    let s = board_of(if editor { 1u64 } else { 0u64 }, locale, vw, vh)
+    let w = scene(vw, vh)
+    settle(mut w, mut s)
+    send(mut s, .OpenTour)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    let window = ui.Rect.new(0.0, 0.0, vw, vh)
+    let total = mudae_crop.app.tour_total(s)
+    for i in 0..total {
+        let name = "[${editor} ${vw}x${vh} ${mudae_crop.i18n.Locale.tag(locale)} passo ${i}]"
+        if s.tour_step != i { out.push("$name passo errado ${s.tour_step}; ") }
+        let card = rect(w, mudae_crop.app.tour_card_id())
+        if !covers(window.inset(mudae_crop.app.TOUR_MARGIN), card) { out.push("$name cartão fora ${card.x},${card.y} ${card.w}x${card.h}; ") }
+        for id in mudae_crop.app.tour_ring(s) {
+            let inside = covers(card, rect(w, id)) || (mudae_crop.app.tour_interactive(s) && w.control(id) is .Some(_))
+            if !inside { out.push("$name controle fora do cartão; ") }
+        }
+        let want = expected(editor, i)
+        match s.tour.place {
+            .Some(place) => {
+                if want.is_empty() {
+                    if place.hole.w > 0.0 { out.push("$name devia ser centrado; ") }
+                    let off = (card.x + card.w * 0.5 - vw * 0.5).abs() + (card.y + card.h * 0.5 - vh * 0.5).abs()
+                    if off > 1.0 { out.push("$name fora do centro; ") }
+                } else {
+                    if !covers(window, place.hole) { out.push("$name holofote fora; ") }
+                    if !apart(card, place.hole) { out.push("$name cartão ${card.x},${card.y} ${card.w}x${card.h} cobre ${place.hole.x},${place.hole.y} ${place.hole.w}x${place.hole.h}; ") }
+                    for id in want {
+                        // O contorno para a 2 pt da borda da janela.
+                        let at = rect(w, id)
+                        if !covers(place.hole.inset(-2.0), at) { out.push("$name alvo ${at.x},${at.y} ${at.w}x${at.h} fora do holofote ${place.hole.x},${place.hole.y} ${place.hole.w}x${place.hole.h}; ") }
+                    }
+                }
+            },
+            .None => out.push("$name sem medida; "),
+        }
+        send(mut s, .TourNext)
+        ui.Scene.invalidate(mut w)
+        settle(mut w, mut s)
+    }
+    if s.tour_open { out.push("[${editor}] não terminou; ") }
+    out
+}
+
+test "cada passo dos dois tours destaca o alvo certo, com o cartão ao lado e na janela" {
+    let locales: [mudae_crop.i18n.Locale; 2] = [.PtBr, .Ru]
+    let out: str = ""
+    for l in 0..locales.len() {
+        for i in 0..SIZES.len() {
+            let (vw, vh) = SIZES[i]
+            out.push(walk(false, locales[l], vw, vh))
+            out.push(walk(true, locales[l], vw, vh))
+        }
+    }
+    assert out == ""
+}
+
+test "o cartão troca de lado quando não cabe e nunca sai da janela" {
+    // Alvo no canto de cima: cabe embaixo, deslizando para dentro.
+    let (x, y) = mudae_crop.app.tour_card_at(ui.Rect.new(900.0, 4.0, 50.0, 42.0), .Below, 320.0, 200.0, 960.0, 640.0)
+    assert x == 960.0 - 12.0 - 320.0
+    assert y == 46.0 + 14.0
+    // Embaixo não cabe: vai para cima.
+    let (_, y2) = mudae_crop.app.tour_card_at(ui.Rect.new(400.0, 580.0, 100.0, 50.0), .Below, 320.0, 200.0, 960.0, 640.0)
+    assert y2 == 580.0 - 14.0 - 200.0
+    // Alvo do tamanho da janela: preso à margem.
+    let (x3, y3) = mudae_crop.app.tour_card_at(ui.Rect.new(2.0, 2.0, 956.0, 636.0), .Right, 320.0, 200.0, 960.0, 640.0)
+    assert x3 >= 12.0 && x3 + 320.0 <= 948.0 && y3 >= 12.0 && y3 + 200.0 <= 628.0
+}
+
+test "o primeiro lançamento abre o básico depois da espera, uma vez" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    mudae_crop.app.apply_startup_settings(mut s, mudae_crop.core.Settings.default())
+    assert !s.tour_open
+    assert !mudae_crop.app.tour_tick(mut s, 1000u64)
+    // O laço acorda no vencimento, não na espera longa.
+    assert mudae_crop.app.tour_wait_ms(s, 1000u64, 60000u64) == 900u64
+    assert !mudae_crop.app.tour_tick(mut s, 1899u64)
+    assert mudae_crop.app.tour_tick(mut s, 1900u64)
+    assert s.tour_open && !s.tour.editor && s.tour_step == 0u64
+    send(mut s, .TourSkip)
+    assert s.core_settings.tour_seen && !s.core_settings.editor_tour_seen
+    assert s.settings_save_requested
+    assert !mudae_crop.app.tour_tick(mut s, 9000u64)
+    assert !mudae_crop.app.tour_tick(mut s, 99000u64)
+    assert !s.tour_open
+}
+
+test "com um painel aberto o tour espera" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    send(mut s, .OpenSettings)
+    assert !mudae_crop.app.tour_tick(mut s, 1000u64)
+    assert !mudae_crop.app.tour_tick(mut s, 5000u64)
+    assert !s.tour_open
+    send(mut s, .CloseSettings)
+    assert !mudae_crop.app.tour_tick(mut s, 6000u64)
+    assert mudae_crop.app.tour_tick(mut s, 6900u64)
+    assert s.tour_open
+}
+
+test "a imagem que carrega no meio do básico vira o tour do editor" {
+    let from: [(u64, u64); 5] = [(0u64, 1u64), (1u64, 1u64), (2u64, 2u64), (3u64, 2u64), (5u64, 2u64)]
+    for i in 0..from.len() {
+        let (before, after) = from[i]
+        let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+        send(mut s, .OpenTour)
+        s.tour_step = before
+        assert !mudae_crop.app.tour_tick(mut s, 1u64)
+        add_image(mut s, 0u64)
+        assert mudae_crop.app.tour_tick(mut s, 2u64)
+        assert s.tour_open && s.tour.editor && s.tour_step == after
+        // Concluir o do editor vale pelos dois.
+        send(mut s, .TourSkip)
+        assert s.core_settings.tour_seen && s.core_settings.editor_tour_seen
+    }
+}
+
+test "quem já viu o básico recebe o do editor na primeira imagem, uma única vez" {
+    // Um settings.json antigo, sem o campo do editor.
+    let old = mudae_crop.core.parse_settings("{\"version\":1,\"tourSeen\":true}")
+    assert old.tour_seen && !old.editor_tour_seen
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    mudae_crop.app.apply_startup_settings(mut s, old)
+    assert !mudae_crop.app.tour_tick(mut s, 1000u64)
+    assert !mudae_crop.app.tour_tick(mut s, 9000u64)
+    assert !s.tour_open
+    add_image(mut s, 0u64)
+    assert !mudae_crop.app.tour_tick(mut s, 10000u64)
+    assert mudae_crop.app.tour_tick(mut s, 10600u64)
+    // Sem repetir as boas-vindas.
+    assert s.tour_open && s.tour.editor && s.tour_step == 1u64
+    send(mut s, .TourSkip)
+    let saved = mudae_crop.core.parse_settings(mudae_crop.core.encode_settings(s.core_settings.clone()))
+    assert saved.tour_seen && saved.editor_tour_seen
+    add_image(mut s, 1u64)
+    assert !mudae_crop.app.tour_tick(mut s, 20000u64)
+    assert !mudae_crop.app.tour_tick(mut s, 30000u64)
+    assert !s.tour_open
+}
+
+test "ver de novo abre o roteiro que serve à tela" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    send(mut s, .OpenSettings)
+    send(mut s, .OpenTour)
+    assert s.tour_open && !s.tour.editor && !s.settings_open
+    let s2 = board_of(1u64, .PtBr, 1200.0, 800.0)
+    send(mut s2, .OpenTour)
+    assert s2.tour_open && s2.tour.editor && s2.tour_step == 0u64
+}
+
+test "setas, Enter e Esc são do tour; os atalhos do editor não passam" {
+    let s = board_of(1u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    settle(mut w, mut s)
+    send(mut s, .OpenTour)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    assert ui.Scene.focused(w) == action("tour-next")
+    press(mut w, mut s, .Right, ui.Mods {})
+    assert s.tour_step == 1u64
+    press(mut w, mut s, .Enter, ui.Mods {})
+    assert s.tour_step == 2u64
+    press(mut w, mut s, .Left, ui.Mods {})
+    assert s.tour_step == 1u64
+    // Nada disto chega ao editor.
+    press(mut w, mut s, .Delete, ui.Mods {})
+    assert s.tiles.len() == 1u64
+    press(mut w, mut s, .Char { ch: 63u32 }, ui.Mods {})
+    assert !s.shortcuts_open
+    press(mut w, mut s, .Char { ch: 44u32 }, ui.Mods { cmd: true })
+    assert !s.settings_open
+    press(mut w, mut s, .Char { ch: 115u32 }, ui.Mods { cmd: true })
+    assert !s.export_requested
+    press(mut w, mut s, .Char { ch: 118u32 }, ui.Mods { cmd: true })
+    assert !s.paste_requested
+    press(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.tour_open && s.core_settings.editor_tour_seen
+    // Fechado, tudo volta a valer.
+    press(mut w, mut s, .Char { ch: 63u32 }, ui.Mods {})
+    assert s.shortcuts_open
+}
+
+test "Tab circula no cartão, Enter aciona o botão em foco" {
+    let s = board_of(1u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    settle(mut w, mut s)
+    send(mut s, .OpenTour)
+    send(mut s, .TourNext)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    let ring = mudae_crop.app.tour_ring(s)
+    assert ring.len() == 3u64
+    for i in 0..4u64 {
+        press(mut w, mut s, .Tab, ui.Mods {})
+        assert ui.Scene.focused(w) == ring[i % 3u64]
+    }
+    press(mut w, mut s, .Tab, ui.Mods { shift: true })
+    assert ui.Scene.focused(w) == ring[2u64]
+    press(mut w, mut s, .Tab, ui.Mods { shift: true })
+    assert ui.Scene.focused(w) == action("tour-back")
+    // Enter no Voltar volta; o botão some no primeiro passo e o foco vai
+    // para Avançar.
+    press(mut w, mut s, .Enter, ui.Mods {})
+    assert s.tour_step == 0u64
+    assert ui.Scene.focused(w) == action("tour-next")
+}
+
+test "ao fechar, o foco volta para onde estava antes do tour" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    settle(mut w, mut s)
+    // Aberto pelas Configurações: volta para quem as abriu.
+    click(mut w, mut s, rect(w, mudae_crop.app.top_button_id("top-settings")))
+    assert s.settings_open
+    let replay = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-replay-tour")
+    click(mut w, mut s, rect(w, replay))
+    assert s.tour_open && !s.settings_open
+    assert ui.Scene.focused(w) == action("tour-next")
+    press(mut w, mut s, .Escape, ui.Mods {})
+    assert !s.tour_open
+    assert ui.Scene.focused(w) == mudae_crop.app.top_button_id("top-settings")
+}
+
+test "no passo da origem o alvo funciona e o resto da tela não" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    settle(mut w, mut s)
+    send(mut s, .OpenTour)
+    send(mut s, .TourNext)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    let path = topbar().child("path")
+    click(mut w, mut s, rect(w, path))
+    assert ui.Scene.focused(w) == path
+    assert s.tour_open && s.tour_step == 1u64
+    press(mut w, mut s, .Char { ch: 97u32 }, ui.Mods {})
+    press(mut w, mut s, .Char { ch: 98u32 }, ui.Mods {})
+    assert s.path_text == "ab"
+    // As setas andam no texto e o Enter abre o caminho.
+    press(mut w, mut s, .Left, ui.Mods {})
+    press(mut w, mut s, .Right, ui.Mods {})
+    assert s.tour_step == 1u64
+    press(mut w, mut s, .Enter, ui.Mods {})
+    assert s.path_submit_requested && s.tour_step == 1u64
+    s.path_submit_requested = false
+    click(mut w, mut s, rect(w, mudae_crop.app.top_button_id("open-path")))
+    assert s.path_submit_requested && s.tour_open
+    press(mut w, mut s, .Char { ch: 118u32 }, ui.Mods { cmd: true })
+    assert s.paste_requested
+    // Fora do holofote nada responde.
+    click(mut w, mut s, rect(w, mudae_crop.app.top_button_id("top-settings")))
+    assert !s.settings_open
+    s.open_requested = false
+    click(mut w, mut s, rect(w, stage().child("stage-center").child("stage-stack").child("board").child("empty").child("empty-card").child("empty-frame")))
+    assert !s.open_requested && s.tour_step == 1u64
+    // O cartão continua valendo.
+    click(mut w, mut s, rect(w, action("tour-next")))
+    assert s.tour_step == 2u64
+    // E no passo seguinte o campo já não aceita clique.
+    click(mut w, mut s, rect(w, path))
+    assert ui.Scene.focused(w) == action("tour-next")
+}
+
+test "os botões da janela respondem com o tour aberto" {
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    s.window_chrome = true
+    let w = scene(1200.0, 800.0)
+    send(mut s, .OpenTour)
+    settle(mut w, mut s)
+    click(mut w, mut s, rect(w, ui.key("root").child("caption-layer").child("caption-min-box").child("caption-min")))
+    assert s.window_cmd is .Some(_)
+}
+
+test "o holofote desliza; com movimento reduzido troca na hora" {
+    let prefs: [ui.MotionPref; 2] = [.Full, .Reduced]
+    for i in 0..prefs.len() {
+        let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+        let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+        w.prefer(prefs[i])
+        send(mut s, .OpenTour)
+        settle(mut w, mut s)
+        let before = rect(w, mudae_crop.app.tour_card_id())
+        send(mut s, .TourNext)
+        ui.Scene.invalidate(mut w)
+        step(mut w, s)
+        assert mudae_crop.app.sync_tour(mut s, mut w)
+        step(mut w, s)
+        let .Some(place) = s.tour.place else {
+            assert false
+            return
+        }
+        let now = rect(w, mudae_crop.app.tour_card_id())
+        assert (place.card_y - before.y).abs() > 50.0
+        if i == 0u64 {
+            // Ainda no caminho.
+            assert (now.y - place.card_y).abs() > 1.0
+        } else {
+            assert (now.y - place.card_y).abs() < 0.5
+        }
+    }
+}
+
+test "redimensionar no meio reposiciona, e a coluna recolhida volta como estava" {
+    let s = board_of(1u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    send(mut s, .OpenTour)
+    s.tour_step = 2u64
+    settle(mut w, mut s)
+    let .Some(wide) = s.tour.place else {
+        assert false
+        return
+    }
+    s.viewport_w = 960.0
+    s.viewport_h = 640.0
+    w.input_with(mut s, .Resize { width: 960.0, height: 640.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    // Estreita, a coluna vive recolhida: o tour a abre.
+    assert mudae_crop.app.tour_tick(mut s, 1u64)
+    assert s.left_open
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    let .Some(narrow) = s.tour.place else {
+        assert false
+        return
+    }
+    assert narrow.hole.x != wide.hole.x
+    let card = rect(w, mudae_crop.app.tour_card_id())
+    assert covers(ui.Rect.new(0.0, 0.0, 960.0, 640.0), card) && apart(card, narrow.hole)
+    assert covers(narrow.hole, rect(w, stage().child("left-panel").child("left-sharp-row")))
+    send(mut s, .TourNext)
+    assert !s.left_open
+    // Quem já a tinha aberta não a perde.
+    s.left_open = true
+    send(mut s, .TourBack)
+    send(mut s, .TourSkip)
+    assert s.left_open
+}
+
+test "o alvo rolado para fora é trazido à vista" {
+    // Janela bem baixa: os ajustes ficam abaixo da dobra da coluna.
+    let s = board_of(1u64, .PtBr, 1200.0, 330.0)
+    let w = scene(1200.0, 330.0)
+    settle(mut w, mut s)
+    let row = stage().child("left-panel").child("left-sharp-row")
+    let panel = rect(w, stage().child("left-panel"))
+    let before = rect(w, row)
+    assert before.bottom() > panel.bottom()
+    send(mut s, .OpenTour)
+    s.tour_step = 2u64
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    assert rect(w, row).y < before.y
+}
+
+test "sem alvo na tela o cartão fica no centro" {
+    // Roteiro do editor sem prancheta (a imagem foi embora no meio).
+    let s = board_of(0u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    send(mut s, .OpenTour)
+    s.tour.editor = true
+    s.tour_step = 4u64
+    settle(mut w, mut s)
+    let card = rect(w, mudae_crop.app.tour_card_id())
+    assert (card.x + card.w * 0.5 - 600.0).abs() < 1.0 && (card.y + card.h * 0.5 - 400.0).abs() < 1.0
+}
+
+test "fechado, o tour não desenha nem pede quadro" {
+    let s = board_of(1u64, .PtBr, 1200.0, 800.0)
+    let w = scene(1200.0, 800.0)
+    settle(mut w, mut s)
+    let nodes = w.slab.v.decl.id.len()
+    let paints = w.slab.v.decl.paints.len()
+    let springs = w.slab.v.springs.items.len()
+    send(mut s, .OpenTour)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    assert w.slab.v.decl.id.len() > nodes
+    send(mut s, .TourSkip)
+    ui.Scene.invalidate(mut w)
+    settle(mut w, mut s)
+    assert ui.Scene.rect_of(w, ui.key("root").child("tour-overlay")) is .None
+    assert w.slab.v.decl.id.len() == nodes
+    assert w.slab.v.decl.paints.len() == paints
+    assert w.slab.v.springs.items.len() == springs
+    // Uma volta do laço sem nada novo não redesenha.
+    assert !mudae_crop.app.sync_tour(mut s, mut w)
+    let sh = ui.FakeShell {}
+    assert w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw) is ui.engine.FrameKind.Idle
+    assert mudae_crop.app.tour_wait_ms(s, 5u64, 60000u64) == 60000u64
+}

@@ -103,63 +103,6 @@ test "idioma, movimento e tour visto sobrevivem ao settings.json" {
     assert parsed.tour_seen
 }
 
-test "primeiro lançamento abre o tour; quem já viu não recebe de novo" {
-    let s = mudae_crop.app.State.new(.PtBr)
-    assert !s.tour_open
-    mudae_crop.app.apply_startup_settings(mut s, mudae_crop.core.Settings.default())
-    assert s.tour_open
-    assert s.tour_step == 0u64
-    // Boas-vindas não tem alvo: cartão centrado.
-    assert mudae_crop.app.tour_target(s) is .None
-    assert mudae_crop.app.tour_title(s) == "Bem-vindo ao Mudae Crop"
-
-    let seen = mudae_crop.app.State.new(.PtBr)
-    let settings = mudae_crop.core.Settings.default()
-    settings.tour_seen = true
-    settings.reduced_motion = true
-    mudae_crop.app.apply_startup_settings(mut seen, settings)
-    assert !seen.tour_open
-    assert seen.reduced_motion
-    assert mudae_crop.app.motion_pref(seen) is .Reduced
-}
-
-test "o tour avança pelos elementos reais, volta, pula e conclui marcando o visto" {
-    let s = mudae_crop.app.State.new(.PtBr)
-    // Voltar fechado não faz nada.
-    send(mut s, .TourBack)
-    assert !s.tour_open
-    send(mut s, .OpenTour)
-    assert s.tour_step == 0u64
-    send(mut s, .TourBack)
-    assert s.tour_step == 0u64
-    send(mut s, .TourNext)
-    assert s.tour_step == 1u64
-    assert mudae_crop.app.tour_target(s) == .Some("path")
-    send(mut s, .TourNext)
-    // Tela vazia: o alvo é o botão Abrir da tela vazia.
-    assert mudae_crop.app.tour_target(s) == .Some("open")
-    send(mut s, .TourNext)
-    assert mudae_crop.app.tour_target(s) == .Some("empty-frame")
-    send(mut s, .TourBack)
-    assert s.tour_step == 2u64
-    // Pular fecha e marca o visto, pedindo gravação.
-    send(mut s, .TourSkip)
-    assert !s.tour_open
-    assert s.core_settings.tour_seen
-    assert s.settings_save_requested
-
-    // Concluir pelo último passo também marca.
-    let s2 = mudae_crop.app.State.new(.PtBr)
-    send(mut s2, .OpenTour)
-    let i: u64 = 0u64
-    while i < mudae_crop.app.TOUR_STEPS {
-        send(mut s2, .TourNext)
-        i += 1u64
-    }
-    assert !s2.tour_open
-    assert s2.core_settings.tour_seen
-}
-
 test "os painéis desenham no harness: configurações, atalhos e cartão do tour" {
     let s = mudae_crop.app.State.new(.PtBr)
     send(mut s, .OpenSettings)
@@ -193,6 +136,6 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
         let sh = ui.FakeShell {}
         let _ = w3.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card")) is .Some(_)
-    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
+    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card-at").child("tour-card")) is .Some(_)
+    assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card-at").child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
 }

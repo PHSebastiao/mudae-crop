@@ -1,4 +1,4 @@
-/// Configurações, lista de atalhos e tour de boas-vindas (spec §12/S2,
+/// Configurações e lista de atalhos (spec §12/S2,
 /// issue #65).
 ///
 /// A tela de Configurações (Ctrl+vírgula) troca o idioma ao vivo pelo framework
@@ -8,14 +8,9 @@
 /// grava o `settings.json` pelo caminho resolvido aqui. A lista de atalhos
 /// (`?`) mostra só o que existe hoje — divergências da tabela antiga da spec
 /// (exportar tudo, enviar tudo, proporções 1/2, duplo clique)
-/// ficaram de fora por não terem ligação na tela. O tour abre na primeira
-/// abertura (`tour_seen` falso), avança/pula pelos elementos reais da tela
-/// nova e reabre pelo botão "Ver o tour novamente" das Configurações e da
-/// lista de atalhos; pular ou concluir marca o "já viu".
+/// ficaram de fora por não terem ligação na tela. O tour mora em
+/// `tour.blood` e reabre pelo botão "Ver o tour novamente" daqui.
 namespace mudae_crop.app
-
-/// Quantidade de passos do tour de boas-vindas.
-pub const TOUR_STEPS: u64 = 7u64
 
 /// Caminho do `settings.json`: mesmo molde da pasta do token (issue #62) —
 /// `$HOME/.config/mudae-crop/`; sem casa legível, um nome puro na pasta
@@ -126,16 +121,12 @@ pub fn persist_output_history_file(path: str, history: mudae_crop.core.OutputHis
     }
 }
 
-/// Aplica as configurações carregadas na abertura: espelha no estado, liga o
-/// movimento reduzido e abre o tour no primeiro lançamento (`tour_seen`
-/// falso), como manda a S2.
+/// Aplica as configurações carregadas na abertura: espelha no estado e liga o
+/// movimento reduzido. O tour do primeiro lançamento abre pouco depois, em
+/// `tour_tick`.
 pub fn apply_startup_settings(mut s: State, settings: mudae_crop.core.Settings) {
     s.reduced_motion = settings.reduced_motion
     s.core_settings = settings.clone()
-    if !settings.tour_seen {
-        s.tour_open = true
-        s.tour_step = 0u64
-    }
 }
 
 /// A preferência de movimento que a cena segue: reduzido quando o usuário
@@ -268,114 +259,6 @@ pub fn close_top_overlay(mut s: State) {
         tour_skip(mut s)
     } else {
         escape_tile(mut s)
-    }
-}
-
-/// (Re)abre o tour do começo, pela ajuda.
-pub fn open_tour(mut s: State) {
-    s.tour_open = true
-    s.tour_step = 0u64
-    s.settings_open = false
-    s.shortcuts_open = false
-    s.history_open = false
-    s.history_clear_confirm = false
-}
-
-/// Avança um passo; no último, conclui o tour marcando o "já viu".
-pub fn tour_next(mut s: State) {
-    if !s.tour_open { return }
-    if s.tour_step + 1u64 >= TOUR_STEPS {
-        finish_tour(mut s)
-    } else {
-        s.tour_step += 1u64
-    }
-}
-
-/// Volta um passo (no primeiro, fica).
-pub fn tour_back(mut s: State) {
-    if s.tour_open && s.tour_step > 0u64 {
-        s.tour_step -= 1u64
-    }
-}
-
-/// Pula o tour: fecha e marca o "já viu" para não reabrir sozinho.
-pub fn tour_skip(mut s: State) {
-    finish_tour(mut s)
-}
-
-priv fn finish_tour(mut s: State) {
-    s.tour_open = false
-    s.tour_step = 0u64
-    if !s.core_settings.tour_seen {
-        s.core_settings.tour_seen = true
-        s.settings_save_requested = true
-    }
-}
-
-/// O elemento real que o passo do tour aponta, quando ele está na tela
-/// corrente; `None` pede o cartão centrado (boas-vindas e conclusão).
-pub fn tour_target(s: State) -> Option<str> {
-    if !s.tour_open {
-        return .None
-    }
-    match s.tour_step {
-        1u64 => .Some("path"),
-        2u64 => {
-            if s.tiles.is_empty() {
-                .Some("open")
-            } else {
-                .Some("open-path")
-            }
-        },
-        3u64 => {
-            if s.tiles.is_empty() {
-                .Some("empty-frame")
-            } else {
-                .Some("board")
-            }
-        },
-        4u64 => .Some("top-shortcuts"),
-        5u64 => .Some("top-settings"),
-        _ => .None,
-    }
-}
-
-/// Título do passo corrente do tour.
-pub fn tour_title(s: State) -> str {
-    match s.tour_step {
-        1u64 => s.i18n.text(.TourPathTitle),
-        2u64 => s.i18n.text(.TourSourceTitle),
-        3u64 => s.i18n.text(.TourBoardTitle),
-        4u64 => s.i18n.text(.TourShortcutsTitle),
-        5u64 => s.i18n.text(.TourSettingsTitle),
-        6u64 => s.i18n.text(.TourFinishTitle),
-        _ => s.i18n.text(.TourWelcomeTitle),
-    }
-}
-
-/// Corpo do passo corrente do tour. Boas-vindas e conclusão juntam as duas
-/// metades que o catálogo já trazia separadas.
-pub fn tour_body(s: State) -> str {
-    match s.tour_step {
-        0u64 => {
-            let body: str = s.i18n.text(.TourWelcomeBody)
-            body.push(" ")
-            body.push(s.i18n.text(.TourWelcomeEnd))
-            body
-        },
-        1u64 => s.i18n.text(.TourPathBody),
-        2u64 => s.i18n.text(.TourSourceBody),
-        3u64 => s.i18n.text(.TourBoardBody),
-        4u64 => s.i18n.text(.TourShortcutsBody),
-        5u64 => s.i18n.text(.TourSettingsBody),
-        6u64 => {
-            let body: str = s.i18n.text(.TourFinishBody)
-            body.push(" ")
-            body.push(s.i18n.text(.TourSettingsLink))
-            body.push(".")
-            body
-        },
-        _ => s.i18n.text(.TourWelcomeBody),
     }
 }
 
@@ -608,47 +491,6 @@ pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
                     shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), body_style)
                 }
             }
-        }
-    }
-}
-
-/// Cartão do tour: título e corpo do passo, progresso, Voltar/Avançar (ou
-/// Concluir no último) e Pular. Com alvo na tela, o cartão fica no fim da
-/// tela apontando o passo; sem alvo, é o cartão centrado da boas-vinda.
-pub fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
-    let (_, body_style, meta_style, _) = help_panel_styles(mut v)
-    let title_style = v.style(ui.Style {
-        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
-        color: .Some(mudae_crop.theme.text())
-    })
-    let card_style = overlay_card_style(mut v)
-    let skip_style = tone_style(mut v, .Ghost, .Center, 12.0, 12.0, false)
-    let back_style = tone_style(mut v, if s.tour_step == 0u64 { .Off } else { .Soft }, .Center, 12.0, 12.0, false)
-    let next_style = tone_style(mut v, .Selected, .Center, 16.0, 16.0, false)
-    let progress = s.i18n.render(
-        mudae_crop.i18n.TextRef.new(.TourProgress)
-            .uint("step", s.tour_step + 1u64)
-            .uint("total", TOUR_STEPS),
-    )
-    let next_label = if s.tour_step + 1u64 >= TOUR_STEPS { s.i18n.text(.TourFinish) } else { s.i18n.text(.TourNext) }
-    let step_frac: f32 = (s.tour_step + 1u64).to_f32() / TOUR_STEPS.to_f32()
-    let bar_w: f32 = 380.0
-    v.col("tour-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, align: .Start, gap: 8.0, pad: ui.Insets.xy(20.0, 16.0), style: card_style }) { mut v =>
-        v.text("tour-progress", progress, meta_style)
-        v.canvas_static("tour-bar", ui.Size { w: bar_w, h: 6.0 }, |mut c| {
-            paint_pill(mut c, 0.0, 3.0, bar_w, 4.0, mudae_crop.theme.raised())
-            paint_pill(mut c, 0.0, 3.0, bar_w * step_frac, 4.0, mudae_crop.theme.focus())
-        })
-        v.decorative()
-        v.text_box("tour-title", tour_title(s), .Fill, .Hug, title_style)
-        v.text_box("tour-body", tour_body(s), .Fill, .Hug, body_style)
-        v.row("tour-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            v.button_box("tour-skip", s.i18n.text(.TourSkip), .Hug, .Fixed { pt: 32.0 }, skip_style, .TourSkip)
-            v.spacer("tour-gap", .Fill, .Fixed { pt: 1.0 })
-            // Voltar apagado no primeiro passo; o handler também guarda.
-            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 32.0 }, back_style, .TourBack)
-            if s.tour_step == 0u64 { v.describe(ui.DISABLED, "") }
-            v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 32.0 }, next_style, .TourNext)
         }
     }
 }

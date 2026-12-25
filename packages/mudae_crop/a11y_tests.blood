@@ -481,12 +481,13 @@ test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
 
             let s2 = mudae_crop.app.State.new(locales[li])
             s2.tour_open = true
+            s2.tour_step = 1u64
             let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
             w2.prefer(.Instant)
             a11y_step(mut w2, s2)
-            let tour = ui.key("root").child("tour-overlay").child("tour-card")
+            let tour = ui.key("root").child("tour-overlay").child("tour-card-at").child("tour-card")
             a11y_assert_inside(w2, tour, vw, vh)
-            a11y_assert_inside(w2, tour.child("tour-actions").child("tour-skip"), vw, vh)
+            a11y_assert_inside(w2, tour.child("tour-head").child("tour-close-box").child("tour-close"), vw, vh)
             a11y_assert_inside(w2, tour.child("tour-actions").child("tour-back"), vw, vh)
             a11y_assert_inside(w2, tour.child("tour-actions").child("tour-next"), vw, vh)
             si += 1u64

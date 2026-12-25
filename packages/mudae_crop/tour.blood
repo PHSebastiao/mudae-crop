@@ -1,0 +1,758 @@
+/// Tour de boas-vindas (issue #87): os dois roteiros do app original, com
+/// holofote sobre o elemento de cada passo e o cartão ao lado dele.
+///
+/// O básico vale com a prancheta vazia; o do editor, com imagem pronta. O
+/// desenho nunca mede nada: `sync_tour` roda no laço depois de cada quadro,
+/// lê os retângulos apresentados e guarda a posição do holofote e do cartão
+/// em `State.tour`. Um passo novo usa a posição anterior por um quadro e
+/// desliza até a medida nova. Fechado, o tour não desenha nem mede nada.
+namespace mudae_crop.app
+
+/// O que cada passo explica. Os dois roteiros compartilham alguns deles.
+@derive(Copy)
+pub enum TourStop {
+    Welcome
+    Source
+    Ratio
+    Shortcuts
+    FrameRatio
+    Tools
+    Crop
+    Export
+    Border
+    Settings
+    Finish
+}
+
+const TOUR_BASIC: [TourStop; 6] = [.Welcome, .Source, .Ratio, .Shortcuts, .Settings, .Finish]
+const TOUR_EDITOR: [TourStop; 8] = [.Welcome, .FrameRatio, .Tools, .Crop, .Export, .Border, .Settings, .Finish]
+
+/// Lado do alvo em que o cartão fica.
+@derive(Copy)
+pub enum TourSide { Below, Above, Right, Left }
+
+pub const TOUR_CARD_W: f32 = 320.0
+/// Folga do holofote em volta do alvo e distância dele até o cartão.
+pub const TOUR_HOLE_PAD: f32 = 8.0
+pub const TOUR_CARD_GAP: f32 = 14.0
+/// Respiro entre o cartão e a borda da janela.
+pub const TOUR_MARGIN: f32 = 12.0
+const TOUR_HOLE_RADIUS: f32 = 12.0
+/// Largura do anel que escurece a janela em volta do furo. Potência de dois:
+/// raio e borda viajam em meia precisão, exata só de 4 em 4 nesta faixa.
+const TOUR_VEIL: f32 = 4096.0
+/// Esperas do original antes de abrir sozinho.
+pub const TOUR_START_DELAY_MS: u64 = 900u64
+pub const TOUR_EDITOR_DELAY_MS: u64 = 600u64
+/// Quadros que o laço insiste em focar um controle antes de desistir.
+const TOUR_FOCUS_TRIES: u8 = 30u8
+
+/// Onde o holofote e o cartão estão, medidos para o passo `key`.
+@derive(Copy)
+pub struct TourPlace {
+    pub key: u64
+    /// O alvo com a folga; largura zero quando o passo é centrado.
+    pub hole: ui.Rect
+    pub card_x: f32
+    pub card_y: f32
+}
+
+pub struct Tour {
+    /// Roteiro do editor (`true`) ou o básico.
+    pub editor: bool
+    pub place: Option<TourPlace>
+    /// Foco visto no último quadro, para as teclas do passo.
+    pub focus: ui.Id
+    /// Foco a dar assim que o controle existir; `none` quando não há pedido.
+    pub want: ui.Id
+    tries: u8
+    /// Passo em que o foco foi pedido e não veio: não insiste até mudar.
+    stuck_key: u64
+    /// Onde o foco estava antes do tour (ou do painel que o abriu).
+    pub back_to: ui.Id
+    panel_seen: bool
+    /// Vencimento da abertura automática; 0 sem abertura marcada.
+    pub due_ms: u64
+    /// O tour abriu a coluna da esquerda na janela estreita e deve fechá-la.
+    left_forced: bool
+    /// Último passo e janela em que o alvo foi trazido à vista.
+    shown_key: u64
+    shown_w: f32
+    shown_h: f32
+    /// Falta um quadro para a posição assentar: o laço não dorme.
+    pub dirty: bool
+}
+
+pub fn Tour.new() -> Tour {
+    Tour {
+        editor: false,
+        place: .None,
+        focus: ui.Id.none(),
+        want: ui.Id.none(),
+        tries: 0u8,
+        stuck_key: 0u64,
+        back_to: ui.Id.none(),
+        panel_seen: false,
+        due_ms: 0u64,
+        left_forced: false,
+        shown_key: 0u64,
+        shown_w: 0.0,
+        shown_h: 0.0,
+        dirty: false,
+    }
+}
+
+/// Quantos passos tem o roteiro aberto.
+pub fn tour_total(s: State) -> u64 {
+    if s.tour.editor { TOUR_EDITOR.len() } else { TOUR_BASIC.len() }
+}
+
+pub fn tour_stop(s: State) -> TourStop {
+    let last = tour_total(s) - 1u64
+    let at = if s.tour_step > last { last } else { s.tour_step }
+    if s.tour.editor { TOUR_EDITOR[at] } else { TOUR_BASIC[at] }
+}
+
+/// O passo da origem deixa usar o alvo enquanto explica.
+pub fn tour_interactive(s: State) -> bool {
+    s.tour_open && tour_stop(s) is .Source
+}
+
+/// Identidade do passo corrente (nunca zero).
+priv fn tour_key(s: State) -> u64 {
+    s.tour_step + 1u64 + (if s.tour.editor { 100u64 } else { 0u64 })
+}
+
+// --- Abrir, andar e fechar ---
+
+/// (Re)abre o tour do começo, no roteiro que serve à tela corrente.
+pub fn open_tour(mut s: State) {
+    start_tour(mut s, ready_count(s) > 0u64, 0u64)
+}
+
+priv fn start_tour(mut s: State, editor: bool, step: u64) {
+    s.tour_open = true
+    s.tour_step = step
+    s.tour.editor = editor
+    s.tour.place = .None
+    s.tour.due_ms = 0u64
+    s.tour.shown_key = 0u64
+    s.tour.stuck_key = 0u64
+    s.tour.want = ui.Id.none()
+    s.settings_open = false
+    s.shortcuts_open = false
+    s.history_open = false
+    s.history_clear_confirm = false
+    s.applyall_open = false
+    s.ratio_menu_open = false
+    s.grid.open = false
+    tour_fit_panel(mut s)
+}
+
+/// Avança um passo; no último, conclui marcando o "já viu".
+pub fn tour_next(mut s: State) {
+    if !s.tour_open { return }
+    if s.tour_step + 1u64 >= tour_total(s) {
+        finish_tour(mut s)
+    } else {
+        s.tour_step += 1u64
+        tour_fit_panel(mut s)
+    }
+}
+
+/// Volta um passo (no primeiro, fica).
+pub fn tour_back(mut s: State) {
+    if s.tour_open && s.tour_step > 0u64 {
+        s.tour_step -= 1u64
+        tour_fit_panel(mut s)
+    }
+}
+
+/// Encerra o tour onde ele estiver e marca o "já viu".
+pub fn tour_skip(mut s: State) {
+    if s.tour_open { finish_tour(mut s) }
+}
+
+/// Fecha. O do editor vale pelos dois: quem o viu não recebe o básico.
+priv fn finish_tour(mut s: State) {
+    let editor = s.tour.editor
+    s.tour_open = false
+    s.tour_step = 0u64
+    s.tour.place = .None
+    s.tour.dirty = false
+    s.tour.want = s.tour.back_to
+    s.tour.tries = TOUR_FOCUS_TRIES
+    tour_fit_panel(mut s)
+    if !s.core_settings.tour_seen || (editor && !s.core_settings.editor_tour_seen) {
+        s.core_settings.tour_seen = true
+        if editor { s.core_settings.editor_tour_seen = true }
+        s.settings_save_requested = true
+    }
+}
+
+/// Na janela estreita a coluna da esquerda vive recolhida: o tour a abre nos
+/// passos que falam dela e devolve como estava.
+priv fn tour_fit_panel(mut s: State) {
+    let about_left: bool = s.tour_open && match tour_stop(s) {
+        .FrameRatio | .Tools => true,
+        _ => false,
+    }
+    let needed = about_left && s.viewport_w > 0.0 && s.viewport_w < mudae_crop.board.NARROW_W
+    if needed && !s.left_open {
+        s.left_open = true
+        s.tour.left_forced = true
+    } else if !needed && s.tour.left_forced {
+        s.left_open = false
+        s.tour.left_forced = false
+    }
+}
+
+/// O que deve abrir sozinho agora: 0 nada, 1 o tour do primeiro lançamento,
+/// 2 o do editor na primeira imagem de quem já viu o básico.
+priv fn tour_auto(s: State) -> u8 {
+    if s.core_settings.tour_seen && s.core_settings.editor_tour_seen { return 0u8 }
+    if overlay_open(s) || s.drag_count > 0u64 { return 0u8 }
+    for i in 0..s.tiles.len() {
+        if s.tiles[i].phase is .Importing { return 0u8 }
+    }
+    if !s.core_settings.tour_seen { return 1u8 }
+    if !s.core_settings.editor_tour_seen && ready_count(s) > 0u64 { return 2u8 }
+    0u8
+}
+
+/// O relógio do tour, chamado a cada volta do laço: vira o básico no do
+/// editor quando a imagem carrega no meio dele e abre sozinho o que falta
+/// ver. Devolve `true` quando a tela mudou.
+pub fn tour_tick(mut s: State, now_ms: u64) -> bool {
+    if s.tour_open {
+        s.tour.due_ms = 0u64
+        let turned = !s.tour.editor && ready_count(s) > 0u64
+        if turned {
+            s.tour.editor = true
+            s.tour_step = if s.tour_step <= 1u64 { 1u64 } else { 2u64 }
+        }
+        let left_before = s.left_open
+        tour_fit_panel(mut s)
+        return turned || left_before != s.left_open
+    }
+    let auto = tour_auto(s)
+    if auto == 0u8 {
+        s.tour.due_ms = 0u64
+        return false
+    }
+    if s.tour.due_ms == 0u64 {
+        s.tour.due_ms = now_ms + (if auto == 1u8 { TOUR_START_DELAY_MS } else { TOUR_EDITOR_DELAY_MS })
+        return false
+    }
+    if now_ms < s.tour.due_ms { return false }
+    if auto == 1u8 {
+        open_tour(mut s)
+    } else {
+        start_tour(mut s, true, 1u64)
+    }
+    true
+}
+
+/// Quanto o laço pode dormir sem atrasar o tour.
+pub fn tour_wait_ms(s: State, now_ms: u64, wait_ms: u64) -> u64 {
+    if s.tour.dirty { return 1u64 }
+    if s.tour.due_ms == 0u64 { return wait_ms }
+    let left = if s.tour.due_ms > now_ms { s.tour.due_ms - now_ms } else { 1u64 }
+    if left < wait_ms { left } else { wait_ms }
+}
+
+// --- Alvos ---
+
+/// O alvo de um passo: a união do que existir em `parts` (ou `fallback`, se
+/// nada existir), recortada por `within`, que é quem rola.
+priv struct TourSpot {
+    parts: Vec<ui.Id>
+    fallback: ui.Id
+    within: ui.Id
+    side: TourSide
+}
+
+priv fn tour_spot(s: State) -> TourSpot {
+    let none = ui.Id.none()
+    let body = ui.key("root").child("root-body")
+    let topbar = body.child("topbar")
+    let stage = body.child("stage-all").child("stage")
+    let left = stage.child("left-panel")
+    let stack = stage.child("stage-center").child("stage-stack")
+    match tour_stop(s) {
+        .Welcome | .Finish => TourSpot { parts: [], fallback: none, within: none, side: .Below },
+        .Source => TourSpot { parts: [topbar.child("path"), topbar.child("open-path-box")], fallback: none, within: none, side: .Below },
+        .Ratio => TourSpot {
+            parts: [stack.child("board").child("empty").child("empty-card").child("empty-frame")],
+            fallback: stack, within: none, side: .Right,
+        },
+        .Shortcuts => TourSpot { parts: [topbar.child("top-shortcuts-box")], fallback: none, within: none, side: .Below },
+        .Settings => TourSpot { parts: [topbar.child("top-settings-box")], fallback: none, within: none, side: .Below },
+        .FrameRatio => TourSpot { parts: [left.child("left-ratio-head"), left.child("left-ratio-row")], fallback: left, within: left, side: .Below },
+        .Tools => TourSpot {
+            parts: [left.child("left-scale-title"), left.child("left-scale-row-ab"), left.child("left-scale-row-cd"), left.child("left-sharp-title"), left.child("left-sharp-row")],
+            fallback: left, within: left, side: .Right,
+        },
+        .Crop => {
+            let parts: Vec<ui.Id> = match active_tile(s) {
+                .Some(tile) => [stack.child("board").child("board-row").child("tile-${tile.id}").child("tile-stage-frame")],
+                .None => [],
+            }
+            TourSpot { parts, fallback: stack, within: stack, side: .Right }
+        },
+        .Export => TourSpot { parts: [stage.child("output-panel")], fallback: none, within: none, side: .Left },
+        .Border => TourSpot { parts: [body.child("panels")], fallback: none, within: none, side: .Above },
+    }
+}
+
+priv fn rect_join(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x0 = std.num.min<f32>(a.x, b.x)
+    let y0 = std.num.min<f32>(a.y, b.y)
+    ui.Rect.new(x0, y0, std.num.max<f32>(a.right(), b.right()) - x0, std.num.max<f32>(a.bottom(), b.bottom()) - y0)
+}
+
+/// A parte comum de dois retângulos; largura zero quando não se tocam.
+priv fn rect_meet(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x0 = std.num.max<f32>(a.x, b.x)
+    let y0 = std.num.max<f32>(a.y, b.y)
+    let x1 = std.num.min<f32>(a.right(), b.right())
+    let y1 = std.num.min<f32>(a.bottom(), b.bottom())
+    if x1 <= x0 || y1 <= y0 { return ui.Rect.zero() }
+    ui.Rect.new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// O retângulo do alvo como está na tela, sem folga; `None` nos passos
+/// centrados e quando o alvo não existe.
+pub fn tour_target_rect(s: State, w: ui.Scene<Msg>) -> Option<ui.Rect> {
+    if !s.tour_open { return .None }
+    let spot = tour_spot(s)
+    let found: Option<ui.Rect> = .None
+    for id in spot.parts {
+        match ui.Scene.rect_of(w, id) {
+            .Some(at) => {
+                found = match found {
+                    .Some(sum) => .Some(rect_join(sum, at)),
+                    .None => .Some(at),
+                }
+            },
+            .None => {}
+        }
+    }
+    if found is .None && !spot.fallback.is_none() { found = ui.Scene.rect_of(w, spot.fallback) }
+    let .Some(all) = found else { return .None }
+    let seen = if spot.within.is_none() {
+        all
+    } else {
+        match ui.Scene.rect_of(w, spot.within) {
+            .Some(view) => rect_meet(all, view),
+            .None => all,
+        }
+    }
+    if seen.w > 0.0 && seen.h > 0.0 { .Some(seen) } else { .None }
+}
+
+// --- Posição do cartão ---
+
+priv fn tour_side_at(hole: ui.Rect, side: TourSide, cw: f32, ch: f32) -> (f32, f32) {
+    match side {
+        .Below => (hole.x + (hole.w - cw) * 0.5, hole.bottom() + TOUR_CARD_GAP),
+        .Above => (hole.x + (hole.w - cw) * 0.5, hole.y - TOUR_CARD_GAP - ch),
+        .Right => (hole.right() + TOUR_CARD_GAP, hole.y + (hole.h - ch) * 0.5),
+        .Left => (hole.x - TOUR_CARD_GAP - cw, hole.y + (hole.h - ch) * 0.5),
+    }
+}
+
+/// Canto do cartão `cw`×`ch` ao lado de `hole` na janela `vw`×`vh`. Tenta o
+/// lado pedido, o oposto e os outros dois; no eixo livre desliza para caber.
+/// Sem lado com espaço, fica no que tem mais, preso à janela.
+pub fn tour_card_at(hole: ui.Rect, side: TourSide, cw: f32, ch: f32, vw: f32, vh: f32) -> (f32, f32) {
+    let max_x = std.num.max<f32>(vw - TOUR_MARGIN - cw, TOUR_MARGIN)
+    let max_y = std.num.max<f32>(vh - TOUR_MARGIN - ch, TOUR_MARGIN)
+    let order: [TourSide; 4] = match side {
+        .Below => [.Below, .Above, .Right, .Left],
+        .Above => [.Above, .Below, .Right, .Left],
+        .Right => [.Right, .Left, .Below, .Above],
+        .Left => [.Left, .Right, .Below, .Above],
+    }
+    let best: TourSide = side
+    let best_room: f32 = -1000000.0
+    for i in 0..order.len() {
+        let (x, y) = tour_side_at(hole, order[i], cw, ch)
+        // Sobra no eixo em que o cartão se afasta do alvo.
+        let room = match order[i] {
+            .Below => max_y - y,
+            .Above => y - TOUR_MARGIN,
+            .Right => max_x - x,
+            .Left => x - TOUR_MARGIN,
+        }
+        if room >= 0.0 {
+            return (std.num.clamp<f32>(x, TOUR_MARGIN, max_x), std.num.clamp<f32>(y, TOUR_MARGIN, max_y))
+        }
+        if room > best_room {
+            best_room = room
+            best = order[i]
+        }
+    }
+    let (x, y) = tour_side_at(hole, best, cw, ch)
+    (std.num.clamp<f32>(x, TOUR_MARGIN, max_x), std.num.clamp<f32>(y, TOUR_MARGIN, max_y))
+}
+
+// --- Medida e foco, no laço ---
+
+pub fn tour_card_id() -> ui.Id {
+    ui.key("root").child("tour-overlay").child("tour-card-at").child("tour-card")
+}
+
+priv fn tour_action_id(name: str) -> ui.Id {
+    tour_card_id().child("tour-actions").child(name)
+}
+
+priv fn tour_close_id() -> ui.Id {
+    tour_card_id().child("tour-head").child("tour-close-box").child("tour-close")
+}
+
+/// Os controles que o Tab percorre neste passo, na ordem.
+pub fn tour_ring(s: State) -> Vec<ui.Id> {
+    let ring: Vec<ui.Id> = []
+    if tour_interactive(s) {
+        ring.push(ui.key("root").child("root-body").child("topbar").child("path"))
+        ring.push(top_button_id("open-path"))
+    }
+    ring.push(tour_close_id())
+    if s.tour_step > 0u64 { ring.push(tour_action_id("tour-back")) }
+    ring.push(tour_action_id("tour-next"))
+    ring
+}
+
+/// O próximo foco do ciclo; fora dele, entra pela ponta certa.
+pub fn tour_tab(mut s: State, back: bool) -> ui.Id {
+    let ring = tour_ring(s)
+    let n = ring.len()
+    let next: u64 = if back { n - 1u64 } else { 0u64 }
+    for i in 0..n {
+        if ring[i] == s.tour.focus {
+            next = if back { (i + n - 1u64) % n } else { (i + 1u64) % n }
+        }
+    }
+    s.tour.focus = ring[next]
+    ring[next]
+}
+
+priv fn tour_near(a: f32, b: f32) -> bool { (a - b).abs() < 0.25 }
+
+/// Mede a tela apresentada e reposiciona holofote, cartão e foco. Roda
+/// depois de cada quadro; devolve `true` quando pediu outro. Com o tour
+/// fechado só acompanha onde o foco está.
+pub fn sync_tour(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    s.tour.dirty = false
+    let focus = ui.Scene.focused(w)
+    if !s.tour_open {
+        // Quem abriu um painel é o último foco de fora dele: vale o que se
+        // via até o quadro em que o painel apareceu.
+        let panel = overlay_open(s)
+        if s.tour.want.is_none() {
+            if !panel || !s.tour.panel_seen { s.tour.back_to = focus }
+        }
+        s.tour.panel_seen = panel
+        s.tour.focus = focus
+        return tour_give_focus(mut s, mut w)
+    }
+    s.tour.panel_seen = false
+    let changed = focus != s.tour.focus
+    s.tour.focus = focus
+
+    let key = tour_key(s)
+    let vw = w.slab.v.vw
+    let vh = w.slab.v.vh
+    if s.tour.shown_key != key || !tour_near(s.tour.shown_w, vw) || !tour_near(s.tour.shown_h, vh) {
+        s.tour.shown_key = key
+        s.tour.shown_w = vw
+        s.tour.shown_h = vh
+        if tour_reveal(mut s, mut w) { changed = true }
+    }
+
+    let card = match ui.Scene.rect_of(w, tour_card_id()) {
+        .Some(at) => at,
+        .None => ui.Rect.new(0.0, 0.0, TOUR_CARD_W, 200.0),
+    }
+    let place = match tour_target_rect(s, w) {
+        .Some(at) => {
+            // O contorno nunca passa da borda da janela.
+            let hole = rect_meet(at.inset(-TOUR_HOLE_PAD), ui.Rect.new(2.0, 2.0, vw - 4.0, vh - 4.0))
+            let (x, y) = tour_card_at(hole, tour_spot(s).side, TOUR_CARD_W, card.h, vw, vh)
+            TourPlace { key, hole, card_x: x, card_y: y }
+        },
+        .None => TourPlace {
+            key,
+            hole: ui.Rect.new(vw * 0.5, vh * 0.5, 0.0, 0.0),
+            card_x: std.num.max<f32>((vw - TOUR_CARD_W) * 0.5, 0.0),
+            card_y: std.num.max<f32>((vh - card.h) * 0.5, 0.0),
+        },
+    }
+    let same = match s.tour.place {
+        .Some(old) => old.key == key && tour_near(old.hole.x, place.hole.x) && tour_near(old.hole.y, place.hole.y)
+            && tour_near(old.hole.w, place.hole.w) && tour_near(old.hole.h, place.hole.h)
+            && tour_near(old.card_x, place.card_x) && tour_near(old.card_y, place.card_y),
+        .None => false,
+    }
+    if !same {
+        s.tour.place = .Some(place)
+        changed = true
+    }
+
+    // O foco não sai do passo: perdido (Voltar sumiu, clique no escuro, tour
+    // recém-aberto), volta para Avançar.
+    let held = false
+    for id in tour_ring(s) { if id == focus { held = true } }
+    if !held && s.tour.stuck_key != key {
+        let next = tour_action_id("tour-next")
+        if s.tour.want != next {
+            s.tour.want = next
+            s.tour.tries = TOUR_FOCUS_TRIES
+        }
+    }
+    if changed { ui.Scene.invalidate(mut w) }
+    s.tour.dirty = changed
+    if tour_give_focus(mut s, mut w) { return true }
+    changed
+}
+
+/// Traz o alvo do passo para a parte visível do que o contém.
+priv fn tour_reveal(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    if tour_stop(s) is .Crop {
+        let spot = tour_spot(s)
+        if spot.parts.is_empty() { return false }
+        let whole = ui.Scene.rect_of(w, spot.parts[0u64])
+        let view = ui.Scene.rect_of(w, spot.within)
+        match (whole, view) {
+            (.Some(at), .Some(room)) => {
+                let seen = rect_meet(at, room)
+                if tour_near(seen.w, at.w) && tour_near(seen.h, at.h) { return false }
+                fit_board(mut s)
+                return true
+            },
+            _ => return false,
+        }
+    }
+    let moved = false
+    // De trás para a frente: se não couber tudo, o começo é que aparece.
+    let parts = tour_spot(s).parts
+    let i = parts.len()
+    while i > 0u64 {
+        i -= 1u64
+        if ui.Scene.reveal(mut w, parts[i]) { moved = true }
+    }
+    moved
+}
+
+/// Entrega o foco pedido quando o controle já está na tela.
+priv fn tour_give_focus(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    let id = s.tour.want
+    if id.is_none() { return false }
+    if s.tour.tries == 0u8 {
+        s.tour.want = ui.Id.none()
+        if s.tour_open { s.tour.stuck_key = tour_key(s) }
+        return false
+    }
+    s.tour.tries -= 1u8
+    if w.control(id) is .Some(_) {
+        w.input_with(mut s, .Focus { id }, draw, on)
+        s.tour.want = ui.Id.none()
+        s.tour.focus = ui.Scene.focused(w)
+        ui.Scene.invalidate(mut w)
+    }
+    s.tour.dirty = true
+    true
+}
+
+// --- Textos ---
+
+pub fn tour_title(s: State) -> str {
+    match tour_stop(s) {
+        .Welcome => s.i18n.text(.TourWelcomeTitle),
+        .Source => s.i18n.text(.TourSourceTitle),
+        .Ratio => s.i18n.text(.TourRatioTitle),
+        .Shortcuts => s.i18n.text(.TourShortcutsTitle),
+        .FrameRatio => s.i18n.text(.TourFrameRatioTitle),
+        .Tools => s.i18n.text(.TourSourceToolsTitle),
+        .Crop => s.i18n.text(.TourCropTitle),
+        .Export => s.i18n.text(.TourExportTitle),
+        .Border => s.i18n.text(.TourBorderTitle),
+        .Settings => s.i18n.text(.TourSettingsTitle),
+        .Finish => s.i18n.text(.TourFinishTitle),
+    }
+}
+
+/// Corpo do passo. O catálogo traz as frases com tecla em pedaços.
+pub fn tour_body(s: State) -> str {
+    match tour_stop(s) {
+        .Welcome => "${s.i18n.text(.TourWelcomeBody)} Esc ${s.i18n.text(.TourWelcomeEnd)}",
+        .Source => if s.drop_supported { s.i18n.text(.TourSourceBody) } else { s.i18n.text(.TourSourceNoDropBody) },
+        .Ratio => s.i18n.text(.TourRatioEmptyBody),
+        .Shortcuts => s.i18n.text(.TourShortcutsBody),
+        .FrameRatio => s.i18n.text(.TourRatioBody),
+        .Tools => s.i18n.text(.TourSourceToolsBody),
+        .Crop => "${s.i18n.text(.TourCropBody)} C ${s.i18n.text(.TourCropEnd)}",
+        .Export => "${s.i18n.text(.TourExportBody)} Ctrl+S ${s.i18n.text(.TourExportKeys)} Ctrl+Enter ${s.i18n.text(.TourExportUpload)}",
+        .Border => s.i18n.text(.TourBorderBody),
+        .Settings => s.i18n.text(.TourSettingsBody),
+        .Finish => {
+            let lead = if s.tour.editor { s.i18n.text(.TourFinishBody) } else { s.i18n.text(.TourEditorFinishBody) }
+            "$lead ${s.i18n.text(.TourSettingsLink)}."
+        },
+    }
+}
+
+// --- Desenho ---
+
+/// Uma parede que segura cliques em `at` sem pintar nada.
+priv fn tour_wall(mut v: ui.View<Msg>, key: str, at: ui.Rect) {
+    if !(at.w > 0.0 && at.h > 0.0) { return }
+    let style = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.col("$key-at", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack(key, ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style }) { mut _v => }
+    }
+}
+
+/// As teclas do tour. Com o foco num botão, Enter é dele; no campo de texto,
+/// as setas também.
+priv fn tour_keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Escape, none, .TourSkip)
+    v.key(ui.KeyIn.Tab, none, .TourTab(false))
+    v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .TourTab(true))
+    let ring = tour_ring(s)
+    let typing = tour_interactive(s) && s.tour.focus == ring[0u64]
+    let on_other = false
+    for i in 0..ring.len() - 1u64 { if ring[i] == s.tour.focus { on_other = true } }
+    if !on_other { v.key(ui.KeyIn.Enter, none, .TourNext) }
+    if !typing {
+        v.key(ui.KeyIn.Right, none, .TourNext)
+        v.key(ui.KeyIn.Left, none, .TourBack)
+    }
+    // Colar também é um jeito de abrir a origem.
+    if tour_interactive(s) { v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste) }
+}
+
+/// Holofote, paredes e cartão, por cima de tudo menos dos botões da janela.
+priv fn draw_tour_overlay(s: State, mut v: ui.View<Msg>) {
+    if !s.tour_open { return }
+    let vw = v.width()
+    let vh = v.height()
+    // Um passo recém-chegado ainda não foi medido: segura tudo até lá.
+    let through = match s.tour.place {
+        .Some(at) => tour_interactive(s) && at.key == tour_key(s) && at.hole.w > 0.0,
+        .None => false,
+    }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: !through })
+    v.stack("tour-overlay", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+        tour_keys(s, mut v)
+        match s.tour.place {
+            .Some(at) => {
+                let token = ui.motion.SETTLE
+                let hx = v.spring("hole-x", at.hole.x, token)
+                let hy = v.spring("hole-y", at.hole.y, token)
+                let hw = std.num.max<f32>(v.spring("hole-w", at.hole.w, token), 0.0)
+                let hh = std.num.max<f32>(v.spring("hole-h", at.hole.h, token), 0.0)
+                let cx = std.num.max<f32>(v.spring("card-x", at.card_x, token), 0.0)
+                let cy = std.num.max<f32>(v.spring("card-y", at.card_y, token), 0.0)
+                draw_tour_veil(mut v, vw, vh, ui.Rect.new(hx, hy, hw, hh))
+                if through {
+                    let h = at.hole
+                    tour_wall(mut v, "tour-wall-top", ui.Rect.new(0.0, 0.0, vw, h.y))
+                    tour_wall(mut v, "tour-wall-bottom", ui.Rect.new(0.0, h.bottom(), vw, vh - h.bottom()))
+                    tour_wall(mut v, "tour-wall-left", ui.Rect.new(0.0, h.y, h.x, h.h))
+                    tour_wall(mut v, "tour-wall-right", ui.Rect.new(h.right(), h.y, vw - h.right(), h.h))
+                }
+                v.col("tour-card-at", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    draw_tour_card(s, mut v)
+                }
+            },
+            .None => {
+                // Primeiro quadro: centrado, até `sync_tour` medir.
+                draw_tour_veil(mut v, vw, vh, ui.Rect.new(vw * 0.5, vh * 0.5, 0.0, 0.0))
+                v.col("tour-card-at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    draw_tour_card(s, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// O véu com o furo: uma borda larguíssima em volta do alvo, que dá o
+/// recorte de cantos arredondados num quadrado só, e o contorno claro.
+priv fn draw_tour_veil(mut v: ui.View<Msg>, vw: f32, vh: f32, hole: ui.Rect) {
+    v.stack("tour-spotlight", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect {
+            at: hole.inset(-TOUR_VEIL),
+            fill: ui.Color.clear(),
+            radius: TOUR_VEIL + TOUR_HOLE_RADIUS,
+            border_w: TOUR_VEIL,
+            border_color: ui.Color.from_rgb(0x040406u32, 0.62),
+        })
+        if hole.w > 1.0 && hole.h > 1.0 {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: hole,
+                fill: ui.Color.clear(),
+                radius: TOUR_HOLE_RADIUS,
+                border_w: 1.5,
+                border_color: ui.Color.from_rgb(0xffffffu32, 0.85),
+            })
+        }
+    }
+}
+
+/// O cartão: título e ×, corpo, pontos de progresso e os botões.
+priv fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
+    let title_style = v.style(ui.Style {
+        font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let body_style = text_style(mut v, mudae_crop.theme.FONT_BODY, mudae_crop.theme.text_dim(), .Left)
+    let count_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, ui.Color.clear(), .Left)
+    let card_style = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(mudae_crop.theme.panel())
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.line_control().with_alpha(0.6))
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.5
+    })
+    let back_style = tone_style(mut v, .Soft, .Center, 14.0, 14.0, false)
+    let next_style = tone_style(mut v, .Primary, .Center, 14.0, 14.0, false)
+    let total = tour_total(s)
+    let step = s.tour_step
+    let progress = s.i18n.render(mudae_crop.i18n.TextRef.new(.TourProgress).uint("step", step + 1u64).uint("total", total))
+    let next_label = if step + 1u64 >= total { s.i18n.text(.TourFinish) } else { s.i18n.text(.TourNext) }
+    v.col("tour-card", ui.Box { w: .Fixed { pt: TOUR_CARD_W }, h: .Hug, align: .Start, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0), style: card_style }) { mut v =>
+        v.row("tour-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("tour-title", tour_title(s), .Fill, .Hug, title_style)
+            icon_button(mut v, "tour-close", .Close, s.i18n.text(.TourClose), 28.0, 28.0, .Ghost, .TourSkip)
+        }
+        v.text_box("tour-body", tour_body(s), .Fill, .Hug, body_style)
+        v.row("tour-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.stack("tour-steps", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }) { mut v =>
+                // O leitor de tela ouve "Passo N de T"; a vista tem os pontos.
+                v.text_box("tour-progress", progress, .Fill, .Fixed { pt: 32.0 }, count_style)
+                v.canvas_static("tour-dots", ui.Size { w: total.to_f32() * 11.0 + 5.0, h: 32.0 }, |mut c| {
+                    let x: f32 = 0.0
+                    for i in 0..total {
+                        let w: f32 = if i == step { 16.0 } else { 6.0 }
+                        let ink = if i == step { mudae_crop.theme.text() } else { mudae_crop.theme.line_control() }
+                        paint_pill(mut c, x, 16.0, w, 6.0, ink)
+                        x += w + 5.0
+                    }
+                })
+                v.decorative()
+            }
+            if step > 0u64 {
+                v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 32.0 }, back_style, .TourBack)
+            }
+            v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 32.0 }, next_style, .TourNext)
+        }
+    }
+    v.describe_dialog()
+}

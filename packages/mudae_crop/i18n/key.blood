@@ -791,6 +791,9 @@ pub enum Key {
     UxTipSamePost,
     UxTipPalette,
     UxBorderPicked,
+    // --- tour (issue #87) ---
+    TourSourceNoDropBody,
+    TourRatioEmptyBody,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1581,5 +1584,8 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UxTipSamePost)
     keys.push(Key.UxTipPalette)
     keys.push(Key.UxBorderPicked)
+    // --- tour (issue #87) ---
+    keys.push(Key.TourSourceNoDropBody)
+    keys.push(Key.TourRatioEmptyBody)
     keys
 }

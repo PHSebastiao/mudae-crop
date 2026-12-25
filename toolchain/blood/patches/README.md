@@ -22,6 +22,15 @@ no repositório e SHA-256.
 |---|---|---|---|
 | `0001-pkg-ui-win-persistent-texture-upload.patch` | [`0001-pkg-ui-win-persistent-texture-upload.md`](0001-pkg-ui-win-persistent-texture-upload.md) | `pkg/ui/win/d3d12_win.c` | Textura persistente por slot + anel de staging persistente + fence apenas do slot substituído; elimina as duas esperas `wait_gpu_idle` e a criação/liberação de textura e staging a cada envio. |
 
+## Só na cópia local
+
+O app compila `packages/ui`, então mudanças que só ele usa ficam lá, sem patch
+no fonte do Blood. Refaça-as ao atualizar a cópia:
+
+- `packages/ui/step.blood`: `Scene.reveal(id)` pública (issue #87). É o corpo de
+  `reveal_focused_scroll` recebendo o alvo, para o tour trazer à vista um item
+  rolado para fora.
+
 ## Contexto (medido no G3, issue #31)
 
 No commit preso, `upload_rgba_to_tex` em `pkg/ui/win/d3d12_win.c` criava uma

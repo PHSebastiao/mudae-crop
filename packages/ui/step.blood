@@ -3576,7 +3576,12 @@ priv fn field_action<Msg>(move pending: Option<ui.engine.PendingField>) -> Input
 /// when the focused rect overlaps it horizontally; the presented rect
 /// is unclipped, so below-fold targets still report their true y.
 priv fn reveal_focused_scroll<Msg>(mut w: ui.Scene<Msg>) -> bool {
-    let target = w.eph.focus
+    w.reveal(w.eph.focus)
+}
+
+/// Scrolls every scroll range enclosing `target` so its presented rect lands inside the viewport.
+/// Returns whether anything moved. (Mudae Crop, issue #87: public so the tour can show its target.)
+pub fn Scene.reveal<Msg>(mut w: ui.Scene<Msg>, target: ui.Id) -> bool {
     if target.is_none() { return false }
     let .Some(rect) = ui.Scene.rect_of(w, target) else { return false }
     if !(rect.w > 0.0 && rect.h > 0.0) { return false }

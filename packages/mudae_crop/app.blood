@@ -189,6 +189,8 @@ pub enum Msg {
     TourNext
     TourBack
     TourSkip
+    /// Tab dentro do tour; `true` anda para trás.
+    TourTab(bool)
     /// UX rodada 2 (issue #84): proporção (M1), modo de escala (M2),
     /// nitidez, formato de saída da sessão, token nas Configurações,
     /// toast e cópia rápida dos HEX da barra inferior.
@@ -729,6 +731,7 @@ pub struct State {
     pub shortcuts_topic: u8
     pub tour_open: bool
     pub tour_step: u64
+    pub tour: Tour
     pub reduced_motion: bool
     pub core_settings: mudae_crop.core.Settings
     pub settings_path: str
@@ -872,6 +875,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         shortcuts_topic: 0u8,
         tour_open: false,
         tour_step: 0u64,
+        tour: Tour.new(),
         reduced_motion: false,
         core_settings: mudae_crop.core.Settings.default(),
         settings_path: "",
@@ -1346,6 +1350,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .TourNext => tour_next(mut s),
         .TourBack => tour_back(mut s),
         .TourSkip => tour_skip(mut s),
+        .TourTab(back) => cmds.focus(tour_tab(mut s, back)),
         .SetRatio(ratio) => set_active_ratio(mut s, ratio),
         .InvertRatio => set_active_ratio(mut s, match active_tile(s) { .Some(tile) => tile.doc.ratio.invert(), .None => mudae_crop.core.Ratio.Mudae }),
         .ToggleRatioMenu => s.ratio_menu_open = !s.ratio_menu_open,
@@ -8400,6 +8405,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // Destaque em transição (issue #55): acordar a cada quadro até
             // os 200 ms da caixa aberta, como na reprodução da animação.
             let wait_ms: u64 = if spotlight_animating(state, now_poll_ms) && wait_ms > 16u64 { 16u64 } else { wait_ms }
+            // Tour (issue #87): acordar para abrir sozinho e enquanto o
+            // holofote ainda não assentou no alvo.
+            let wait_ms: u64 = tour_wait_ms(state, now_poll_ms, wait_ms)
             let n = sh.poll_window(wait_ms, mut into, mut w, poll_text)
             // n == 0 (espera esgotada) também drena e despacha: o estado pode
             // ter ganho trabalho sem evento novo (acorde de tarefa, hook).
@@ -10073,7 +10081,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 mudae_crop.os.Chrome.zones(brand_width(state.viewport_w).to_i32(), overlay_open(state))
             }
             sync_tip_rects(mut state, w)
+            if tour_tick(mut state, ui.WindowHost.now_ns() / 1000000u64) { ui.Scene.invalidate(mut w) }
             let kind = w.step_host_with(state, mut sh, draw)
+            let _ = sync_tour(mut state, mut w)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
                 frames += 1u64

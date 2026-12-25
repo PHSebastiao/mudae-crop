@@ -37,7 +37,9 @@ priv fn overlay_top(s: State) -> f32 {
 /// um painel aberto.
 priv fn draw_caption(s: State, mut v: ui.View<Msg>) {
     if !s.window_chrome { return }
-    v.row("caption-layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End }) { mut v =>
+    // O tour cobre a janela numa camada de cima: os botões sobem com ele.
+    let layer = v.style(ui.Style { overlay: s.tour_open, blocks_input: false })
+    v.row("caption-layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, style: layer }) { mut v =>
         caption_button(mut v, "caption-min", s.i18n.text(.WindowMinimize), 0u8, .WindowCmd(.Minimize))
         if s.window_zoomed {
             caption_button(mut v, "caption-max", s.i18n.text(.WindowRestore), 2u8, .WindowCmd(.ToggleZoom))
@@ -290,16 +292,6 @@ priv fn draw_frames_overlay(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Tour em overlay no rodapé: com a prancheta vazia o cartão vai para a
-/// direita, para o Abrir do convite nunca ficar atrás dele.
-priv fn draw_tour_overlay(s: State, mut v: ui.View<Msg>) {
-    if !s.tour_open { return }
-    let align_h: ui.Align = if s.tiles.is_empty() { .End } else { .Center }
-    v.col("tour-overlay", ui.Box { w: .Fill, h: .Fill, align: align_h, justify: .End, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
-        draw_tour_card(s, mut v)
-    }
-}
-
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     // Arraste por cima (issue #59, spec §12): contorno violeta na janela
     // inteira (a raiz preenche a janela) enquanto o OLE anunciar itens.
@@ -321,28 +313,31 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("root-body", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, gap: 0.0, style: root_style }) { mut v =>
-            v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
-            v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
-            v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
-            v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .ExportAll)
-            v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
-            v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .UploadAll)
-            v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
-            v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .UndoBoard)
-            v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .RedoBoard)
-            v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .RedoBoard)
-            v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, .FitBoard)
-            v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
-            v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
-            v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
-            v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
-            v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
-            v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
-            // Esc global (issue #55): o foco pode ter ficado no palco que o
-            // destaque substituiu; sem nada aberto a tecla não faz nada.
-            v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
-            v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .MoveActiveTileLeft)
-            v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .MoveActiveTileRight)
+            // Com o tour aberto as teclas são dele (issue #87).
+            if !s.tour_open {
+                v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
+                v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
+                v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
+                v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .ExportAll)
+                v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
+                v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .UploadAll)
+                v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
+                v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .UndoBoard)
+                v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .RedoBoard)
+                v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .RedoBoard)
+                v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, .FitBoard)
+                v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
+                v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
+                v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
+                v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
+                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
+                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
+                // Esc global (issue #55): o foco pode ter ficado no palco que o
+                // destaque substituiu; sem nada aberto a tecla não faz nada.
+                v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
+                v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .MoveActiveTileLeft)
+                v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .MoveActiveTileRight)
+            }
             draw_topbar(s, mut v)
             v.stack("stage-all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.row("stage", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
