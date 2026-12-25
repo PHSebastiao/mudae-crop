@@ -101,8 +101,8 @@ pub fn gif_plan(tile: Tile) -> (mudae_crop.export_gif.GifWork, Vec<u32>) {
     match tile.anim {
         .Some(anim) => {
             work.loop_count = match anim.loop_count { .Some(n) => n, .None => 0u32 }
-            let total = frames_grid_total_of(anim.clone())
-            let source = frames_grid_source_of(anim.clone())
+            let total = frames_grid_total_of(anim)
+            let source = frames_grid_source_of(anim)
             let gi: u32 = anim.trim_start
             while gi <= anim.trim_end && gi < total {
                 match mudae_crop.frames_grid.effective_index(tile.doc.frame_edits.view_of(), total, gi) {

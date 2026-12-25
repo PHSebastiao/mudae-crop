@@ -786,7 +786,8 @@ test "busca com controle: mesmos bytes, conta degraus e o cancelamento não vaza
             let got = gif_optimize_to_target_watched(w, h, frames.view_of(), opts, live)?
             (got.bytes, got.evaluations)
         } catch {
-            _ => ([], 0u64),
+            OptimizeError.Cancelled | OptimizeError.InvalidCandidate => ([], 0u64),
+            EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => ([], 0u64),
         }
         assert same.0 == plain.bytes
         let seen = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(rungs, |a: std.sync.Atomic<u64>| -> u64 { a.load(std.sync.Ordering.Acquire) })
