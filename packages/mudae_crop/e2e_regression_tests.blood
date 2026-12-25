@@ -436,6 +436,8 @@ test "R5: Esc fecha atalhos/configurações/tour e destaque mesmo com foco no pa
     assert !s.shortcuts_open
 
     // Painel aberto pelo clique de mouse no botão da barra: Esc fecha.
+    // Um quadro com o painel já fechado: aberto, ele bloqueia a barra (#88).
+    e2e_step(mut w, s)
     let btn = e2e_rect(w, ui.key("root").child("root-body").child("topbar").child("top-shortcuts-box").child("top-shortcuts"))
     e2e_click(mut w, mut s, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5)
     assert s.shortcuts_open

@@ -790,5 +790,7 @@ priv fn pt_br(key: Key) -> str {
         // --- tour (issue #87) ---
         .TourSourceNoDropBody => "Cole um link, digite um caminho ou escolha um arquivo. Pode experimentar agora: o tour continua assim que a origem carregar.",
         .TourRatioEmptyBody => "A moldura começa em 9:14, o formato da carta do Mudae. Com uma imagem aberta, a coluna da esquerda traz as outras proporções.",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "O arquivo não existe mais: {path}",
     }
 }

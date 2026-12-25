@@ -195,8 +195,19 @@ priv fn draw_toast(s: State, mut v: ui.View<Msg>) {
 priv fn draw_scrim_paint(s: State, mut v: ui.View<Msg>) {
     let w: f32 = if s.viewport_w > 0.0 { s.viewport_w } else { 1200.0 }
     let h: f32 = if s.viewport_h > 0.0 { s.viewport_h } else { 800.0 }
-    v.canvas_static("overlay-scrim-paint", ui.Size { w, h }, |mut c| {
-        fill_rect(mut c, 0.0, 0.0, w, h, ui.Color.from_rgb(0x000000u32, 0.55))
+    v.stack("overlay-scrim-hit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.canvas_static("overlay-scrim-paint", ui.Size { w, h }, |mut c| {
+            fill_rect(mut c, 0.0, 0.0, w, h, ui.Color.from_rgb(0x000000u32, 0.55))
+        })
+    }
+    // `blocks_input` só vale em nó `overlay` do ui: sem este handler o clique
+    // atravessa o escurecimento e aciona o que está por baixo (issue #88).
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let pointer = ev.kind is ui.InputKind.Down { .. }
+            || ev.kind is ui.InputKind.Move
+            || ev.kind is ui.InputKind.Up { .. }
+            || ev.kind is ui.InputKind.Wheel { .. }
+        if pointer { .Take } else { .Pass }
     })
 }
 
@@ -356,7 +367,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                                 draw_stage_glow(s, mut v)
                                 draw_board(s, mut v)
                             }
-                            draw_toast(s, mut v)
+                            if !overlay_open(s) { draw_toast(s, mut v) }
                         }
                         if !empty { draw_dock(s, mut v) }
                     }
@@ -390,6 +401,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         draw_item_tip(s, mut v)
         draw_modal_area(s, mut v)
         draw_frames_overlay(s, mut v)
+        // Com um painel aberto o aviso sai por cima dele, no pé da janela:
+        // no palco ficaria escurecido ou atrás do cartão.
+        if overlay_open(s) {
+            v.col("toast-layer", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                draw_toast(s, mut v)
+            }
+        }
         draw_tour_overlay(s, mut v)
         draw_caption(s, mut v)
     }

@@ -790,5 +790,7 @@ priv fn en(key: Key) -> str {
         // --- tour (issue #87) ---
         .TourSourceNoDropBody => "Paste a link, type a path or choose a file. You can try it now: the tour continues as soon as the Source loads.",
         .TourRatioEmptyBody => "The Frame starts at 9:14, the shape of a Mudae card. With an image open, the left column has the other Ratios.",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "The file no longer exists: {path}",
     }
 }

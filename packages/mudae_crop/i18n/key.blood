@@ -794,6 +794,8 @@ pub enum Key {
     // --- tour (issue #87) ---
     TourSourceNoDropBody,
     TourRatioEmptyBody,
+    // --- histórico: arquivo apagado (issue #88) ---
+    HistoryFileMissing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1587,5 +1589,7 @@ pub fn Key.all() -> Vec<Key> {
     // --- tour (issue #87) ---
     keys.push(Key.TourSourceNoDropBody)
     keys.push(Key.TourRatioEmptyBody)
+    // --- histórico: arquivo apagado (issue #88) ---
+    keys.push(Key.HistoryFileMissing)
     keys
 }

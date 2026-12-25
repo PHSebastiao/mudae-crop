@@ -790,5 +790,7 @@ priv fn es(key: Key) -> str {
         // --- tour (issue #87) ---
         .TourSourceNoDropBody => "Pega un enlace, escribe una ruta o elige un archivo. Puedes probar ahora: el tour continúa en cuanto cargue el origen.",
         .TourRatioEmptyBody => "El marco empieza en 9:14, el formato de la carta de Mudae. Con una imagen abierta, la columna izquierda trae las otras proporciones.",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "El archivo ya no existe: {path}",
     }
 }

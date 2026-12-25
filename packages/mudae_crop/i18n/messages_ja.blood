@@ -790,5 +790,7 @@ priv fn ja(key: Key) -> str {
         // --- tour (issue #87) ---
         .TourSourceNoDropBody => "リンクを貼るか、パスを入力するか、ファイルを選びます。今すぐ試せます。ソースが読み込まれるとツアーが続きます。",
         .TourRatioEmptyBody => "フレームは Mudae のカードの形、9:14 から始まります。画像を開くと、左の列でほかの比率を選べます。",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "ファイルが見つかりません：{path}",
     }
 }

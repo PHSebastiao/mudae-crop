@@ -790,5 +790,7 @@ priv fn zh_hans(key: Key) -> str {
         // --- tour (issue #87) ---
         .TourSourceNoDropBody => "粘贴链接、输入路径或选择文件。现在就可以试试：源文件加载后导览会继续。",
         .TourRatioEmptyBody => "画框默认是 9:14，也就是 Mudae 卡片的形状。打开图片后，左侧栏里有其他比例。",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "文件已不存在：{path}",
     }
 }
