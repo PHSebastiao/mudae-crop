@@ -7279,7 +7279,6 @@ priv fn export_worker(
                 if job.is_gif {
                     match made {
                         .Some(gif) => {
-                            outcome.file_bytes = gif.bytes.len()
                             if job.reserved_name.len() > 0u64 {
                                 .Some(mudae_crop.export_png.save_export_bytes_fs_named(
                                     job.folder.clone(), job.reserved_name.clone(), job.source_path.clone(), gif.bytes.clone(),
@@ -7323,6 +7322,8 @@ priv fn export_worker(
             match saved {
                 .Some(target) => {
                     outcome.ok = true
+                    // O tamanho do aviso é o do arquivo no disco (issue #86).
+                    outcome.file_bytes = file_size_of(target.path.clone())
                     outcome.path = target.path
                     let src_info = mudae_crop.core.SourceInfo.still(job.src_w, job.src_h)
                     let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(job.doc.clone(), src_info)
@@ -7340,14 +7341,21 @@ priv fn export_worker(
                 .None => {}
             }
         } else {
+            let watch = StopWatch { stop: stop.share() }
             let estimate: Option<mudae_crop.export_png.PngEstimate> = try {
-                .Some(mudae_crop.export_waifu.estimate_png_size_waifu_live(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(), job.waifu_programs.clone(), job.waifu_work_dir.clone())?)
+                if job.is_gif {
+                    .Some(mudae_crop.export_gif.estimate_gif(job.gif, job.doc.clone(), watch)?)
+                } else {
+                    .Some(mudae_crop.export_waifu.estimate_png_size_waifu_live(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone(), job.waifu_programs.clone(), job.waifu_work_dir.clone())?)
+                }
             } catch {
                 e => {
                     outcome.error = .Some(e)
                     .None
                 },
             }
+            let StopWatch { stop: watch_stop } = move watch
+            std.sync.Shared.release_atomic<u64>(move watch_stop)
             match estimate {
                 .Some(est) => {
                     outcome.ok = true
@@ -7370,6 +7378,15 @@ priv fn export_worker(
             .Ok(()) => wake_window(host),
             .Err(_) => {}
         }
+    }
+}
+
+/// Bytes do arquivo gravado; 0 quando o disco não responde (sem aviso).
+priv fn file_size_of(path: str) -> u64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.len
+    } catch {
+        std.sys.IoError { .. } => 0u64,
     }
 }
 
@@ -7443,6 +7460,7 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                         show_toast(mut s, cancelled_now, false)
                     } else if outcome.ok {
                         tile.exp_status = 2u8
+                        tile.opt.file_bytes = outcome.file_bytes
                         tile.exp_path = outcome.path.clone()
                         tile.exp_w = outcome.width
                         tile.exp_h = outcome.height
@@ -7480,6 +7498,7 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                     // Vídeo também: o PNG sai de um quadro só, e é o tamanho
                     // desse arquivo que o botão promete.
                     tile.est_kind = outcome.est_kind
+                    tile.opt.est_gif = outcome.is_gif
                     tile.est_bytes = outcome.est_bytes
                     tile.est_w = outcome.width
                     tile.est_h = outcome.height
@@ -7488,6 +7507,7 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                     }
                 } else if outcome.seq == tile.est_req_seq {
                     tile.est_dirty = false
+                    tile.opt.est_gif = outcome.is_gif
                     tile.est_kind = 0u8
                 }
             }
@@ -9689,8 +9709,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // gesto, já despachada acima) e a gravação pedida com pasta
             // escolhida. Um pedido por vez cada; o Doc muda, o próximo
             // despacho lê o Doc corrente.
+            sync_estimate(mut state)
             let est_ready = match active_tile(state) {
-                .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight,
+                // Em GIF a estimativa decodifica quadros: espera o gesto acabar.
+                .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight && !(tile_outputs_gif(state, tile) && tile.gesture is .Some(_)),
                 .None => false,
             }
             if est_ready && state.queue.can_dispatch() {
@@ -9706,6 +9728,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                             let tile = tile
                             tile.est_req_seq += 1u64
                             tile.est_in_flight = true
+                            let e_gif: bool = tile_outputs_gif(state, tile)
+                            let e_work: mudae_crop.export_gif.GifWork = if e_gif { gif_plan(tile).0 } else { mudae_crop.export_gif.GifWork.none() }
+                            tile.opt.est_key = .Some(opt_key_of(state, tile))
                             let e_job = ExportJob {
                                 generation: e_gen,
                                 seq: tile.est_req_seq,
@@ -9722,8 +9747,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 reserved_name: "",
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
-                                is_gif: false,
-                                gif: mudae_crop.export_gif.GifWork.none(),
+                                is_gif: e_gif && !e_work.indices.is_empty(),
+                                gif: e_work,
                                 opt: .None,
                             }
                             put_active(mut state, move tile)

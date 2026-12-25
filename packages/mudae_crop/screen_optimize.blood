@@ -11,8 +11,8 @@ pub const CHEST_HEAD_H: f32 = 20.0
 
 /// O corpo da seção (campo do alvo e resultado) está na tela?
 pub fn opt_body_visible(s: State, tile: Tile) -> bool {
-    if !tile_outputs_gif(s, tile) { return false }
-    if output_compact(s) { opt_section_open(s) } else { s.opt.enabled }
+    if output_compact(s) { return opt_section_open(s) }
+    tile_outputs_gif(s, tile) && opt_shares_space(s)
 }
 
 /// As opções do Image Chest cedem o lugar à seção do GIF?
@@ -22,12 +22,24 @@ pub fn chest_options_folded(s: State, tile: Tile) -> bool {
 
 priv fn draw_optimize_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
     v.col("tile-optimize", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
-        switch_row(mut v, "tile-optimize-row", "tile-optimize-toggle", s.i18n.text(.ExportOptimizeHeading), s.opt.enabled, true, meta_w, .OptToggle)
+        let gif: bool = tile_outputs_gif(s, tile)
+        if gif {
+            switch_row(mut v, "tile-optimize-row", "tile-optimize-toggle", s.i18n.text(.ExportOptimizeHeading), s.opt.enabled, true, meta_w, .OptToggle)
+        }
         if opt_body_visible(s, tile) {
-            if s.opt.enabled { draw_optimize_target(s, meta_w, mut v) }
+            if gif && s.opt.enabled { draw_optimize_target(s, meta_w, mut v) }
             match opt_busy_of(s, tile) {
                 .Some(attempt) => draw_optimize_busy(s, attempt, meta_w, mut v),
-                .None => draw_optimize_result(s, tile, meta_w, mut v),
+                .None => {
+                    draw_optimize_result(s, tile, meta_w, mut v)
+                    match size_warning_text(s, tile) {
+                        .Some(warning) => {
+                            let warn_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.warn(), .Left)
+                            v.text_box("tile-size-warning", warning, .Fill, .Hug, warn_style)
+                        },
+                        .None => {}
+                    }
+                },
             }
         }
     }
@@ -78,8 +90,17 @@ priv fn draw_optimize_result(s: State, tile: Tile, meta_w: f32, mut v: ui.View<M
             )
             v.text_box("tile-optimize-sizes", s.i18n.render(sizes), .Fill, .Hug, meta_style)
             v.text_box("tile-optimize-details", s.i18n.render(mudae_crop.i18n.optimize_compression_ref(panel)), .Fill, .Hug, meta_style)
-            v.text_box("tile-optimize-target-state", s.i18n.text(mudae_crop.i18n.optimize_target_key(panel)), .Fill, .Hug, target_style)
-            v.button_box("tile-optimize-preview", s.i18n.text(mudae_crop.i18n.optimize_toggle_key(panel)), .Fixed { pt: meta_w }, .Fixed { pt: 28.0 }, toggle_style, .OptPreviewToggle)
+            let state_text: str = s.i18n.text(mudae_crop.i18n.optimize_target_key(panel))
+            let toggle_text: str = s.i18n.text(mudae_crop.i18n.optimize_toggle_key(panel))
+            if output_compact(s) {
+                v.row("tile-optimize-outcome", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    v.text_box("tile-optimize-target-state", state_text, .Fill, .Hug, target_style)
+                    v.button_box("tile-optimize-preview", toggle_text, .Hug, .Fixed { pt: 28.0 }, toggle_style, .OptPreviewToggle)
+                }
+            } else {
+                v.text_box("tile-optimize-target-state", state_text, .Fill, .Hug, target_style)
+                v.button_box("tile-optimize-preview", toggle_text, .Fixed { pt: meta_w }, .Fixed { pt: 28.0 }, toggle_style, .OptPreviewToggle)
+            }
         },
         .None => {}
     }
@@ -89,7 +110,7 @@ priv fn draw_optimize_result(s: State, tile: Tile, meta_w: f32, mut v: ui.View<M
 /// opções dividem o espaço com a seção do GIF.
 priv fn draw_chest_head(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
     let title: str = s.i18n.text(.SettingsSectionImageChest)
-    let shares: bool = output_compact(s) && tile_outputs_gif(s, tile) && opt_shares_space(s)
+    let shares: bool = output_compact(s) && opt_shares_space(s)
     if !shares {
         section_head(mut v, "tile-upload-heading", title, "")
         return

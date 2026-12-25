@@ -76,10 +76,16 @@ pub struct TileOpt {
     pub result: Option<OptResult>
     /// Sobe a cada resultado instalado: distingue as prévias.
     pub serial: u64
+    /// Bloco e formato que a estimativa mediu (issue #86); `None` antes do
+    /// primeiro despacho.
+    pub est_key: Option<OptKey>
+    pub est_gif: bool
+    /// Tamanho do último arquivo gravado, lido do disco (0 = nenhum).
+    pub file_bytes: u64
 }
 
 pub fn TileOpt.new() -> TileOpt {
-    TileOpt { ticket: 0u64, result: .None, serial: 0u64 }
+    TileOpt { ticket: 0u64, result: .None, serial: 0u64, est_key: .None, est_gif: false, file_bytes: 0u64 }
 }
 
 /// O GIF que o bloco exportaria agora: índices efetivos da origem e
@@ -488,9 +494,23 @@ pub fn opt_section_open(s: State) -> bool {
     }
 }
 
-/// Há o que mostrar na seção além do interruptor?
+/// Há o que mostrar acima do Image Chest além do interruptor? Com Otimizar
+/// GIF ligado, o alvo e o resultado; em qualquer formato, o aviso.
 pub fn opt_shares_space(s: State) -> bool {
-    s.opt.enabled
+    match active_tile(s) {
+        .Some(tile) => (s.opt.enabled && tile_outputs_gif(s, tile)) || size_to_warn(s, tile) is .Some(_),
+        .None => false,
+    }
+}
+
+/// O nome do arquivo de um caminho, com qualquer das duas barras.
+pub fn file_name_of(path: str) -> str {
+    let from: u64 = 0u64
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' { from = i + 1u64 }
+    }
+    path[from..path.len()].clone()
 }
 
 priv fn active_opt_busy(s: State) -> bool {
@@ -518,4 +538,123 @@ priv fn opt_cancel_mark(slot: std.sync.Shared<std.sync.Atomic<u64>>, ticket: u64
     let bit: u64 = mudae_crop.gif.gif_cancel_bit(ticket)
     let now: u64 = opt_atomic_load(slot)
     opt_atomic_store(slot, if on { now | bit } else if (now & bit) != 0u64 { now - bit } else { now })
+}
+
+// --- aviso de tamanho e estimativa por formato (issue #86) ---
+
+/// Marca a estimativa do bloco ativo como suja quando o que ela mediu já
+/// não é o que sairia: o formato mudou ou, em GIF, o trecho. (As edições
+/// do `Doc` já sujam a estimativa onde acontecem; em GIF confere tudo.)
+pub fn sync_estimate(mut s: State) {
+    let stale: bool = match active_tile(s) {
+        .Some(tile) => {
+            if !tile_ready(tile) || tile.est_dirty || tile.est_in_flight { false } else {
+                match tile.opt.est_key {
+                    .Some(key) => {
+                        let gif: bool = tile_outputs_gif(s, tile)
+                        let now = opt_key_of(s, tile)
+                        gif != tile.opt.est_gif || (gif && (now.doc != key.doc || now.trim_start != key.trim_start || now.trim_end != key.trim_end))
+                    },
+                    .None => false,
+                }
+            }
+        },
+        .None => false,
+    }
+    if stale {
+        match take_active(mut s) {
+            .Some(tile) => {
+                let tile = tile
+                tile.est_dirty = true
+                put_active(mut s, move tile)
+            },
+            .None => {}
+        }
+    }
+}
+
+/// Como mostrar o tamanho que a saída terá.
+@derive(Copy, Eq, Show)
+pub enum SizeSign {
+    Exact
+    Approximate
+    /// Teto: a busca vai parar no alvo (ou no menor possível).
+    Capped
+}
+
+/// O tamanho esperado da próxima exportação do bloco: o da última busca
+/// ainda válida, a estimativa do formato corrente ou, com Otimizar GIF
+/// ligado e a estimativa acima do alvo, o próprio alvo como teto.
+pub fn expected_size(s: State, tile: Tile) -> Option<(u64, SizeSign)> {
+    match opt_panel_of(s, tile) {
+        .Some(panel) => return .Some((panel.after_bytes, .Exact)),
+        .None => {}
+    }
+    let gif: bool = tile_outputs_gif(s, tile)
+    if tile.est_kind == 0u8 || tile.opt.est_gif != gif { return .None }
+    if gif && s.opt.enabled && tile.est_bytes > s.opt.target_bytes {
+        return .Some((s.opt.target_bytes, .Capped))
+    }
+    .Some((tile.est_bytes, if tile.est_kind == 1u8 { .Exact } else { .Approximate }))
+}
+
+pub fn size_text(s: State, bytes: u64, sign: SizeSign) -> str {
+    let plain: str = mudae_crop.export_png.format_byte_size(bytes)
+    match sign {
+        .Exact => plain,
+        .Approximate => s.i18n.render(mudae_crop.i18n.TextRef.new(.ExportEstimateApproximate).text("size", plain)),
+        .Capped => s.i18n.render(mudae_crop.i18n.TextRef.new(.ExportEstimateCapped).text("size", plain)),
+    }
+}
+
+/// O tamanho que merece aviso agora: o do arquivo gravado ou, sem ele, o
+/// esperado. Um teto igual à referência não avisa (o arquivo cabe nela ou
+/// abaixo); acima dela, sim.
+pub fn size_to_warn(s: State, tile: Tile) -> Option<(u64, SizeSign)> {
+    if tile.exp_status == 2u8 && mudae_crop.core.over_size_guidance(tile.opt.file_bytes) {
+        return .Some((tile.opt.file_bytes, .Exact))
+    }
+    match expected_size(s, tile) {
+        .Some((bytes, sign)) => {
+            let over: bool = if sign is .Capped { bytes > mudae_crop.core.SIZE_GUIDANCE_BYTES } else { mudae_crop.core.over_size_guidance(bytes) }
+            if over { .Some((bytes, sign)) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+/// O aviso pronto, com o sinal e o que fazer. Só orienta: nada aqui
+/// bloqueia exportar ou enviar.
+pub fn size_warning_text(s: State, tile: Tile) -> Option<str> {
+    match size_to_warn(s, tile) {
+        .Some((bytes, sign)) => {
+            let head: str = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportOverGuidance)
+                    .text("estimate", size_text(s, bytes, sign))
+                    .text("limit", "${target_mb_text(mudae_crop.core.SIZE_GUIDANCE_BYTES)} MiB"),
+            )
+            let gif: bool = tile_outputs_gif(s, tile)
+            // Com o resultado da busca ao lado na janela mínima, a frase
+            // principal basta: o alvo e o tamanho já estão à vista.
+            let tail: str = if output_compact(s) && opt_panel_of(s, tile) is .Some(_) {
+                ""
+            } else if gif && !s.opt.enabled {
+                s.i18n.text(.ExportOverGuidanceGif)
+            } else {
+                s.i18n.text(.ExportOverGuidanceReduced)
+            }
+            .Some("⚠ $head$tail")
+        },
+        .None => .None,
+    }
+}
+
+/// Testemunha da estimativa: só o encerramento da worker a interrompe.
+pub struct StopWatch {
+    stop: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+impl mudae_crop.gif.SearchWatch for StopWatch {
+    fn should_stop(w: Self) -> bool { opt_atomic_load(w.stop) != 0u64 }
+    fn rung_done(w: Self) {}
 }

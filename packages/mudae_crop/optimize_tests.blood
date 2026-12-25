@@ -421,8 +421,31 @@ test "painel inteiro à vista em 960×640: desligado, ligado, buscando, com resu
             out.push(overflow_of(s, "$tag resultado"))
             s.tiles[a].opt.result = .Some(fake_result(s, a, false, true))
             out.push(overflow_of(s, "$tag falha"))
+            // Aviso de tamanho (issue #86), antes e depois de exportar.
+            s.tiles[a].opt.result = .None
+            s.tiles[a].opt.est_gif = true
+            s.tiles[a].est_kind = 2u8
+            s.tiles[a].est_bytes = 23_456_789u64
+            send(mut s, .OptTargetChanged("20"))
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag aviso ligado"))
+            send(mut s, .OptToggle)
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag aviso desligado"))
+            send(mut s, .OptToggle)
+            s.tiles[a].opt.result = .Some(fake_result(s, a, false, false))
+            s.tiles[a].exp_status = 2u8
+            s.tiles[a].opt.file_bytes = 23_456_789u64
+            s.tiles[a].exp_path = "C:/Users/alguem/Pictures/saida/carta-mudae-9x14-2026-12-25-10-30-00.gif"
+            s.tiles[a].exp_w = 450u32
+            s.tiles[a].exp_h = 700u32
+            out.push(overflow_of(s, "$tag exportado com aviso"))
             send(mut s, .SetFormatPng)
+            s.tiles[a].exp_status = 0u8
             out.push(overflow_of(s, "$tag png"))
+            s.tiles[a].opt.est_gif = false
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag png com aviso"))
         }
     }
     assert out == ""
@@ -443,4 +466,101 @@ test "a seção só existe com origem animada e saída em GIF" {
     w2.prefer(.Instant)
     let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     assert ui.Scene.rect_of(w2, section) is .None
+}
+
+// --- aviso de tamanho (issue #86) ---
+
+test "aviso: um byte abaixo não avisa, exatamente na referência avisa" {
+    let limit: u64 = 15u64 * 1024u64 * 1024u64
+    assert mudae_crop.core.SIZE_GUIDANCE_BYTES == limit
+    assert !mudae_crop.core.over_size_guidance(limit - 1u64)
+    assert mudae_crop.core.over_size_guidance(limit)
+    for gif in [false, true] {
+        let s = gif_state(.PtBr, 1u32)
+        if !gif { send(mut s, .SetFormatPng) }
+        // Na estimativa…
+        s.tiles[0u64].est_kind = 1u8
+        s.tiles[0u64].opt.est_gif = gif
+        s.tiles[0u64].est_bytes = limit - 1u64
+        assert mudae_crop.app.size_warning_text(s, s.tiles[0u64]) is .None
+        s.tiles[0u64].est_bytes = limit
+        match mudae_crop.app.size_warning_text(s, s.tiles[0u64]) {
+            .Some(text) => {
+                // Sinal e palavras, não só cor; sem atribuir o limite ao Mudae.
+                assert text.starts_with("⚠ ")
+                assert text.contains("arquivo grande")
+                assert text.contains("Otimizar GIF") == gif
+                assert !text.contains("Mudae")
+            },
+            .None => { assert false },
+        }
+        // …e no arquivo gravado, pelo tamanho real.
+        s.tiles[0u64].est_bytes = 1000u64
+        s.tiles[0u64].exp_status = 2u8
+        s.tiles[0u64].opt.file_bytes = limit - 1u64
+        assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .None
+        s.tiles[0u64].opt.file_bytes = limit
+        assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) == .Some((limit, mudae_crop.app.SizeSign.Exact))
+    }
+}
+
+test "aviso na tela não bloqueia exportar nem enviar" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_kind = 2u8
+    s.tiles[0u64].opt.est_gif = true
+    s.tiles[0u64].est_bytes = 40_000_000u64
+    assert mudae_crop.app.size_warning_text(s, s.tiles[0u64]) is .Some(_)
+    send(mut s, .ExportPng)
+    assert s.export_requested
+    assert s.tiles[0u64].exp_status == 1u8
+    send(mut s, .UploadSend)
+    assert s.upload_requested
+}
+
+test "tamanho esperado: teto no alvo quando otimiza, e só do formato corrente" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_kind = 2u8
+    s.tiles[0u64].est_bytes = 40_000_000u64
+    // Estimativa de PNG não vale para GIF.
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) is .None
+    s.tiles[0u64].opt.est_gif = true
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) == .Some((40_000_000u64, mudae_crop.app.SizeSign.Approximate))
+    send(mut s, .OptToggle)
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) == .Some((mudae_crop.core.SIZE_GUIDANCE_BYTES, mudae_crop.app.SizeSign.Capped))
+    assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .None
+    send(mut s, .OptTargetChanged("18"))
+    assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .Some(_)
+}
+
+test "estimativa refaz quando muda o formato ou o trecho do GIF" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_dirty = false
+    s.tiles[0u64].opt.est_gif = true
+    s.tiles[0u64].opt.est_key = .Some(mudae_crop.app.opt_key_of(s, s.tiles[0u64]))
+    mudae_crop.app.sync_estimate(mut s)
+    assert !s.tiles[0u64].est_dirty
+    s.tiles[0u64].opt.est_gif = false
+    mudae_crop.app.sync_estimate(mut s)
+    assert s.tiles[0u64].est_dirty
+    s.tiles[0u64].est_dirty = false
+    s.tiles[0u64].opt.est_gif = true
+    match s.tiles[0u64].anim {
+        .Some(anim) => {
+            let anim = anim.clone()
+            anim.trim_end = 3u32
+            s.tiles[0u64].anim = .Some(anim)
+        },
+        .None => { assert false },
+    }
+    mudae_crop.app.sync_estimate(mut s)
+    assert s.tiles[0u64].est_dirty
+}
+
+test "estimativa do GIF: com até oito quadros é o tamanho exato do arquivo" {
+    provide { std.sys.SystemFs } { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = gif_state(.PtBr, 1u32)
+        let est = mudae_crop.export_gif.estimate_gif(work_of(s), s.tiles[0u64].doc.clone(), mudae_crop.gif.NeverStop {})?
+        assert est.kind is .Exact
+        assert est.bytes == made_or_fail(make(s)).bytes.len()
+    } }
 }
