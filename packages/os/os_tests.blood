@@ -570,3 +570,13 @@ test "escolher pasta usa o diálogo nativo quando ele existe" {
         assert picked == .Some("C:/saída")
     }
 }
+
+test "pasta do app: a injetada manda; sem ela, a do executável em teste" {
+    provide { mudae_crop.os.Native } {
+        assert mudae_crop.os.app_dir(.Some("/pacote/bin")) == "/pacote/bin"
+        let own = mudae_crop.os.app_dir(.Some(""))
+        assert own.len() > 0u64
+        assert !own.contains("\\")
+        assert own == mudae_crop.os.app_dir(.None)
+    }
+}

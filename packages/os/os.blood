@@ -154,6 +154,8 @@ pub extern service Native {
 
     fn locale_tag(mut out: [u8]) -> i32 = "mudae_crop_os_locale_tag"
 
+    fn exe_dir(mut out: [u8]) -> i32 = "mudae_crop_os_exe_dir"
+
     fn secret_protect(input: [u8], mut out: [u8]) -> i32 = "mudae_crop_os_secret_protect"
 
     fn secret_unprotect(input: [u8], mut out: [u8]) -> i32 = "mudae_crop_os_secret_unprotect"
@@ -231,6 +233,28 @@ pub shareable extern service DialogNative {
         title: [u8],
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_choose_folder_portal"
+}
+
+/// Pasta dos auxiliares do pacote: a que o lançador do Linux injeta em
+/// `MUDAE_CROP_APP_DIR` (`injected`), senão a do próprio executável. Vazia
+/// quando nem o sistema sabe dizer: aí só o `PATH` vale.
+pub fn app_dir(injected: Option<str>) -> str needs { Native } {
+    if injected is .Some(dir) {
+        if dir.len() > 0u64 { return dir.clone() }
+    }
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = Native.exe_dir(mut dst)
+    if rc <= 0 { return "" }
+    let dir: Option<str> = try {
+        .Some(std.bytes.Bytes.to_str_range(raw, 0u64, rc.to_u64())?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match dir {
+        .Some(value) => value,
+        .None => "",
+    }
 }
 
 /// Buffer de saída do caminho escolhido no diálogo nativo (UTF-8).

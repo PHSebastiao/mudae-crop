@@ -1719,23 +1719,6 @@ priv fn custom_height_changed(mut s: State, text: str) {
 }
 
 
-/// Pasta do executável (`argv[0]`), para procurar o auxiliar ao lado do
-/// app antes do PATH (spec §13). Sem `argv[0]` legível, só o PATH vale.
-pub fn waifu_app_dir() -> str needs { std.sys.Env } {
-    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
-    if args.len() == 0u64 { return "" }
-    let exe: str = args[0].clone()
-    let parent: Option<str> = try {
-        .Some(std.path.parent(exe)?)
-    } catch {
-        std.NotFound { .. } => .None
-    }
-    match parent {
-        .Some(dir) => dir,
-        .None => "",
-    }
-}
-
 /// Pede a sonda única do waifu2x, uma vez por sessão (spec §11): se o cache
 /// já tem estado, ou um pedido já está em voo, não pede de novo. Quem chama
 /// é o primeiro toque nos controles da seção; o laço executa e guarda.
@@ -8502,12 +8485,13 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         .Some(found) => found,
         .None => "",
     }
+    let app_dir: str = mudae_crop.os.app_dir(std.sys.Env.var("MUDAE_CROP_APP_DIR"))
     // Ferramentas de vídeo resolvidas uma vez, na thread da janela
     // (issue #53): pasta do app primeiro, PATH depois.
-    let video_tools = mudae_crop.os.resolve_video_tools()
+    let video_tools = mudae_crop.os.resolve_video_tools(app_dir)
     let temp_dir: str = mudae_crop.os.system_temp_dir()
     state.waifu_work_dir = temp_dir.clone()
-    state.waifu_programs = mudae_crop.os.waifu2x_candidates(waifu_app_dir())
+    state.waifu_programs = mudae_crop.os.waifu2x_candidates(app_dir)
     let dispatch_ns: u64 = 0u64
 
     let first_kind = w.step_host_with(state, mut sh, draw)

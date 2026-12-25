@@ -115,18 +115,13 @@ pub fn tool_path_in_app_dir(app_dir: str, name: str) -> str {
     }
 }
 
-/// Resolve as ferramentas: primeiro a pasta do app (a pasta injetada por
-/// `MUDAE_CROP_APP_DIR` quando existe — o std do Blood não expõe a pasta
-/// do executável), depois o nome puro para o `PATH`. É para a thread da
-/// janela chamar uma vez, como o `resolve_curl_program`.
-pub fn resolve_video_tools() -> VideoTools needs { std.sys.Env, std.sys.Fs } {
-    let app_dir: str = match std.sys.Env.var("MUDAE_CROP_APP_DIR") {
-        .Some(value) => value,
-        .None => "",
-    }
+/// Resolve as ferramentas: primeiro a pasta do app (`app_dir`), depois o
+/// nome puro para o `PATH`. É para a thread da janela chamar uma vez, como
+/// o `resolve_curl_program`.
+pub fn resolve_video_tools(app_dir: str) -> VideoTools needs { std.sys.Fs } {
     VideoTools {
         ffmpeg: resolve_one_tool(app_dir.clone(), "ffmpeg", FFMPEG_EXE_SHA256, FFMPEG_LINUX_SHA256),
-        ffprobe: resolve_one_tool(app_dir, "ffprobe", FFPROBE_EXE_SHA256, FFPROBE_LINUX_SHA256),
+        ffprobe: resolve_one_tool(app_dir.clone(), "ffprobe", FFPROBE_EXE_SHA256, FFPROBE_LINUX_SHA256),
     }
 }
 

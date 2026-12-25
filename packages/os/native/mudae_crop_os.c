@@ -6,10 +6,47 @@
  * Shelf, Secrets, FileDrop, VideoTool e Upscaler) entra nas etapas
  * seguintes, sempre aqui em mudae_crop.os, em arquivos pequenos e revisados.
  */
+#if !defined(_WIN32)
+#define _DEFAULT_SOURCE
+#endif
 #include <stdint.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 uint32_t mudae_crop_os_abi_version(void) {
     return 1u;
+}
+
+/*
+ * Pasta do executavel em UTF-8, com '/' e sem a barra final. Devolve o
+ * tamanho, ou -1 quando o sistema nao responde ou o caminho nao cabe.
+ */
+int32_t mudae_crop_os_exe_dir(uint8_t *out, uint64_t out_cap) {
+    if (out == NULL || out_cap < 2u || out_cap > (uint64_t)INT32_MAX) return -1;
+    int32_t n = -1;
+#if defined(_WIN32)
+    static WCHAR wide[32768];
+    DWORD len = GetModuleFileNameW(NULL, wide, 32768u);
+    if (len == 0u || len >= 32768u) return -1;
+    n = (int32_t)WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)len, (char *)out, (int)out_cap, NULL, NULL
+    );
+    if (n <= 0) return -1;
+    for (int32_t i = 0; i < n; i++) {
+        if (out[i] == (uint8_t)'\\') out[i] = (uint8_t)'/';
+    }
+#else
+    ssize_t got = readlink("/proc/self/exe", (char *)out, (size_t)out_cap);
+    if (got <= 0 || (uint64_t)got >= out_cap) return -1;
+    n = (int32_t)got;
+#endif
+    while (n > 0 && out[n - 1] != (uint8_t)'/') n--;
+    if (n > 1) n--;
+    return n > 0 ? n : -1;
 }
 
 /*

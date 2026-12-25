@@ -95,10 +95,9 @@ test "ferramenta: nome puro quando nada foi resolvido; pasta do app primeiro" {
 }
 
 test "resolução: cópia da pasta do app sem o SHA-256 pinado cai para o PATH (issue #68)" {
-    provide { std.sys.Env.Test, std.sys.MemFs } {
-        std.sys.Env.Test.set("MUDAE_CROP_APP_DIR", "/")
+    provide { std.sys.MemFs } {
         std.sys.Fs.write("/ffmpeg", [])?
-        let tools = resolve_video_tools()
+        let tools = resolve_video_tools("/")
         assert tools.ffmpeg == "ffmpeg"
         assert tools.ffprobe == "ffprobe"
     }
