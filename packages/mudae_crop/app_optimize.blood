@@ -1,0 +1,521 @@
+/// Otimizar GIF na tela (issue #85): opções da sessão, plano dos quadros
+/// comum às três saídas e o resultado da busca guardado no bloco.
+///
+/// O resultado vale só para o bloco como estava no despacho: `OptKey`
+/// guarda `Doc`, trecho e alvo, e qualquer diferença o descarta. Como no
+/// original, a otimização começa desligada, não é lembrada entre aberturas
+/// e mexer no alvo não a liga.
+namespace mudae_crop.app
+
+/// Menor alvo aceito (o mesmo do original): abaixo disso não há GIF.
+pub const OPT_TARGET_MIN: u64 = 64u64 * 1024u64
+/// Maior alvo aceito: 1024 MB, só para o campo não estourar a conta.
+pub const OPT_TARGET_MAX: u64 = 1024u64 * 1024u64 * 1024u64
+pub const MIB: u64 = 1024u64 * 1024u64
+
+/// Um trabalho de exportação otimizado em andamento: serve para cancelar
+/// a busca de um bloco que saiu da prancheta.
+@derive(Copy, Eq, Show)
+pub struct OptRun {
+    pub generation: u64
+    pub ticket: u64
+}
+
+/// Opções e pedidos da sessão.
+pub struct OptUi {
+    pub enabled: bool
+    pub target_text: str
+    pub target_bytes: u64
+    /// Escolha da pessoa para a seção aberta/fechada na janela mínima;
+    /// `None` = automático.
+    pub open: Option<bool>
+    pub last_ticket: u64
+    pub running: Vec<OptRun>
+    /// Bilhetes a cancelar, consumidos pelo laço.
+    pub cancel_tickets: Vec<u64>
+    /// Cópias dos átomos de progresso (exportação e envio).
+    pub progress: u64
+    pub upload_progress: u64
+}
+
+pub fn OptUi.new() -> OptUi {
+    OptUi {
+        enabled: false,
+        target_text: "15",
+        target_bytes: mudae_crop.core.SIZE_GUIDANCE_BYTES,
+        open: .None,
+        last_ticket: 0u64,
+        running: [],
+        cancel_tickets: [],
+        progress: 0u64,
+        upload_progress: 0u64,
+    }
+}
+
+/// Com que bloco e alvo a busca rodou.
+@derive(Eq)
+pub struct OptKey {
+    pub doc: mudae_crop.core.Doc
+    pub trim_start: u32
+    pub trim_end: u32
+    pub target_bytes: u64
+}
+
+/// O que a busca devolveu, com os quadros da linha do tempo que cada
+/// quadro do arquivo representa (a prévia "depois" usa).
+pub struct OptResult {
+    pub key: OptKey
+    pub frames: Vec<u32>
+    pub made: mudae_crop.export_gif.GifMade
+}
+
+/// O que o bloco guarda da otimização.
+pub struct TileOpt {
+    /// Bilhete da exportação otimizada em andamento (0 = nenhuma).
+    pub ticket: u64
+    pub result: Option<OptResult>
+    /// Sobe a cada resultado instalado: distingue as prévias.
+    pub serial: u64
+}
+
+pub fn TileOpt.new() -> TileOpt {
+    TileOpt { ticket: 0u64, result: .None, serial: 0u64 }
+}
+
+/// O GIF que o bloco exportaria agora: índices efetivos da origem e
+/// atrasos com trecho/edições já aplicados. O par devolve também os
+/// quadros da linha do tempo, na ordem de saída.
+pub fn gif_plan(tile: Tile) -> (mudae_crop.export_gif.GifWork, Vec<u32>) {
+    let work = mudae_crop.export_gif.GifWork.none()
+    let frames: Vec<u32> = []
+    work.path = tile.source_path.clone()
+    work.src_w = tile.src_w
+    work.src_h = tile.src_h
+    if tile.has_bytes { work.bytes = tile.source_bytes.clone() }
+    match tile.anim {
+        .Some(anim) => {
+            work.loop_count = match anim.loop_count { .Some(n) => n, .None => 0u32 }
+            let total = frames_grid_total_of(anim.clone())
+            let source = frames_grid_source_of(anim.clone())
+            let gi: u32 = anim.trim_start
+            while gi <= anim.trim_end && gi < total {
+                match mudae_crop.frames_grid.effective_index(tile.doc.frame_edits.view_of(), total, gi) {
+                    .Some(effective) => {
+                        work.indices.push(effective)
+                        work.delays_ms.push(mudae_crop.frames_grid.frame_delay(tile.doc.frame_edits.view_of(), gi, source[gi.to_u64()].delay_ms))
+                        frames.push(gi)
+                    },
+                    .None => {}
+                }
+                gi += 1u32
+            }
+        },
+        .None => {}
+    }
+    (work, frames)
+}
+
+/// O bloco sai em GIF nas três saídas? Formato GIF na sessão e origem GIF
+/// animada; os demais blocos continuam em PNG.
+pub fn tile_outputs_gif(s: State, tile: Tile) -> bool {
+    s.export_format is .Gif && gif_export_ok(tile)
+}
+
+pub fn opt_key_of(s: State, tile: Tile) -> OptKey {
+    let (from, to): (u32, u32) = match tile.anim {
+        .Some(anim) => (anim.trim_start, anim.trim_end),
+        .None => (0u32, 0u32),
+    }
+    OptKey { doc: tile.doc.clone(), trim_start: from, trim_end: to, target_bytes: s.opt.target_bytes }
+}
+
+/// O resultado guardado ainda descreve o bloco como ele está?
+pub fn opt_is_current(s: State, tile: Tile) -> bool {
+    match tile.opt.result {
+        .Some(result) => s.opt.enabled && tile_outputs_gif(s, tile) && result.key == opt_key_of(s, tile),
+        .None => false,
+    }
+}
+
+/// O painel antes/depois do bloco, se a última busca ainda vale e terminou.
+pub fn opt_panel_of(s: State, tile: Tile) -> Option<mudae_crop.gif.OptimizePanel> {
+    if !opt_is_current(s, tile) { return .None }
+    match tile.opt.result {
+        .Some(result) => result.made.panel,
+        .None => .None,
+    }
+}
+
+/// A última busca falhou e o arquivo saiu sem otimização?
+pub fn opt_failed_of(s: State, tile: Tile) -> bool {
+    if !opt_is_current(s, tile) { return false }
+    match tile.opt.result {
+        .Some(result) => result.made.search_failed,
+        .None => false,
+    }
+}
+
+/// Joga fora os resultados que uma edição venceu. O laço chama a cada
+/// volta; a tela já não os mostra antes disso (`opt_is_current`).
+pub fn purge_stale_opt(mut s: State) -> bool {
+    let purged: bool = false
+    for i in 0..s.tiles.len() {
+        let stale: bool = s.tiles[i].opt.result is .Some(_) && !opt_is_current(s, s.tiles[i])
+        if stale {
+            match take_at(mut s, i) {
+                .Some(tile) => {
+                    let tile = tile
+                    tile.opt.result = .None
+                    put_at(mut s, i, move tile)
+                    purged = true
+                },
+                .None => {}
+            }
+        }
+    }
+    purged
+}
+
+/// Trabalho GIF do bloco pronto para despachar, com a opção corrente e o
+/// bilhete. Resultado ainda válido viaja junto e poupa a busca. `None`
+/// quando o bloco não sai em GIF. Com a opção ligada devolve também a
+/// chave que acompanha o resultado.
+pub struct GifDispatch {
+    pub work: mudae_crop.export_gif.GifWork
+    pub opt: Option<OptPlan>
+}
+
+pub struct OptPlan {
+    pub key: OptKey
+    pub frames: Vec<u32>
+}
+
+pub fn gif_dispatch(s: State, tile: Tile, ticket: u64) -> Option<GifDispatch> {
+    if !tile_outputs_gif(s, tile) { return .None }
+    let (work, frames) = gif_plan(tile)
+    let work = work
+    if work.indices.is_empty() { return .None }
+    if !s.opt.enabled { return .Some(GifDispatch { work, opt: .None }) }
+    work.optimize = true
+    work.target_bytes = s.opt.target_bytes
+    work.ticket = ticket
+    if opt_panel_of(s, tile) is .Some(_) {
+        match tile.opt.result {
+            .Some(result) => { work.ready = .Some(result.made.clone()) },
+            .None => {}
+        }
+    }
+    .Some(GifDispatch { work, opt: .Some(OptPlan { key: opt_key_of(s, tile), frames }) })
+}
+
+/// Bilhete novo de exportação otimizada (nunca zero).
+pub fn next_opt_ticket(mut s: State) -> u64 {
+    s.opt.last_ticket += 1u64
+    s.opt.last_ticket
+}
+
+/// Junta os bytes prontos à chave do pedido.
+pub fn opt_result_from(opt: Option<OptPlan>, made: mudae_crop.export_gif.GifMade) -> Option<OptResult> {
+    match opt {
+        .Some(plan) => .Some(OptResult { key: plan.key.clone(), frames: plan.frames.clone(), made: made.clone() }),
+        .None => .None,
+    }
+}
+
+/// Pede o cancelamento da exportação otimizada do bloco ativo.
+pub fn cancel_active_opt(mut s: State) {
+    let ticket: u64 = match active_tile(s) {
+        .Some(tile) => tile.opt.ticket,
+        .None => 0u64,
+    }
+    if ticket != 0u64 { s.opt.cancel_tickets.push(ticket) }
+}
+
+/// Pede o cancelamento das buscas em voo do lote Exportar todos.
+pub fn cancel_batch_opts(mut s: State) {
+    for run in s.opt.running.clone() {
+        match mudae_crop.export_all.index_of_generation(s.expall, run.generation) {
+            .Some(index) => {
+                if s.expall.items[index].status == .Running { s.opt.cancel_tickets.push(run.ticket) }
+            },
+            .None => {}
+        }
+    }
+}
+
+/// Fecha a conta dos trabalhos: tira os que o bloco já não espera e pede
+/// o cancelamento dos que perderam o bloco (removido da prancheta).
+pub fn settle_opt_runs(mut s: State) {
+    let kept: Vec<OptRun> = []
+    for run in s.opt.running.clone() {
+        match find_generation(s, run.generation) {
+            .Some(i) => {
+                if s.tiles[i].opt.ticket == run.ticket { kept.push(run) }
+            },
+            .None => s.opt.cancel_tickets.push(run.ticket),
+        }
+    }
+    s.opt.running = kept
+}
+
+/// O bloco está com uma busca em andamento? Devolve a tentativa corrente
+/// (0 = na fila). Vale para a exportação e, com `upload_busy`, o envio.
+pub fn opt_busy_of(s: State, tile: Tile) -> Option<u64> {
+    if tile.opt.ticket != 0u64 {
+        return match mudae_crop.gif.gif_progress_attempt(s.opt.progress, tile.opt.ticket) {
+            .Some(n) => .Some(n),
+            .None => .Some(0u64),
+        }
+    }
+    if s.opt.enabled && tile_outputs_gif(s, tile) && upload_is_sending(tile) && s.opt.upload_progress > 0u64 {
+        return mudae_crop.gif.gif_progress_attempt(s.opt.upload_progress, 0u64)
+    }
+    .None
+}
+
+/// O cancelar do painel: a exportação do bloco ou, sem ela, o envio.
+pub fn cancel_opt_from_panel(mut s: State) {
+    let exporting: bool = match active_tile(s) {
+        .Some(tile) => tile.opt.ticket != 0u64,
+        .None => false,
+    }
+    if exporting { cancel_active_opt(mut s) } else { s.upload_cancel_requested = true }
+}
+
+/// Há busca rodando em algum lugar? O laço acorda mais vezes para mostrar
+/// o progresso.
+pub fn opt_any_running(s: State) -> bool {
+    if s.opt.running.len() > 0u64 { return true }
+    if !s.opt.enabled { return false }
+    for tile in s.tiles.view_of() {
+        if upload_is_sending(tile) { return true }
+    }
+    false
+}
+
+pub fn upload_is_sending(tile: Tile) -> bool {
+    match tile.up_block.state {
+        mudae_crop.chest.UploadState.Preparing | mudae_crop.chest.UploadState.Sending => true,
+        _ => false,
+    }
+}
+
+/// Alvo em MB: inteiro ou com uma parte decimal, ponto ou vírgula. Fora
+/// dos limites é aparado; texto que não é número devolve `None`.
+pub fn parse_target_mb(text: str) -> Option<u64> {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() == 0u64 || trimmed.len() > 12u64 { return .None }
+    let whole: u64 = 0u64
+    let frac: u64 = 0u64
+    let scale: u64 = 1u64
+    let digits: u64 = 0u64
+    let dotted: bool = false
+    for i in 0..trimmed.len() {
+        let b: u8 = trimmed.byte(i)
+        if b == '.' || b == ',' {
+            if dotted { return .None }
+            dotted = true
+        } else if b >= '0' && b <= '9' {
+            let d: u64 = (b - '0').to_u64()
+            digits += 1u64
+            if !dotted {
+                whole = whole * 10u64 + d
+            } else if scale < 1000u64 {
+                frac = frac * 10u64 + d
+                scale = scale * 10u64
+            }
+        } else {
+            return .None
+        }
+    }
+    if digits == 0u64 { return .None }
+    if whole >= 1024u64 { return .Some(OPT_TARGET_MAX) }
+    let bytes: u64 = whole * MIB + frac * MIB / scale
+    if bytes == 0u64 { return .None }
+    .Some(std.num.clamp<u64>(bytes, OPT_TARGET_MIN, OPT_TARGET_MAX))
+}
+
+pub fn opt_target_changed(mut s: State, text: str) {
+    s.opt.target_text = text.clone()
+    match parse_target_mb(text) {
+        .Some(bytes) => { s.opt.target_bytes = bytes },
+        .None => {}
+    }
+}
+
+/// O alvo em MB para frases, com até uma casa ("15", "7.5").
+pub fn target_mb_text(bytes: u64) -> str {
+    let tenths: u64 = (bytes * 10u64 + MIB / 2u64) / MIB
+    if tenths % 10u64 == 0u64 { "${tenths / 10u64}" } else { "${tenths / 10u64}.${tenths % 10u64}" }
+}
+
+/// Alterna a prévia do bloco ativo entre antes e depois.
+pub fn toggle_opt_preview(mut s: State) {
+    match take_active(mut s) {
+        .Some(tile) => {
+            let tile = tile
+            match std.mem.replace(mut tile.opt.result, .None) {
+                .Some(result) => {
+                    let result = result
+                    match result.made.panel {
+                        .Some(panel) => {
+                            let panel = panel
+                            panel.toggle_preview()
+                            result.made.panel = .Some(panel)
+                        },
+                        .None => {}
+                    }
+                    tile.opt.result = .Some(result)
+                },
+                .None => {}
+            }
+            put_active(mut s, move tile)
+        },
+        .None => {}
+    }
+}
+
+/// A prévia do bloco ativo mostra o GIF otimizado? Só com resultado
+/// válido, no lado "depois", e fora dos modos que precisam da origem
+/// (Ajustar, destaque, conta-gotas, grade de quadros).
+pub fn opt_preview_on(s: State, tile: Tile, full: bool) -> bool {
+    if full || tile.eyedropper || tile.gesture is .Some(_) || s.grid.open { return false }
+    match opt_panel_of(s, tile) {
+        .Some(panel) => panel.showing_after,
+        .None => false,
+    }
+}
+
+/// O quadro do arquivo otimizado que mostra o quadro `frame` da linha do
+/// tempo; fora do trecho, o mais próximo.
+pub fn opt_frame_index(frames: [u32], frame: u32) -> u32 {
+    let best: u32 = 0u32
+    let i: u64 = 0u64
+    while i < frames.len() {
+        if frames[i] <= frame { best = i.to_u32() }
+        i += 1u64
+    }
+    best
+}
+
+/// Instala o desfecho de uma busca no bloco. Bloco editado no meio não
+/// recebe nada: o resultado já nasceria vencido.
+pub fn install_opt_result(s: State, mut tile: Tile, result: Option<OptResult>) {
+    match result {
+        .Some(found) => {
+            if found.key == opt_key_of(s, tile) {
+                tile.opt.result = .Some(found.clone())
+                tile.opt.serial += 1u64
+            }
+        },
+        .None => {}
+    }
+}
+
+/// De onde a prévia "depois" tira o quadro: os bytes otimizados, o quadro
+/// deles e um `Doc` neutro (o recorte e a borda já estão nos pixels).
+pub struct OptPreview {
+    pub key: u64
+    pub index: u32
+    pub bytes: Vec<u8>
+    pub doc: mudae_crop.core.Doc
+}
+
+/// `None` quando a reprodução do bloco está na origem (`AnimView.after`).
+pub fn opt_preview_source(tile: Tile, frame: u32) -> Option<OptPreview> {
+    let after: u64 = match tile.anim {
+        .Some(anim) => anim.view.after,
+        .None => 0u64,
+    }
+    if after == 0u64 { return .None }
+    match tile.opt.result {
+        .Some(result) => {
+            let doc = mudae_crop.crop.full_source_doc(
+                mudae_crop.core.Doc.default(),
+                mudae_crop.core.SourceInfo.still(result.made.width, result.made.height),
+            )
+            doc.border.width = 0u32
+            .Some(OptPreview {
+                // Faixa própria: nunca coincide com uma geração de bloco.
+                key: (1u64 << 62u64) + tile.generation * 1_000_000u64 + after,
+                index: opt_frame_index(result.frames.view_of(), frame),
+                bytes: result.made.bytes.clone(),
+                doc,
+            })
+        },
+        .None => .None,
+    }
+}
+
+/// Separa o despacho nas duas partes que o pacote do trabalhador leva.
+pub fn split_gif_dispatch(dispatch: Option<GifDispatch>) -> (mudae_crop.export_gif.GifWork, Option<OptPlan>) {
+    match dispatch {
+        .Some(found) => (found.work.clone(), found.opt.clone()),
+        .None => (mudae_crop.export_gif.GifWork.none(), .None),
+    }
+}
+
+/// Lote cancelado: os blocos que não chegaram a sair voltam ao repouso.
+pub fn release_skipped_tiles(mut s: State) {
+    for item in s.expall.items.clone() {
+        if item.status == .Skipped {
+            match find_generation(s, item.generation) {
+                .Some(i) => {
+                    match take_at(mut s, i) {
+                        .Some(tile) => {
+                            let tile = tile
+                            if tile.exp_status == 1u8 { tile.exp_status = 0u8 }
+                            put_at(mut s, i, move tile)
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+        }
+    }
+}
+
+/// Na janela mínima, a seção Otimizar GIF está aberta (e as opções do Image
+/// Chest, recolhidas)? Com uma busca andando fica sempre aberta: é onde
+/// mora o cancelar. Sem escolha da pessoa, abre com a opção ligada.
+pub fn opt_section_open(s: State) -> bool {
+    if !opt_shares_space(s) { return false }
+    if active_opt_busy(s) { return true }
+    match s.opt.open {
+        .Some(open) => open,
+        .None => true,
+    }
+}
+
+/// Há o que mostrar na seção além do interruptor?
+pub fn opt_shares_space(s: State) -> bool {
+    s.opt.enabled
+}
+
+priv fn active_opt_busy(s: State) -> bool {
+    match active_tile(s) {
+        .Some(tile) => opt_busy_of(s, tile) is .Some(_),
+        .None => false,
+    }
+}
+
+priv fn opt_atomic_load(slot: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(slot, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+priv fn opt_atomic_store(slot: std.sync.Shared<std.sync.Atomic<u64>>, value: u64) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(slot, |a: std.sync.Atomic<u64>| -> () {
+        a.store(value, std.sync.Ordering.Release)
+    })
+}
+
+/// Liga ou limpa o bit de um bilhete na máscara. Só a thread da janela
+/// escreve nela, então ler e gravar em dois passos não perde nada.
+priv fn opt_cancel_mark(slot: std.sync.Shared<std.sync.Atomic<u64>>, ticket: u64, on: bool) {
+    let bit: u64 = mudae_crop.gif.gif_cancel_bit(ticket)
+    let now: u64 = opt_atomic_load(slot)
+    opt_atomic_store(slot, if on { now | bit } else if (now & bit) != 0u64 { now - bit } else { now })
+}

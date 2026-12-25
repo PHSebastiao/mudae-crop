@@ -44,3 +44,8 @@ pub fn check_export_side(width: u32, height: u32) -> Option<LimitError> {
         .None
     }
 }
+
+/// Tamanho de referência da saída: 15 × 1024 × 1024 bytes. É o alvo
+/// padrão de Otimizar GIF (issue #85) e o ponto a partir do qual a tela
+/// avisa (issue #86). Só orienta: nunca bloqueia exportar nem enviar.
+pub const SIZE_GUIDANCE_BYTES: u64 = 15u64 * 1024u64 * 1024u64

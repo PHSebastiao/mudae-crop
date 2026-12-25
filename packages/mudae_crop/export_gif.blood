@@ -1,0 +1,185 @@
+/// Exportação GIF com busca pelo alvo (issue #85): o trecho comum aos
+/// três caminhos de saída — Exportar, Exportar todos e Enviar. Decodifica
+/// e renderiza os quadros do plano em fluxo (um quadro decodificado por
+/// vez na memória), codifica e, com a otimização ligada, procura o menor
+/// aperto que cabe no alvo.
+///
+/// Desligada, os bytes são os mesmos de `export_png.render_export_gif`.
+/// Falha da busca não perde o arquivo: sai a versão sem otimização e quem
+/// chama avisa. Cancelar falha com `ExportError.Cancelled` antes de
+/// qualquer escrita em disco.
+namespace mudae_crop.export_gif
+
+/// O que gravar: quadros da origem na ordem de saída, atrasos efetivos,
+/// loop e os bytes do GIF de origem (vazio = ler `path`).
+pub struct GifWork {
+    pub indices: Vec<u32>
+    pub delays_ms: Vec<u32>
+    pub loop_count: u32
+    pub bytes: Vec<u8>
+    pub path: str
+    pub src_w: u32
+    pub src_h: u32
+    pub optimize: bool
+    pub target_bytes: u64
+    /// Bilhete do cancelamento (`gif.SearchControl`).
+    pub ticket: u64
+    /// Resultado de uma busca anterior ainda válida para o mesmo bloco:
+    /// grava/envia sem procurar de novo.
+    pub ready: Option<GifMade>
+}
+
+pub fn GifWork.none() -> GifWork {
+    GifWork {
+        indices: [],
+        delays_ms: [],
+        loop_count: 0u32,
+        bytes: [],
+        path: "",
+        src_w: 0u32,
+        src_h: 0u32,
+        optimize: false,
+        target_bytes: 0u64,
+        ticket: 0u64,
+        ready: .None,
+    }
+}
+
+/// O arquivo pronto na memória. `panel` só existe quando a busca terminou;
+/// `search_failed` diz que ela falhou e os bytes são os sem otimização.
+pub struct GifMade {
+    pub bytes: Vec<u8>
+    pub width: u32
+    pub height: u32
+    pub panel: Option<mudae_crop.gif.OptimizePanel>
+    pub search_failed: bool
+}
+
+/// Os bytes da origem: os da memória ou os do arquivo.
+priv fn work_bytes(work: GifWork) -> Vec<u8> needs { std.sys.Fs } fails { mudae_crop.export_png.ExportError } {
+    if work.bytes.len() > 0u64 { return work.bytes.clone() }
+    let read: Vec<u8> = try {
+        std.sys.Fs.read(work.path.clone())?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+    if read.is_empty() { fail .Encode }
+    read
+}
+
+/// Decodifica e renderiza os quadros pedidos, em qualidade final. Um só
+/// produtor atende todos os índices: pedidos em ordem avançam um quadro
+/// por vez em vez de reabrir o GIF a cada quadro.
+pub fn render_gif_frames<W: ?Discard + mudae_crop.gif.SearchWatch>(
+    move bytes: Vec<u8>,
+    indices: [u32],
+    delays_ms: [u32],
+    src_w: u32,
+    src_h: u32,
+    doc: mudae_crop.core.Doc,
+    watch: W,
+) -> (Vec<mudae_crop.gif.InputFrame>, u32, u32) fails { mudae_crop.export_png.ExportError } {
+    if indices.len() == 0u64 || src_w == 0u32 || src_h == 0u32 { fail .InvalidSource }
+    let clean = doc.normalize(mudae_crop.core.SourceInfo.still(src_w, src_h))
+    let (out_w, out_h) = clean.output_size()
+    match mudae_crop.export_png.check_export_dimensions(out_w, out_h) {
+        .Some(error) => fail error,
+        .None => {}
+    }
+    let producer = mudae_crop.anim.GifProducer.new(move bytes)
+    let inputs: Vec<mudae_crop.gif.InputFrame> = []
+    let i: u64 = 0u64
+    while i < indices.len() {
+        if watch.should_stop() { fail .Cancelled }
+        let decoded: Option<mudae_crop.anim.RawFrame> = try {
+            mudae_crop.anim.decode_at(mut producer, indices[i])?
+        } catch {
+            image.Error.Unsupported | image.Error.Malformed | image.Error.PixelLimit { .. } => .None,
+        }
+        match decoded {
+            .Some(raw) => {
+                if raw.pixels.len() != src_w.to_u64() * src_h.to_u64() * 4u64 { fail .InvalidSource }
+                let delay_ms: u32 = if i < delays_ms.len() { delays_ms[i] } else { raw.delay_ms }
+                let rendered = mudae_crop.import.render_pixels_preview_bordered(
+                    raw.pixels, src_w, src_h, clean, out_w, out_h, .Final, true,
+                )
+                inputs.push(mudae_crop.gif.InputFrame { pixels: rendered.pixels, delay_ms })
+            },
+            .None => fail .Encode,
+        }
+        i += 1u64
+    }
+    (inputs, out_w, out_h)
+}
+
+/// Codifica os quadros renderizados: sem otimizar, o codificador de
+/// sempre; otimizando, a busca pelo alvo.
+pub fn encode_gif_frames<W: ?Discard + mudae_crop.gif.SearchWatch>(
+    width: u32,
+    height: u32,
+    frames: [mudae_crop.gif.InputFrame],
+    loop_count: u32,
+    optimize: bool,
+    target_bytes: u64,
+    watch: W,
+) -> GifMade needs { std.tasks.Tasks } fails { mudae_crop.export_png.ExportError } {
+    let search_failed: bool = false
+    if optimize {
+        let opts = mudae_crop.gif.OptimizeOptions { target_bytes, dither: .Auto, loop_count, error_limit: mudae_crop.export_png.GIF_ERROR_LIMIT }
+        let found: Option<mudae_crop.gif.OptimizeResult> = try {
+            .Some(mudae_crop.gif.gif_optimize_to_target_watched(width, height, frames, opts, watch)?)
+        } catch {
+            mudae_crop.gif.OptimizeError.Cancelled => fail .Cancelled,
+            mudae_crop.gif.OptimizeError.InvalidCandidate => .None,
+            mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => .None,
+        }
+        match found {
+            .Some(result) => {
+                let panel = mudae_crop.gif.gif_optimize_panel(result)
+                return GifMade { bytes: result.bytes.clone(), width, height, panel: .Some(panel), search_failed: false }
+            },
+            .None => { search_failed = true },
+        }
+    }
+    let bytes: Vec<u8> = mudae_crop.export_png.encode_gif_plain(width, height, frames, loop_count)?
+    GifMade { bytes, width, height, panel: .None, search_failed }
+}
+
+/// O trabalho inteiro, da origem aos bytes prontos para gravar ou enviar.
+pub fn make_gif<W: ?Discard + mudae_crop.gif.SearchWatch>(work: GifWork, doc: mudae_crop.core.Doc, watch: W) -> GifMade needs { std.sys.Fs, std.tasks.Tasks } fails { mudae_crop.export_png.ExportError } {
+    match work.ready {
+        .Some(made) => return made.clone(),
+        .None => {}
+    }
+    let source: Vec<u8> = work_bytes(work)?
+    let (frames, width, height) = render_gif_frames(
+        move source, work.indices.view_of(), work.delays_ms.view_of(), work.src_w, work.src_h, doc, watch,
+    )?
+    let made = encode_gif_frames(width, height, frames.view_of(), work.loop_count, work.optimize, work.target_bytes, watch)?
+    // Última conferência antes de alguém gravar: cancelado aqui, nenhum
+    // arquivo nasce.
+    if watch.should_stop() { fail .Cancelled }
+    made
+}
+
+/// Estimativa do GIF sem perda por até 8 quadros espaçados: só eles são
+/// decodificados e renderizados.
+pub fn estimate_gif<W: ?Discard + mudae_crop.gif.SearchWatch>(work: GifWork, doc: mudae_crop.core.Doc, watch: W) -> mudae_crop.export_png.PngEstimate needs { std.sys.Fs } fails { mudae_crop.export_png.ExportError } {
+    let total: u64 = work.indices.len()
+    let indices: Vec<u32> = []
+    let delays: Vec<u32> = []
+    for i in mudae_crop.gif.gif_estimate_indices(total) {
+        indices.push(work.indices[i])
+        if i < work.delays_ms.len() { delays.push(work.delays_ms[i]) }
+    }
+    let source: Vec<u8> = work_bytes(work)?
+    let (frames, width, height) = render_gif_frames(
+        move source, indices.view_of(), delays.view_of(), work.src_w, work.src_h, doc, watch,
+    )?
+    let bytes: u64 = try {
+        mudae_crop.gif.gif_estimate_sampled(width, height, frames.view_of(), total)?
+    } catch {
+        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => fail .Encode,
+    }
+    mudae_crop.export_png.PngEstimate { bytes, width, height, kind: if indices.len() == total { .Exact } else { .Approximate } }
+}

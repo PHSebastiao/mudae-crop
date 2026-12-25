@@ -15,5 +15,7 @@ pub fn export_error_key(error: mudae_crop.export_png.ExportError) -> Key {
         .WaifuUnavailable => .WaifuHelperMissing,
         .WaifuFailed => .Waifu2xFailed,
         .WaifuOpacityLost => .WaifuOpacityLost,
+        // --- otimizar GIF (issue #85) ---
+        .Cancelled => .AppExportCancelled,
     }
 }

@@ -212,7 +212,8 @@ priv fn save_ok(
         | mudae_crop.export_png.ExportError.FolderUnavailable
         | mudae_crop.export_png.ExportError.WaifuUnavailable
         | mudae_crop.export_png.ExportError.WaifuFailed
-        | mudae_crop.export_png.ExportError.WaifuOpacityLost => .None,
+        | mudae_crop.export_png.ExportError.WaifuOpacityLost
+        | mudae_crop.export_png.ExportError.Cancelled => .None,
     }
 }
 

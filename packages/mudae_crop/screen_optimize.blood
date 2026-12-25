@@ -1,0 +1,114 @@
+/// A seção "Otimizar GIF" do painel SAÍDA (issue #85): liga/desliga, alvo
+/// em MB, andamento com cancelar e o resultado com antes/depois.
+///
+/// Na janela mínima ela divide o espaço com as opções do Image Chest: uma
+/// das duas fica aberta por vez (`opt_section_open`) e a outra vira só o
+/// título, que se clica para trocar.
+namespace mudae_crop.app
+
+/// Altura do título clicável do Image Chest na janela mínima.
+pub const CHEST_HEAD_H: f32 = 20.0
+
+/// O corpo da seção (campo do alvo e resultado) está na tela?
+pub fn opt_body_visible(s: State, tile: Tile) -> bool {
+    if !tile_outputs_gif(s, tile) { return false }
+    if output_compact(s) { opt_section_open(s) } else { s.opt.enabled }
+}
+
+/// As opções do Image Chest cedem o lugar à seção do GIF?
+pub fn chest_options_folded(s: State, tile: Tile) -> bool {
+    output_compact(s) && opt_body_visible(s, tile)
+}
+
+priv fn draw_optimize_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
+    v.col("tile-optimize", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+        switch_row(mut v, "tile-optimize-row", "tile-optimize-toggle", s.i18n.text(.ExportOptimizeHeading), s.opt.enabled, true, meta_w, .OptToggle)
+        if opt_body_visible(s, tile) {
+            if s.opt.enabled { draw_optimize_target(s, meta_w, mut v) }
+            match opt_busy_of(s, tile) {
+                .Some(attempt) => draw_optimize_busy(s, attempt, meta_w, mut v),
+                .None => draw_optimize_result(s, tile, meta_w, mut v),
+            }
+        }
+    }
+}
+
+priv fn draw_optimize_target(s: State, meta_w: f32, mut v: ui.View<Msg>) {
+    let label_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+    let field_style = field_box_style(mut v)
+    v.row("tile-optimize-target-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text("tile-optimize-target-label", s.i18n.text(.ExportTargetMb), label_style)
+        v.field(
+            "tile-optimize-target",
+            s.i18n.text(.ExportTargetMbLabel),
+            s.opt.target_text.clone(),
+            ui.FieldSpec { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 28.0 }, style: field_style },
+            |move text: str| -> Msg { .OptTargetChanged(text) },
+        )
+    }
+}
+
+priv fn draw_optimize_busy(s: State, attempt: u64, meta_w: f32, mut v: ui.View<Msg>) {
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+    let cancel_style = tone_style(mut v, .Soft, .Center, 10.0, 10.0, false)
+    let label: str = if attempt == 0u64 {
+        s.i18n.text(.OptimizeWaiting)
+    } else {
+        s.i18n.render(mudae_crop.i18n.TextRef.new(.OptimizeAttempt).uint("attempt", attempt))
+    }
+    v.text_box("tile-optimize-progress", label, .Fill, .Hug, meta_style)
+    v.button_box("tile-optimize-cancel", s.i18n.text(.CommonCancel), .Fixed { pt: meta_w }, .Fixed { pt: 28.0 }, cancel_style, .OptCancel)
+}
+
+priv fn draw_optimize_result(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
+    if opt_failed_of(s, tile) {
+        let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
+        v.text_box("tile-optimize-failed", s.i18n.text(.OptimizeFailed), .Fill, .Hug, error_style)
+        return
+    }
+    match opt_panel_of(s, tile) {
+        .Some(panel) => {
+            let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+            let target_ink = if panel.target_reached { mudae_crop.theme.ok() } else { mudae_crop.theme.warn() }
+            let target_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, target_ink, .Left)
+            let toggle_style = tone_style(mut v, .Soft, .Center, 10.0, 10.0, false)
+            let sizes = mudae_crop.i18n.optimize_size_ref(
+                mudae_crop.export_png.format_byte_size(panel.before_bytes),
+                mudae_crop.export_png.format_byte_size(panel.after_bytes),
+            )
+            v.text_box("tile-optimize-sizes", s.i18n.render(sizes), .Fill, .Hug, meta_style)
+            v.text_box("tile-optimize-details", s.i18n.render(mudae_crop.i18n.optimize_compression_ref(panel)), .Fill, .Hug, meta_style)
+            v.text_box("tile-optimize-target-state", s.i18n.text(mudae_crop.i18n.optimize_target_key(panel)), .Fill, .Hug, target_style)
+            v.button_box("tile-optimize-preview", s.i18n.text(mudae_crop.i18n.optimize_toggle_key(panel)), .Fixed { pt: meta_w }, .Fixed { pt: 28.0 }, toggle_style, .OptPreviewToggle)
+        },
+        .None => {}
+    }
+}
+
+/// O título do Image Chest: texto comum, ou um botão com a seta quando as
+/// opções dividem o espaço com a seção do GIF.
+priv fn draw_chest_head(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
+    let title: str = s.i18n.text(.SettingsSectionImageChest)
+    let shares: bool = output_compact(s) && tile_outputs_gif(s, tile) && opt_shares_space(s)
+    if !shares {
+        section_head(mut v, "tile-upload-heading", title, "")
+        return
+    }
+    let folded: bool = chest_options_folded(s, tile)
+    let st = tone_style(mut v, .Ghost, .Left, 24.0, 4.0, false)
+    v.stack("tile-upload-heading", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: CHEST_HEAD_H } }) { mut v =>
+        v.button_box("tile-upload-heading-toggle", title, .Fixed { pt: meta_w }, .Fixed { pt: CHEST_HEAD_H }, st, .OptSectionToggle)
+        v.canvas_static("tile-upload-heading-arrow", ui.Size { w: 24.0, h: CHEST_HEAD_H }, |mut c| {
+            let ink = ui.canvas.StrokeStyle { width: 1.5, ink: mudae_crop.theme.text_dim(), caps: ui.CAP_ROUND }
+            let y: f32 = CHEST_HEAD_H * 0.5
+            if folded {
+                ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(10.0, y - 4.0), ui.canvas.Pt.new(14.0, y), ink)
+                ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(14.0, y), ui.canvas.Pt.new(10.0, y + 4.0), ink)
+            } else {
+                ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(8.0, y - 2.0), ui.canvas.Pt.new(12.0, y + 2.0), ink)
+                ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(12.0, y + 2.0), ui.canvas.Pt.new(16.0, y - 2.0), ink)
+            }
+        })
+        v.decorative()
+    }
+}

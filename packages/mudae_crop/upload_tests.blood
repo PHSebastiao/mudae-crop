@@ -61,6 +61,7 @@ priv fn upload_outcome(gen: u64, seq: u64, ok: bool, error: Option<mudae_crop.ch
         described: false,
         demoted: false,
         error,
+        opt: .None,
     }
 }
 
@@ -115,6 +116,7 @@ test "queda no meio vira não confirmado: Enviar é ignorado e conferir resolve"
         described: false,
         demoted: false,
         error: .None,
+        opt: .None,
     }
     assert mudae_crop.app.apply_upload_outcome(mut s, move empty_check)
     let after_check = up_of(mut s)
@@ -130,6 +132,7 @@ test "queda no meio vira não confirmado: Enviar é ignorado e conferir resolve"
         described: false,
         demoted: false,
         error: .None,
+        opt: .None,
     }
     assert mudae_crop.app.apply_upload_outcome(mut s, move found_check)
     let resolved = up_of(mut s)

@@ -629,7 +629,7 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 },
             }
         }
-        group_gap(mut v, "tile-export-gap-1", if compact { 2.0 } else { 6.0 })
+        group_gap(mut v, "tile-export-gap-1", if compact { 0.0 } else { 6.0 })
 
         // waifu2x (issue #64): um interruptor; escala e ruído só aparecem
         // com ele ligado.
@@ -687,12 +687,15 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 }
             }
         }
-        group_gap(mut v, "tile-export-gap-2", if compact { 2.0 } else { 8.0 })
+        // Otimizar GIF (issue #85): só com origem animada e saída em GIF.
+        if gif_format_on { draw_optimize_section(s, tile, meta_w, mut v) }
+        group_gap(mut v, "tile-export-gap-2", if !compact { 8.0 } else if gif_format_on { 0.0 } else { 2.0 })
 
         // Image Chest (issue #62): como a publicação sai.
-        section_head(mut v, "tile-upload-heading", s.i18n.text(.SettingsSectionImageChest), "")
+        draw_chest_head(s, tile, meta_w, mut v)
+        if chest_options_folded(s, tile) { return }
         v.col("tile-upload-options", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
-            v.row("tile-upload-privacy", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+            v.row("tile-upload-privacy", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: if compact { 30.0 } else { 34.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
                 segment(mut v, "tile-upload-hidden", s.i18n.text(.PrivacyHidden), s.upload_privacy is .Hidden, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Hidden))
                 segment(mut v, "tile-upload-public", s.i18n.text(.PrivacyPublic), s.upload_privacy is .Public, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Public))
                 segment(mut v, "tile-upload-secret", s.i18n.text(.PrivacySecret), s.upload_privacy is .Secret, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Secret))
@@ -771,8 +774,8 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
     let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
     let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
     let compact: bool = output_compact(s)
-    let main_h: f32 = if compact { 34.0 } else { 40.0 }
-    let send_h: f32 = if compact { 32.0 } else { OPEN_BUTTON_H }
+    let main_h: f32 = if compact { 32.0 } else { 40.0 }
+    let send_h: f32 = if compact { 30.0 } else { OPEN_BUTTON_H }
     v.col("tile-export-actions", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: if compact { 4.0 } else { 6.0 } }) { mut v =>
         let eff_gif: bool = s.export_format is .Gif && gif_export_ok(tile)
         let format_word: str = if eff_gif { "GIF" } else { "PNG" }
@@ -944,14 +947,14 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
     let compact: bool = output_compact(s)
     v.col("output-panel", ui.Box { w: .Fixed { pt: mudae_crop.board.RIGHT_W }, h: .Fill, align: .Start, gap: 0.0, style: panel_style }) { mut v =>
         let live: bool = panels_live(s)
-        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: if compact { 4.0 } else { 8.0 }, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 14.0 }) }) { mut v =>
+        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: if compact { 4.0 } else { 8.0 }, pad: ui.Insets { left: 12.0, top: if compact { 6.0 } else { 14.0 }, right: 12.0, bottom: if compact { 1.0 } else { 14.0 } } }) { mut v =>
             match active_tile(s) {
                 .Some(tile) => {
                     if live {
                         let gif_ok = gif_export_ok(tile)
                         let eff_gif: bool = s.export_format is .Gif && gif_ok
                         let track = segment_track(mut v)
-                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: if compact { 30.0 } else { 36.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
                             segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
                             segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
                         }
@@ -972,7 +975,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
             })
             match active_tile(s) {
                 .Some(tile) => {
-                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 12.0 }) }) { mut v =>
+                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, if compact { 6.0 } else { 12.0 }) }) { mut v =>
                         draw_output_actions(s, tile, inner_w, mut v)
                     }
                 },

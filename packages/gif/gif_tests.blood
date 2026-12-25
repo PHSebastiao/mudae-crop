@@ -777,10 +777,10 @@ test "busca com controle: mesmos bytes, conta degraus e o cancelamento não vaza
         let h = frames_h()
         let opts = OptimizeOptions { target_bytes: 1u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
         let plain = gif_optimize_to_target_parallel(w, h, frames.view_of(), opts)?
-        let cancelled = std.sync.Shared.new_atomic<u64>(3u64)
+        let cancelled = std.sync.Shared.new_atomic<u64>(gif_cancel_bit(3u64))
         let halt = std.sync.Shared.new_atomic<u64>(0u64)
         let rungs = std.sync.Shared.new_atomic<u64>(99u64)
-        // O bilhete 4 é posterior ao cancelado: corre até o fim.
+        // O bilhete 4 é outro, não o cancelado: corre até o fim.
         let live = SearchControl.new(4u64, cancelled, halt, rungs)
         let same: (Vec<u8>, u64) = try {
             let got = gif_optimize_to_target_watched(w, h, frames.view_of(), opts, live)?
@@ -790,7 +790,8 @@ test "busca com controle: mesmos bytes, conta degraus e o cancelamento não vaza
         }
         assert same.0 == plain.bytes
         let seen = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(rungs, |a: std.sync.Atomic<u64>| -> u64 { a.load(std.sync.Ordering.Acquire) })
-        assert seen == same.1
+        assert gif_progress_attempt(seen, 4u64) == .Some(same.1 + 1u64)
+        assert gif_progress_attempt(seen, 5u64) is .None
         SearchControl.release(move live)
         // O bilhete 3 já estava cancelado.
         let dead = SearchControl.new(3u64, cancelled, halt, rungs)

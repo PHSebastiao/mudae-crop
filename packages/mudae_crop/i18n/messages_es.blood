@@ -787,5 +787,8 @@ priv fn es(key: Key) -> str {
         .UxTipSamePost => "El próximo envío entra en tu última publicación en vez de crear otra.",
         .UxTipPalette => "Haz clic para usarlo en el borde y copiar el código",
         .UxBorderPicked => "Color del borde: {hex} · copiado",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "Optimizando GIF · intento {attempt}",
+        .OptimizeWaiting => "Optimización en cola",
     }
 }

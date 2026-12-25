@@ -787,5 +787,8 @@ priv fn ru(key: Key) -> str {
         .UxTipSamePost => "Следующая отправка попадёт в последнюю публикацию, а не создаст новую.",
         .UxTipPalette => "Нажмите, чтобы применить к рамке и скопировать код",
         .UxBorderPicked => "Цвет рамки: {hex} · скопирован",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "Оптимизация GIF · попытка {attempt}",
+        .OptimizeWaiting => "Оптимизация в очереди",
     }
 }

@@ -120,6 +120,7 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 up_applied_seq: 0u64,
                 up_check_empty: false,
 
+                opt: mudae_crop.app.TileOpt.new(),
             }
         },
     }
@@ -175,6 +176,8 @@ priv fn estimate_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         preview_pixels: [],
         is_batch: false,
         is_gif: false,
+        opt: .None,
+        file_bytes: 0u64,
     }
 }
 
@@ -219,6 +222,8 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         preview_pixels: [],
         is_batch: false,
         is_gif: false,
+        opt: .None,
+        file_bytes: 0u64,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move saved)
     let tile = tile_of(mut s)
@@ -242,6 +247,8 @@ test "arquivo salvo e falha viram estado traduzível no bloco" {
         preview_pixels: [],
         is_batch: false,
         is_gif: false,
+        opt: .None,
+        file_bytes: 0u64,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, move failed)
     let tile2 = tile_of(mut s)
@@ -295,6 +302,8 @@ priv fn preview_outcome(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
         preview_pixels: [10u8, 20u8, 30u8, 255u8].to_vec(),
         is_batch: false,
         is_gif: false,
+        opt: .None,
+        file_bytes: 0u64,
     }
 }
 

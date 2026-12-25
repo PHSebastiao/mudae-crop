@@ -50,6 +50,8 @@ pub enum ExportError {
     WaifuFailed
     /// A saída do waifu2x introduziu transparência numa entrada opaca.
     WaifuOpacityLost
+    /// Cancelada pela pessoa (issue #85): nada foi gravado.
+    Cancelled
 }
 
 /// Resultado de uma codificação: bytes PNG e tamanho final.
@@ -783,13 +785,21 @@ pub fn render_export_gif(
         inputs.push(mudae_crop.gif.InputFrame { pixels: rendered.pixels, delay_ms: frame.delay_ms })
         fi += 1u64
     }
-    let opts = mudae_crop.gif.EncodeOptions { max_colors: 256u32, loop_count, error_limit: 0.0004 }
-    let bytes: Vec<u8> = try {
-        mudae_crop.gif.gif_encode(out_w, out_h, inputs.view_of(), opts)?
+    let bytes: Vec<u8> = encode_gif_plain(out_w, out_h, inputs.view_of(), loop_count)?
+    EncodedPng { bytes, width: out_w, height: out_h }
+}
+
+/// Erro-limite da paleta própria por quadro nas exportações GIF.
+pub const GIF_ERROR_LIMIT: f64 = 0.0004
+
+/// O GIF sem otimização, com as opções de sempre.
+pub fn encode_gif_plain(width: u32, height: u32, frames: [mudae_crop.gif.InputFrame], loop_count: u32) -> Vec<u8> fails { ExportError } {
+    let opts = mudae_crop.gif.EncodeOptions { max_colors: 256u32, loop_count, error_limit: GIF_ERROR_LIMIT }
+    try {
+        mudae_crop.gif.gif_encode(width, height, frames, opts)?
     } catch {
         mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => fail .Encode,
     }
-    EncodedPng { bytes, width: out_w, height: out_h }
 }
 
 /// Exportação GIF direta para a pasta (issue #84): renderiza, codifica e

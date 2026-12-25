@@ -24,34 +24,48 @@ impl SearchWatch for NeverStop {
     fn rung_done(w: Self) {}
 }
 
-/// O controle do app: cada trabalho leva um bilhete crescente, e o pedido
-/// de cancelar grava o maior bilhete cancelado — assim cancelar um
-/// trabalho nunca derruba o seguinte, sem precisar limpar bandeira.
-/// `halt` diferente de zero é o encerramento da worker (janela fechando).
+/// O controle do app. Cada trabalho leva um bilhete, e cancelar liga o
+/// bit dele (`gif_cancel_bit`) num átomo só: vários trabalhos na fila,
+/// cada um cancelável sozinho. `halt` diferente de zero é o encerramento
+/// da worker (janela fechando). `rungs` publica bilhete e tentativa
+/// corrente (`gif_progress_attempt`).
 pub struct SearchControl {
-    ticket: u64
-    cancelled_upto: std.sync.Shared<std.sync.Atomic<u64>>
+    bit: u64
+    cancelled: std.sync.Shared<std.sync.Atomic<u64>>
     halt: std.sync.Shared<std.sync.Atomic<u64>>
     rungs: std.sync.Shared<std.sync.Atomic<u64>>
 }
 
+/// O bit do bilhete na máscara de cancelados. Bilhetes a 64 de distância
+/// dividem o bit: quem despacha limpa o do bilhete novo.
+pub fn gif_cancel_bit(ticket: u64) -> u64 {
+    1u64 << (ticket % 64u64)
+}
+
+/// A tentativa em curso (1 na primeira) se o progresso for deste bilhete.
+pub fn gif_progress_attempt(progress: u64, ticket: u64) -> Option<u64> {
+    if progress == 0u64 || progress / 65536u64 != ticket { return .None }
+    .Some(progress % 65536u64)
+}
+
 /// Toma novas referências aos três átomos; quem chamou continua dono das
-/// suas. Zera o contador de degraus.
-pub fn SearchControl.new(ticket: u64, cancelled_upto: std.sync.Shared<std.sync.Atomic<u64>>, halt: std.sync.Shared<std.sync.Atomic<u64>>, rungs: std.sync.Shared<std.sync.Atomic<u64>>) -> SearchControl {
+/// suas. Publica a primeira tentativa.
+pub fn SearchControl.new(ticket: u64, cancelled: std.sync.Shared<std.sync.Atomic<u64>>, halt: std.sync.Shared<std.sync.Atomic<u64>>, rungs: std.sync.Shared<std.sync.Atomic<u64>>) -> SearchControl {
+    let start: u64 = ticket * 65536u64 + 1u64
     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(rungs, |a: std.sync.Atomic<u64>| -> () {
-        a.store(0u64, std.sync.Ordering.Release)
+        a.store(start, std.sync.Ordering.Release)
     })
     SearchControl {
-        ticket,
-        cancelled_upto: std.sync.Shared.share(cancelled_upto),
+        bit: gif_cancel_bit(ticket),
+        cancelled: std.sync.Shared.share(cancelled),
         halt: std.sync.Shared.share(halt),
         rungs: std.sync.Shared.share(rungs),
     }
 }
 
 pub fn SearchControl.release(move c: SearchControl) {
-    let SearchControl { ticket: _, cancelled_upto, halt, rungs } = move c
-    std.sync.Shared.release_atomic<u64>(move cancelled_upto)
+    let SearchControl { bit: _, cancelled, halt, rungs } = move c
+    std.sync.Shared.release_atomic<u64>(move cancelled)
     std.sync.Shared.release_atomic<u64>(move halt)
     std.sync.Shared.release_atomic<u64>(move rungs)
 }
@@ -64,7 +78,7 @@ priv fn control_load(slot: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
 
 impl SearchWatch for SearchControl {
     fn should_stop(w: Self) -> bool {
-        control_load(w.cancelled_upto) >= w.ticket || control_load(w.halt) != 0u64
+        (control_load(w.cancelled) & w.bit) != 0u64 || control_load(w.halt) != 0u64
     }
 
     fn rung_done(w: Self) {

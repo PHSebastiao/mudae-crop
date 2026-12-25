@@ -206,6 +206,12 @@ pub enum Msg {
     WindowCmd(mudae_crop.os.ChromeCommand)
     SetFormatPng
     SetFormatGif
+    /// Otimizar GIF (issue #85).
+    OptToggle
+    OptSectionToggle
+    OptTargetChanged(str)
+    OptPreviewToggle
+    OptCancel
     TokenChanged(str)
     TokenSave
     TokenClear
@@ -277,10 +283,12 @@ pub struct AnimView {
     pub h: u32
     /// O último quadro falhou: a prévia parada volta a valer.
     pub broken: bool
+    /// Série do GIF otimizado que a prévia toca (issue #85); 0 = a origem.
+    pub after: u64
 }
 
 pub fn AnimView.new() -> AnimView {
-    AnimView { doc: .None, full: false, draft: false, rev: 0u64, in_flight: 0u32, shown_full: std.u32.MAX, w: 0u32, h: 0u32, broken: false }
+    AnimView { doc: .None, full: false, draft: false, rev: 0u64, in_flight: 0u32, shown_full: std.u32.MAX, w: 0u32, h: 0u32, broken: false, after: 0u64 }
 }
 
 /// Pedidos de quadro em voo ao mesmo tempo.
@@ -388,6 +396,8 @@ pub struct Tile {
     pub exp_w: u32
     pub exp_h: u32
     pub exp_error: Option<mudae_crop.export_png.ExportError>
+    /// Otimizar GIF (issue #85): busca em andamento e o último resultado.
+    pub opt: TileOpt
     /// "Ver o resultado" waifu2x (issue #64): estado da prévia processada
     /// (`waifu_prev_status`: 0 nenhuma, 1 gerando, 2 pronta, 3 falha), o
     /// quadro pronto para virar textura e os bilhetes da geração.
@@ -484,6 +494,7 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         exp_w: 0u32,
         exp_h: 0u32,
         exp_error: .None,
+        opt: TileOpt.new(),
         waifu_prev_status: 0u8,
         waifu_prev_w: 0u32,
         waifu_prev_h: 0u32,
@@ -766,7 +777,8 @@ pub struct State {
     pub timeline_grab: u8
     pub timeline_request: u8
     pub timeline_frame: u32
-
+    /// Otimizar GIF (issue #85): opções da sessão e pedidos ao laço.
+    pub opt: OptUi
 }
 
 pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
@@ -896,6 +908,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         timeline_grab: 0u8,
         timeline_request: 0u8,
         timeline_frame: 0u32,
+        opt: OptUi.new(),
     }
 }
 
@@ -1294,6 +1307,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .UploadCreditToggle => {
             s.upload_credit = !s.upload_credit
         },
+        .OptToggle => {
+            s.opt.enabled = !s.opt.enabled
+            s.opt.open = .None
+        },
+        .OptSectionToggle => {
+            s.opt.open = .Some(!opt_section_open(s))
+        },
+        .OptTargetChanged(text) => opt_target_changed(mut s, text),
+        .OptPreviewToggle => toggle_opt_preview(mut s),
+        .OptCancel => cancel_opt_from_panel(mut s),
         .UploadAll => {
             let _ = begin_sendall(mut s)
         },
@@ -2013,6 +2036,10 @@ priv fn reset_anim_view(mut anim: AnimTile) {
 pub fn sync_anim_view(mut s: State) {
     if s.tiles.is_empty() { return }
     let full: bool = is_spotlight_on(s, mudae_crop.board.clamp_active(s.active, s.tiles.len()))
+    let after: u64 = match active_tile(s) {
+        .Some(tile) => if opt_preview_on(s, tile, full || tile.adjust) { tile.opt.serial } else { 0u64 },
+        .None => 0u64,
+    }
     let taken: Option<Tile> = take_active(mut s)
     match taken {
         .Some(tile) => {
@@ -2035,7 +2062,7 @@ pub fn sync_anim_view(mut s: State) {
                     let draft: bool = !full && tile.gesture is .Some(_)
                     let fresh: bool = anim.view.doc is .None && !full
                     let same: bool = match anim.view.doc {
-                        .Some(now) => now == want && anim.view.full == full && anim.view.draft == draft,
+                        .Some(now) => now == want && anim.view.full == full && anim.view.draft == draft && anim.view.after == after,
                         .None => false,
                     }
                     if !same {
@@ -2044,6 +2071,7 @@ pub fn sync_anim_view(mut s: State) {
                         anim.view.doc = .Some(want)
                         anim.view.full = full
                         anim.view.draft = draft
+                        anim.view.after = after
                     }
                     if !anim.view.broken {
                         tile.crop_dirty = false
@@ -6256,6 +6284,9 @@ priv fn download_reporter(
 /// o trabalhador ler uma vez e manter o produtor aberto).
 pub struct AnimJob {
     pub generation: u64
+    /// O que o produtor do trabalhador tem aberto: a origem do bloco ou o
+    /// GIF otimizado dele (issue #85). Chave nova reabre o produtor.
+    pub source_key: u64
     pub frame: u32
     pub source_index: u32
     pub path: str
@@ -6309,7 +6340,7 @@ priv fn anim_worker(
     // Quadros já decodificados: o recorte novo e a volta do laço só
     // redesenham, sem abrir o arquivo de novo.
     let raws = mudae_crop.anim.FrameCache.new(mudae_crop.anim.CACHE_CAP_BYTES, std.u32.MAX)
-    let cur_gen: u64 = 0u64
+    let cur_key: u64 = 0u64
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
         match got_job {
@@ -6326,8 +6357,8 @@ priv fn anim_worker(
                 let generation = job.generation
                 let frame = job.frame
                 if gen_is_current(live_gen, generation) {
-                    if cur_gen != generation {
-                        cur_gen = generation
+                    if cur_key != job.source_key {
+                        cur_key = job.source_key
                         video_producer = .None
                         raws = mudae_crop.anim.FrameCache.new(mudae_crop.anim.CACHE_CAP_BYTES, std.u32.MAX)
                         let loaded: Option<Vec<u8>> = if job.is_video {
@@ -7100,14 +7131,12 @@ pub struct ExportJob {
     /// trabalhador não lê ambiente).
     pub waifu_programs: Vec<str>
     pub waifu_work_dir: str
-    /// Exportação GIF (issue #84): índices efetivos da origem e atrasos
-    /// já com trecho/edições, os bytes da origem quando em memória (vazio
-    /// = o trabalhador lê `source_path`) e o loop da animação.
+    /// Saída GIF (issues #84/#85): o plano dos quadros, os bytes da origem
+    /// e a opção de otimizar (`gif_plan`).
     pub is_gif: bool
-    pub gif_indices: Vec<u32>
-    pub gif_delays_ms: Vec<u32>
-    pub gif_loop: u32
-    pub gif_bytes: Vec<u8>
+    pub gif: mudae_crop.export_gif.GifWork
+    /// Otimizar GIF ligado (issue #85): a chave que volta com o resultado.
+    pub opt: Option<OptPlan>
 }
 
 /// Resultado de um pedido de exportação, entregue pelo canal com o acorde.
@@ -7129,6 +7158,10 @@ pub struct ExportOutcome {
     pub is_batch: bool
     /// Pedido GIF (issue #84): o rótulo do salvo/falhou segue o formato.
     pub is_gif: bool
+    /// Resultado da busca (issue #85), quando houve uma.
+    pub opt: Option<OptResult>
+    /// Tamanho real do arquivo gravado, em bytes.
+    pub file_bytes: u64
 }
 
 /// Instante local para o nome do arquivo, via relógio do sistema; a zona
@@ -7154,7 +7187,9 @@ priv fn export_worker(
     host: u64,
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { HostPostSys, std.sys.Fs, std.sys.Clock, mudae_crop.os.Upscaler } {
+    move opt_cancel: std.sync.Shared<std.sync.Atomic<u64>>,
+    move opt_progress: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.os.Upscaler } {
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
         let job: ExportJob = match got_job {
@@ -7164,6 +7199,8 @@ priv fn export_worker(
                     std.sync.Sink.release(move sink)
                     std.sync.Shared.release_atomic<u64>(move live_gen)
                     std.sync.Shared.release_atomic<u64>(move stop)
+                    std.sync.Shared.release_atomic<u64>(move opt_cancel)
+                    std.sync.Shared.release_atomic<u64>(move opt_progress)
                     return
                 }
                 continue
@@ -7187,6 +7224,8 @@ priv fn export_worker(
             preview_pixels: [],
             is_batch: false,
             is_gif: job.is_gif,
+            opt: .None,
+            file_bytes: 0u64,
         }
         outcome.is_preview = job.is_preview
         outcome.is_batch = job.reserved_name.len() > 0u64
@@ -7221,49 +7260,44 @@ priv fn export_worker(
                 continue
             }
             let stamp = local_export_stamp()
-            // GIF (issue #84): decodifica os quadros efetivos da origem;
-            // qualquer falha vira erro de codificação nomeado.
-            let gif_frames: Vec<mudae_crop.export_png.GifSourceFrame> = []
-            let gif_failed: bool = false
+            // GIF (issues #84/#85): o arquivo inteiro nasce na memória; a
+            // busca cancelada falha aqui, antes de qualquer escrita.
+            let made: Option<mudae_crop.export_gif.GifMade> = .None
             if job.is_gif {
-                let gif_bytes: Vec<u8> = if job.gif_bytes.len() > 0u64 {
-                    job.gif_bytes.clone()
-                } else {
-                    try {
-                        std.sys.Fs.read(job.source_path.clone())?
-                    } catch {
-                        std.sys.IoError { .. } => []
-                    }
+                let watch = mudae_crop.gif.SearchControl.new(job.gif.ticket, opt_cancel, stop, opt_progress)
+                made = try {
+                    .Some(mudae_crop.export_gif.make_gif(job.gif, job.doc.clone(), watch)?)
+                } catch {
+                    e => {
+                        outcome.error = .Some(e)
+                        .None
+                    },
                 }
-                if gif_bytes.is_empty() {
-                    gif_failed = true
-                } else {
-                    let gi2: u64 = 0u64
-                    while gi2 < job.gif_indices.len() {
-                        let decoded: Option<mudae_crop.anim.RawFrame> = try {
-                            mudae_crop.anim.decode_gif_frame_at(gif_bytes.clone(), job.gif_indices[gi2])?
-                        } catch {
-                            image.Error.Unsupported | image.Error.Malformed | image.Error.PixelLimit { .. } => .None,
-                        }
-                        match decoded {
-                            .Some(raw) => {
-                                let delay_now: u32 = if gi2 < job.gif_delays_ms.len() { job.gif_delays_ms[gi2] } else { raw.delay_ms }
-                                gif_frames.push(mudae_crop.export_png.GifSourceFrame { pixels: raw.pixels.clone(), width: job.src_w, height: job.src_h, delay_ms: delay_now })
-                            },
-                            .None => { gif_failed = true },
-                        }
-                        gi2 += 1u64
-                    }
-                }
+                mudae_crop.gif.SearchControl.release(move watch)
             }
             let saved: Option<mudae_crop.core.ExportTarget> = try {
-                if gif_failed {
-                    fail mudae_crop.export_png.ExportError.Encode
-                } else if job.is_gif {
-                    .Some(mudae_crop.export_png.export_gif_to_folder_fs(
-                        job.folder.clone(), existing, job.source_path.clone(), job.source_name.clone(),
-                        stamp, gif_frames.view_of(), job.doc.clone(), job.gif_loop,
-                    )?)
+                if job.is_gif {
+                    match made {
+                        .Some(gif) => {
+                            outcome.file_bytes = gif.bytes.len()
+                            if job.reserved_name.len() > 0u64 {
+                                .Some(mudae_crop.export_png.save_export_bytes_fs_named(
+                                    job.folder.clone(), job.reserved_name.clone(), job.source_path.clone(), gif.bytes.clone(),
+                                )?)
+                            } else {
+                                let card = mudae_crop.core.ExportCard {
+                                    source_name: job.source_name.clone(),
+                                    ratio: job.doc.ratio.normalized(),
+                                    stamp,
+                                    format: .Gif,
+                                }
+                                .Some(mudae_crop.export_png.save_export_bytes_fs(
+                                    job.folder.clone(), existing, card, job.source_path.clone(), gif.bytes.clone(),
+                                )?)
+                            }
+                        },
+                        .None => .None,
+                    }
                 } else if job.reserved_name.len() > 0u64 {
                     // Lote (#58): grava no nome reservado no planejamento.
                     let encoded = mudae_crop.export_waifu.render_export_png_waifu_live(
@@ -7294,6 +7328,14 @@ priv fn export_worker(
                     let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(job.doc.clone(), src_info)
                     outcome.width = fw
                     outcome.height = fh
+                    match made {
+                        .Some(gif) => {
+                            outcome.width = gif.width
+                            outcome.height = gif.height
+                            outcome.opt = opt_result_from(job.opt, gif)
+                        },
+                        .None => {}
+                    }
                 },
                 .None => {}
             }
@@ -7391,7 +7433,15 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
             } else if outcome.is_file {
                 if same && outcome.seq >= tile.exp_applied_seq {
                     tile.exp_applied_seq = outcome.seq
-                    if outcome.ok {
+                    if outcome.seq == tile.exp_seq { tile.opt.ticket = 0u64 }
+                    install_opt_result(s, mut tile, outcome.opt)
+                    if outcome.error is .Some(.Cancelled) {
+                        // Cancelar não é falha: o bloco volta ao repouso.
+                        tile.exp_status = 0u8
+                        tile.exp_error = .None
+                        let cancelled_now: str = s.i18n.text(.AppExportCancelled)
+                        show_toast(mut s, cancelled_now, false)
+                    } else if outcome.ok {
                         tile.exp_status = 2u8
                         tile.exp_path = outcome.path.clone()
                         tile.exp_w = outcome.width
@@ -7544,6 +7594,11 @@ pub struct UploadJob {
     pub src_w: u32
     pub src_h: u32
     pub doc: mudae_crop.core.Doc
+    /// Envio em GIF (issue #85): o mesmo plano e a mesma opção da
+    /// exportação.
+    pub is_gif: bool
+    pub gif: mudae_crop.export_gif.GifWork
+    pub opt: Option<OptPlan>
 }
 
 /// Resultado de um envio/conferência. `ok` sem erro na conferência quer
@@ -7558,6 +7613,8 @@ pub struct UploadOutcome {
     pub described: bool
     pub demoted: bool
     pub error: Option<mudae_crop.chest.ChestError>
+    /// Resultado da busca (issue #85), mesmo quando o envio falhou depois.
+    pub opt: Option<OptResult>
 }
 
 /// Repórter de cancelamento do envio (issue #62, molde do download da
@@ -7602,7 +7659,8 @@ priv fn upload_worker(
     move live_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
     move cancel_flag: std.sync.Shared<std.sync.Atomic<u64>>,
-) needs { HostPostSys, mudae_crop.net.Http, std.tasks.Tasks } {
+    move progress: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { HostPostSys, mudae_crop.net.Http, std.tasks.Tasks, std.sys.Fs } {
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
         let job: UploadJob = match got_job {
@@ -7613,6 +7671,7 @@ priv fn upload_worker(
                     std.sync.Shared.release_atomic<u64>(move live_gen)
                     std.sync.Shared.release_atomic<u64>(move stop)
                     std.sync.Shared.release_atomic<u64>(move cancel_flag)
+                    std.sync.Shared.release_atomic<u64>(move progress)
                     return
                 }
                 continue
@@ -7641,6 +7700,7 @@ priv fn upload_worker(
             described: false,
             demoted: false,
             error: .None,
+            opt: .None,
         }
         let job_token: str = job.token.clone()
         let job_curl: str = job.curl_program.clone()
@@ -7667,20 +7727,50 @@ priv fn upload_worker(
                 .None => {}
             }
         } else {
-            let encoded: Option<mudae_crop.export_png.EncodedPng> = try {
-                .Some(mudae_crop.export_png.render_export_png(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone())?)
-            } catch {
-                e => {
-                    let _ = e
-                    outcome.error = .Some(.Failed)
-                    .None
-                },
+            let encoded: Option<mudae_crop.export_png.EncodedPng> = if job.is_gif {
+                // O bit 0 do cancelamento do envio é o próprio bilhete 0.
+                let watch = mudae_crop.gif.SearchControl.new(0u64, cancel_flag, stop, progress)
+                let made: Option<mudae_crop.export_gif.GifMade> = try {
+                    .Some(mudae_crop.export_gif.make_gif(job.gif, job.doc.clone(), watch)?)
+                } catch {
+                    mudae_crop.export_png.ExportError.Cancelled => {
+                        outcome.error = .Some(.Cancelled)
+                        .None
+                    },
+                    e => {
+                        let _ = e
+                        outcome.error = .Some(.Failed)
+                        .None
+                    },
+                }
+                mudae_crop.gif.SearchControl.release(move watch)
+                opt_atomic_store(progress, 0u64)
+                match made {
+                    .Some(gif) => {
+                        outcome.opt = opt_result_from(job.opt, gif)
+                        .Some(mudae_crop.export_png.EncodedPng { bytes: gif.bytes.clone(), width: gif.width, height: gif.height })
+                    },
+                    .None => .None,
+                }
+            } else {
+                try {
+                    .Some(mudae_crop.export_png.render_export_png(job.pixels.clone(), job.src_w, job.src_h, job.doc.clone())?)
+                } catch {
+                    e => {
+                        let _ = e
+                        outcome.error = .Some(.Failed)
+                        .None
+                    },
+                }
             }
+            // Sem arquivo não há transporte para marcar o fim, e o repórter
+            // do cancelamento esperaria para sempre.
+            if encoded is .None { mudae_crop.net.ProgressSlot.mark_finished(slot) }
             match encoded {
                 .Some(png) => {
                     let file = mudae_crop.chest.UploadFile {
                         name: job.file_name.clone(),
-                        content_type: "image/png",
+                        content_type: if job.is_gif { "image/gif" } else { "image/png" },
                         bytes: png.bytes.clone(),
                     }
                     let done: Option<mudae_crop.chest.UploadOutcome> = try {
@@ -7822,6 +7912,7 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
             if same {
                 tile.up_applied_seq = outcome.seq
                 tile.upload_state = 2u8
+                install_opt_result(s, mut tile, outcome.opt)
                 if outcome.is_check {
                     if outcome.ok {
                         tile.up_check_empty = false
@@ -8135,7 +8226,7 @@ pub fn plan_export_all(mut s: State, existing: Vec<str>) -> bool needs { std.sys
                     source_name: tile.name.clone(),
                     ratio: clean.ratio.normalized(),
                     stamp,
-                    format: .Png,
+                    format: if tile_outputs_gif(s, tile) && !gif_plan(tile).0.indices.is_empty() { .Gif } else { .Png },
                 },
             })
         }
@@ -8276,7 +8367,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     let outcomes = std.sync.Channel.unbounded<ImportOutcome>()
     let jobs = std.sync.Channel.unbounded<ImportJob>()
     let anim_jobs = std.sync.Channel.unbounded<AnimJob>()
-    let anim_sent_gen: u64 = 0u64
+    let anim_sent_key: u64 = 0u64
     let render_outcomes = std.sync.Channel.unbounded<RenderOutcome>()
     let render_jobs = std.sync.Channel.unbounded<RenderJob>()
     let palette_outcomes = std.sync.Channel.unbounded<mudae_crop.panels.PaletteOutcome>()
@@ -8302,6 +8393,11 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let upload_cancel_flag = std.sync.Shared.new_atomic<u64>(0u64)
     let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)
+    // Otimizar GIF (issue #85): máscara dos bilhetes cancelados e o
+    // progresso (bilhete + tentativa) da exportação e do envio.
+    let opt_cancel = std.sync.Shared.new_atomic<u64>(0u64)
+    let opt_progress = std.sync.Shared.new_atomic<u64>(0u64)
+    let upload_progress = std.sync.Shared.new_atomic<u64>(0u64)
     let curl_program: str = match mudae_crop.os.resolve_curl_program() {
         .Some(found) => found,
         .None => "",
@@ -8345,15 +8441,15 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         }
         tasks.push(anim_task)
         let export_task = fork {
-            export_worker(export_jobs, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+            export_worker(export_jobs, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), opt_cancel.share(), opt_progress.share())
         }
         tasks.push(export_task)
         let export_task2 = fork {
-            export_worker(export_jobs2, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share())
+            export_worker(export_jobs2, export_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), opt_cancel.share(), opt_progress.share())
         }
         tasks.push(export_task2)
         let upload_task = fork {
-            upload_worker(upload_jobs, upload_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), std.sync.Shared.share(upload_cancel_flag))
+            upload_worker(upload_jobs, upload_outcomes.sink(), host_handle, live_gen.share(), worker_stop.share(), std.sync.Shared.share(upload_cancel_flag), upload_progress.share())
         }
         tasks.push(upload_task)
         let dialog_task = fork {
@@ -8400,6 +8496,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // Destaque em transição (issue #55): acordar a cada quadro até
             // os 200 ms da caixa aberta, como na reprodução da animação.
             let wait_ms: u64 = if spotlight_animating(state, now_poll_ms) && wait_ms > 16u64 { 16u64 } else { wait_ms }
+            // Busca do GIF em andamento (issue #85): o progresso anda sem
+            // evento de janela, então a espera encurta.
+            let wait_ms: u64 = if opt_any_running(state) && wait_ms > 200u64 { 200u64 } else { wait_ms }
             let n = sh.poll_window(wait_ms, mut into, mut w, poll_text)
             // n == 0 (espera esgotada) também drena e despacha: o estado pode
             // ter ganho trabalho sem evento novo (acorde de tarefa, hook).
@@ -8468,6 +8567,22 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 let _ = cancel_batch_import(mut state)
                 changed = true
             }
+            settle_opt_runs(mut state)
+            if state.opt.cancel_tickets.len() > 0u64 {
+                for ticket in state.opt.cancel_tickets.clone() {
+                    opt_cancel_mark(opt_cancel, ticket, true)
+                }
+                state.opt.cancel_tickets = []
+                changed = true
+            }
+            let progress_now: u64 = opt_atomic_load(opt_progress)
+            let upload_progress_now: u64 = opt_atomic_load(upload_progress)
+            if progress_now != state.opt.progress || upload_progress_now != state.opt.upload_progress {
+                state.opt.progress = progress_now
+                state.opt.upload_progress = upload_progress_now
+                ui.Scene.invalidate(mut w)
+            }
+            if purge_stale_opt(mut state) { ui.Scene.invalidate(mut w) }
             if state.upload_cancel_requested {
                 state.upload_cancel_requested = false
                 std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
@@ -8534,6 +8649,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 // são registrados quando o resultado chega (#58).
                 if mudae_crop.export_all.is_active(state.expall) {
                     mudae_crop.export_all.cancel(mut state.expall)
+                    // A busca do GIF em voo também para (issue #85); quem
+                    // não chegou a sair deixa de aparecer exportando.
+                    cancel_batch_opts(mut state)
+                    release_skipped_tiles(mut state)
                 }
                 changed = true
             }
@@ -8847,7 +8966,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             while drain_e_i < drained_e.len() {
                 let outcome_e: ExportOutcome = std.mem.replace(
                     mut drained_e[drain_e_i],
-                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None, is_preview: false, preview_pixels: [] , is_batch: false, is_gif: false },
+                    ExportOutcome { generation: 0u64, seq: 0u64, is_file: false, ok: false, path: "", width: 0u32, height: 0u32, est_kind: 0u8, est_bytes: 0u64, error: .None, is_preview: false, preview_pixels: [] , is_batch: false, is_gif: false, opt: .None, file_bytes: 0u64 },
                 )
                 drain_e_i += 1u64
                 let gen_e = outcome_e.generation
@@ -8869,7 +8988,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             while drain_u_i < drained_u.len() {
                 let outcome_u: UploadOutcome = std.mem.replace(
                     mut drained_u[drain_u_i],
-                    UploadOutcome { generation: 0u64, seq: 0u64, is_check: false, ok: false, post_id: "", images: [], described: false, demoted: false, error: .None },
+                    UploadOutcome { generation: 0u64, seq: 0u64, is_check: false, ok: false, post_id: "", images: [], described: false, demoted: false, error: .None, opt: .None },
                 )
                 drain_u_i += 1u64
                 let gen_u = outcome_u.generation
@@ -9036,8 +9155,18 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                             .Some(tile) => tile.source_path.clone(),
                             .None => "",
                         }
+                        // Prévia do GIF otimizado (issue #85): o mesmo
+                        // trabalhador toca os bytes do resultado da busca.
+                        let job_after: Option<OptPreview> = match active_tile(state) {
+                            .Some(tile) => opt_preview_source(tile, frame),
+                            .None => .None,
+                        }
+                        let job_key: u64 = match job_after {
+                            .Some(after) => after.key,
+                            .None => job_gen,
+                        }
                         let job_has_bytes: bool = match active_tile(state) {
-                            .Some(tile) => tile.has_bytes,
+                            .Some(tile) => tile.has_bytes || job_after is .Some(_),
                             .None => false,
                         }
                         let job_bytes: Vec<u8> = match active_tile(state) {
@@ -9045,13 +9174,20 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 .Some(_) => {
                                     // O trabalhador guarda só o último GIF:
                                     // trocar de card manda os bytes de novo.
-                                    if anim_sent_gen == job_gen { [] } else { tile.source_bytes.clone() }
+                                    if anim_sent_key == job_key {
+                                        []
+                                    } else {
+                                        match job_after {
+                                            .Some(after) => after.bytes.clone(),
+                                            .None => tile.source_bytes.clone(),
+                                        }
+                                    }
                                 },
                                 .None => [],
                             },
                             .None => [],
                         }
-                        anim_sent_gen = job_gen
+                        anim_sent_key = job_key
                         let job_view: AnimView = match active_tile(state) {
                             .Some(tile) => match tile.anim {
                                 .Some(anim) => anim.view.clone(),
@@ -9076,7 +9212,16 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                         } else {
                             preview_pixel_size(sh, state.viewport_w, state.viewport_h, job_doc)
                         }
-                        let source_index: u32 = match active_tile(state) {
+                        let job_doc: mudae_crop.core.Doc = match job_after {
+                            .Some(after) => after.doc.clone(),
+                            .None => job_doc,
+                        }
+                        let source_index: u32 = if job_after is .Some(_) {
+                            match job_after {
+                                .Some(after) => after.index,
+                                .None => 0u32,
+                            }
+                        } else { match active_tile(state) {
                             .Some(tile) => match tile.anim {
                                 .Some(anim) => {
                                     if frame < anim.merged.len().to_u32() {
@@ -9088,7 +9233,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 .None => 0u32,
                             },
                             .None => 0u32,
-                        }
+                        } }
                         let job_is_video: bool = match active_tile(state) {
                             .Some(tile) => match tile.anim {
                                 .Some(anim) => anim.is_video,
@@ -9171,6 +9316,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                         anim_mark_pending(mut state, frame)
                         let anim_job = AnimJob {
                             generation: job_gen,
+                            source_key: job_key,
                             frame,
                             source_index,
                             path: job_path,
@@ -9577,10 +9723,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                                 is_gif: false,
-                                gif_indices: [],
-                                gif_delays_ms: [],
-                                gif_loop: 0u32,
-                                gif_bytes: [],
+                                gif: mudae_crop.export_gif.GifWork.none(),
+                                opt: .None,
                             }
                             put_active(mut state, move tile)
                             diag_log(diag, "estimate dispatched gen=$e_gen seq=${e_job.seq}")
@@ -9630,10 +9774,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                                 is_gif: false,
-                                gif_indices: [],
-                                gif_delays_ms: [],
-                                gif_loop: 0u32,
-                                gif_bytes: [],
+                                gif: mudae_crop.export_gif.GifWork.none(),
+                                opt: .None,
                             }
                             state.waifu_preview_requested = false
                             put_active(mut state, move tile)
@@ -9688,34 +9830,17 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                         .Some(tile) => {
                             let tile = tile
                             tile.exp_seq += 1u64
-                            // GIF da sessão (issue #84): índices efetivos e
-                            // atrasos com trecho/edições já aplicados.
-                            let gif_on: bool = state.export_format is .Gif && gif_export_ok(tile)
-                            let gif_indices: Vec<u32> = []
-                            let gif_delays: Vec<u32> = []
-                            let gif_loop: u32 = 0u32
-                            let gif_bytes: Vec<u8> = if tile.has_bytes { tile.source_bytes.clone() } else { [] }
-                            if gif_on {
-                                match tile.anim {
-                                    .Some(anim) => {
-                                        let anim = anim
-                                        gif_loop = match anim.loop_count { .Some(n) => n, .None => 0u32 }
-                                        let total = frames_grid_total_of(anim.clone())
-                                        let source = frames_grid_source_of(anim.clone())
-                                        let gi: u32 = anim.trim_start
-                                        while gi <= anim.trim_end && gi < total {
-                                            match mudae_crop.frames_grid.effective_index(tile.doc.frame_edits.view_of(), total, gi) {
-                                                .Some(effective) => {
-                                                    gif_indices.push(effective)
-                                                    gif_delays.push(mudae_crop.frames_grid.frame_delay(tile.doc.frame_edits.view_of(), gi, source[gi.to_u64()].delay_ms))
-                                                },
-                                                .None => {}
-                                            }
-                                            gi += 1u32
-                                        }
-                                    },
-                                    .None => {}
-                                }
+                            // GIF da sessão (issues #84/#85): índices efetivos
+                            // e atrasos com trecho/edições já aplicados.
+                            let opt_ticket: u64 = if state.opt.enabled { next_opt_ticket(mut state) } else { 0u64 }
+                            let gif_job: Option<GifDispatch> = gif_dispatch(state, tile, opt_ticket)
+                            let gif_on: bool = gif_job is .Some(_)
+                            let (gif_work, gif_opt) = split_gif_dispatch(gif_job)
+                            let searching: bool = gif_work.optimize
+                            if searching {
+                                tile.opt.ticket = opt_ticket
+                                state.opt.running.push(OptRun { generation: x_gen, ticket: opt_ticket })
+                                opt_cancel_mark(opt_cancel, opt_ticket, false)
                             }
                             let x_job = ExportJob {
                                 generation: x_gen,
@@ -9733,19 +9858,27 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 reserved_name: "",
                                 waifu_programs: state.waifu_programs.clone(),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
-                                is_gif: gif_on && gif_indices.len() > 0u64,
-                                gif_indices,
-                                gif_delays_ms: gif_delays,
-                                gif_loop,
-                                gif_bytes,
+                                is_gif: gif_on,
+                                gif: gif_work,
+                                opt: gif_opt,
                             }
                             state.has_export_folder = false
                             put_active(mut state, move tile)
                             diag_log(diag, "export dispatched gen=$x_gen seq=${x_job.seq} folder=${x_job.folder}")
-                            let queued_x = std.sync.Channel.send(export_jobs, move x_job)
-                            match queued_x {
-                                .Ok(()) => {}
-                                .Err(_) => {}
+                            // A busca demora: vai para o segundo trabalhador e
+                            // deixa o primeiro livre para as estimativas.
+                            if searching {
+                                let queued_x2 = std.sync.Channel.send(export_jobs2, move x_job)
+                                match queued_x2 {
+                                    .Ok(()) => {}
+                                    .Err(_) => {}
+                                }
+                            } else {
+                                let queued_x = std.sync.Channel.send(export_jobs, move x_job)
+                                match queued_x {
+                                    .Ok(()) => {}
+                                    .Err(_) => {}
+                                }
                             }
                             ui.Scene.invalidate(mut w)
                         },
@@ -9784,6 +9917,18 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                     .Some(tile) => {
                                         let tile = tile
                                         tile.exp_seq += 1u64
+                                        // Só entra em GIF quem foi planejado em
+                                        // GIF: o nome reservado já tem extensão.
+                                        let b_ticket: u64 = if state.opt.enabled { next_opt_ticket(mut state) } else { 0u64 }
+                                        let b_gif: Option<GifDispatch> = if item_name.ends_with(".gif") { gif_dispatch(state, tile, b_ticket) } else { .None }
+                                        let b_is_gif: bool = b_gif is .Some(_)
+                                        let (b_work, b_opt) = split_gif_dispatch(b_gif)
+                                        let b_searching: bool = b_work.optimize
+                                        if b_searching {
+                                            tile.opt.ticket = b_ticket
+                                            state.opt.running.push(OptRun { generation: item_gen, ticket: b_ticket })
+                                            opt_cancel_mark(opt_cancel, b_ticket, false)
+                                        }
                                         let b_job = ExportJob {
                                             generation: item_gen,
                                             seq: tile.exp_seq,
@@ -9800,15 +9945,15 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             reserved_name: item_name.clone(),
                                             waifu_programs: state.waifu_programs.clone(),
                                             waifu_work_dir: state.waifu_work_dir.clone(),
-                                            is_gif: false,
-                                            gif_indices: [],
-                                            gif_delays_ms: [],
-                                            gif_loop: 0u32,
-                                            gif_bytes: [],
+                                            is_gif: b_is_gif,
+                                            gif: b_work,
+                                            opt: b_opt,
                                         }
                                         put_at(mut state, tile_index, move tile)
                                         diag_log(diag, "export-all dispatched gen=$item_gen name=$item_name")
-                                        if state.expall_next_worker == 0u8 {
+                                        // Cada busca já usa os núcleos: em fila no
+                                        // segundo trabalhador, nunca duas juntas.
+                                        if state.expall_next_worker == 0u8 && !b_searching {
                                             state.expall_next_worker = 1u8
                                             let queued_b0 = std.sync.Channel.send(export_jobs, move b_job)
                                             match queued_b0 {
@@ -9902,6 +10047,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
                                         a.store(0u64, std.sync.Ordering.Release)
                                     })
+                                    let (u_work, u_opt) = split_gif_dispatch(if up_check_ready { .None } else { gif_dispatch(state, tile, 0u64) })
+                                    let u_is_gif: bool = !u_work.indices.is_empty()
                                     let u_job = UploadJob {
                                         generation: u_gen,
                                         seq: tile.up_seq,
@@ -9911,11 +10058,14 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                         temp_dir: temp_dir.clone(),
                                         opts,
                                         known_images: tile.up_block.known_images.clone(),
-                                        file_name: "$stem.png".clone(),
+                                        file_name: if u_is_gif { "$stem.gif" } else { "$stem.png" },
                                         pixels: tile.source_pixels.clone(),
                                         src_w: tile.src_w,
                                         src_h: tile.src_h,
                                         doc: tile.doc.clone(),
+                                        is_gif: u_is_gif,
+                                        gif: u_work,
+                                        opt: u_opt,
                                     }
                                     put_active(mut state, move tile)
                                     diag_log(diag, "upload dispatched gen=$u_gen seq=${u_job.seq} check=${u_job.is_check}")
@@ -9992,6 +10142,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                                         std.sync.Shared.with<std.sync.Atomic<u64>, ()>(upload_cancel_flag, |a: std.sync.Atomic<u64>| -> () {
                                                             a.store(0u64, std.sync.Ordering.Release)
                                                         })
+                                                        let (s_work, s_opt) = split_gif_dispatch(gif_dispatch(state, tile, 0u64))
+                                                        let s_is_gif: bool = !s_work.indices.is_empty()
                                                         let b_job = UploadJob {
                                                             generation: batch_gen,
                                                             seq: tile.up_seq,
@@ -10001,11 +10153,14 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                                             temp_dir: temp_dir.clone(),
                                                             opts: opts_b,
                                                             known_images: tile.up_block.known_images.clone(),
-                                                            file_name: "$stem_b.png".clone(),
+                                                            file_name: if s_is_gif { "$stem_b.gif" } else { "$stem_b.png" },
                                                             pixels: tile.source_pixels.clone(),
                                                             src_w: tile.src_w,
                                                             src_h: tile.src_h,
                                                             doc: tile.doc.clone(),
+                                                            is_gif: s_is_gif,
+                                                            gif: s_work,
+                                                            opt: s_opt,
                                                         }
                                                         put_at(mut state, tile_index, move tile)
                                                         diag_log(diag, "sendall dispatched gen=$batch_gen idx=$batch_index one_post=$one_post_b")
@@ -10119,6 +10274,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     std.sync.Channel.release(update_outcomes)
     std.sync.Channel.release(dialog_outcomes)
     std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
+    std.sync.Shared.release_atomic<u64>(move opt_cancel)
+    std.sync.Shared.release_atomic<u64>(move opt_progress)
+    std.sync.Shared.release_atomic<u64>(move upload_progress)
     std.sync.Shared.release_atomic<u64>(move live_gen)
     std.sync.Shared.release_atomic<u64>(move worker_stop)
     // S3 (issue #66): grava tamanho/posição no fechamento, antes do

@@ -196,6 +196,9 @@ pub fn record_outcome(
         batch.items[index].error = .None
         batch.items[index].width = width
         batch.items[index].height = height
+    } else if error is .Some(.Cancelled) {
+        // Busca do GIF cancelada no meio (issue #85): nada foi gravado.
+        batch.items[index].status = .Skipped
     } else {
         batch.items[index].status = .Failed
         batch.items[index].error = match error {
