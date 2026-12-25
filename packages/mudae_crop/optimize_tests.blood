@@ -564,3 +564,52 @@ test "estimativa do GIF: com até oito quadros é o tamanho exato do arquivo" {
         assert est.bytes == made_or_fail(make(s)).bytes.len()
     } }
 }
+
+priv fn plan_of(s: mudae_crop.app.State) -> (Vec<u32>, Vec<u32>) {
+    let (work, _) = mudae_crop.app.gif_plan(s.tiles[0u64])
+    (work.indices.clone(), work.delays_ms.clone())
+}
+
+test "quadro removido não sai no arquivo, e desfazer o devolve" {
+    let s = gif_state(.PtBr, 1u32)
+    // Remover o primeiro: saem os quadros 1 a 5 da origem, com os atrasos deles.
+    s.grid.open = true
+    s.grid.sel_lo = .Some(0u32)
+    s.grid.sel_hi = .Some(0u32)
+    mudae_crop.app.frames_grid_apply_action(mut s, 1u8, 0u64)
+    let (removed, delays) = plan_of(s)
+    assert removed == [1u32, 2u32, 3u32, 4u32, 5u32]
+    assert delays == [60u32, 70u32, 80u32, 90u32, 100u32]
+    s.grid.open = false
+    send(mut s, .UndoBoard)
+    let (back, back_delays) = plan_of(s)
+    assert back == [0u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+    assert back_delays == [50u32, 60u32, 70u32, 80u32, 90u32, 100u32]
+    send(mut s, .RedoBoard)
+    let (again, _) = plan_of(s)
+    assert again == [1u32, 2u32, 3u32, 4u32, 5u32]
+}
+
+test "a velocidade vale no arquivo, com a duração total certa" {
+    let s = gif_state(.PtBr, 1u32)
+    // 450 ms no total; a 2x, 225 ms na grade de 10 ms.
+    mudae_crop.app.anim_step_speed(mut s, true, 0u64)
+    let speed: u64 = match s.tiles[0u64].anim {
+        .Some(anim) => anim.player.speed_percent.to_u64(),
+        .None => 0u64,
+    }
+    assert speed > 100u64
+    let before_key = mudae_crop.app.opt_key_of(s, s.tiles[0u64])
+    let (indices, delays) = plan_of(s)
+    assert indices.len() == 6u64
+    let total: u64 = 0u64
+    for d in delays.view_of() {
+        assert d % 10u32 == 0u32 && d >= 20u32
+        total += d.to_u64()
+    }
+    let want: u64 = 45_000u64 / speed
+    assert total + 10u64 >= want && total <= want + 10u64
+    // Mudar a velocidade vence o resultado da busca.
+    mudae_crop.app.anim_step_speed(mut s, true, 0u64)
+    assert mudae_crop.app.opt_key_of(s, s.tiles[0u64]) != before_key
+}

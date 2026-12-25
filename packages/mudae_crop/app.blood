@@ -2686,7 +2686,9 @@ priv fn reconcile_after_history(mut s: State) {
                 match take_at(mut s, i) {
                     .Some(tile) => {
                         let tile = tile
+                        let reframed: bool = tile.doc.frame_edits != ct.doc.frame_edits
                         tile.doc = ct.doc.clone()
+                        if reframed { replay_frame_edits(mut tile, s.now_ms) }
                         tile.est_dirty = true
                         if tile_ready(tile) {
                             tile_request_crop(mut tile, true)
@@ -4778,6 +4780,50 @@ priv fn frames_grid_source_of(anim: AnimTile) -> Vec<mudae_crop.anim.MergedInfo>
     }
 }
 
+/// Troca a lista de quadros que reproduz (depois de editar a grade ou de
+/// desfazer): o trecho volta ao inteiro e o cache recomeça.
+priv fn set_anim_frames(mut anim: AnimTile, effective: Vec<mudae_crop.anim.MergedInfo>, preview_w: u32, preview: Vec<u8>) {
+    anim.merged = effective.clone()
+    let delays: Vec<u32> = []
+    for info in anim.merged.view_of() {
+        delays.push(info.delay_ms)
+    }
+    anim.delays = delays
+    anim.trim_start = 0u32
+    anim.trim_end = if anim.merged.is_empty() { 0u32 } else { (anim.merged.len() - 1u64).to_u32() }
+    anim.displayed_frame = 0u32
+    anim.cache = mudae_crop.anim.FrameCache.default()
+    // A miniatura é o quadro 0 da origem: só serve se ele ainda abrir a lista.
+    let first_kept: bool = !effective.is_empty() && effective[0u64].source_start == 0u32
+    if first_kept && preview_w > 0u32 && preview.len() > 0u64 {
+        let cache = anim.cache
+        cache.insert(0u32, preview.clone())
+        anim.cache = cache
+    }
+    anim.pending = []
+}
+
+/// Desfazer/refazer de uma edição da grade: a reprodução e a saída seguem
+/// as edições que o `Doc` passou a ter.
+priv fn replay_frame_edits(mut tile: Tile, now_ms: u64) {
+    let taken: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+    match taken {
+        .Some(anim) => {
+            let anim = anim
+            let effective = mudae_crop.frames_grid.effective_merged(frames_grid_source_of(anim), tile.doc.frame_edits.clone())
+            if !effective.is_empty() {
+                set_anim_frames(mut anim, effective, tile.preview_w, tile.preview_pixels)
+                anim = anim_rebuild(move anim)
+                let player = anim.player
+                player.seek_frame(anim.timeline, 0u32, now_ms)
+                anim.player = player
+            }
+            tile.anim = .Some(anim)
+        },
+        .None => {}
+    }
+}
+
 /// Abre/fecha a grade (botão Quadros, issue #50). Ao abrir, a seleção
 /// nasce no quadro que está na tela e a rolagem mostra ele.
 pub fn frames_grid_toggle(mut s: State) {
@@ -4979,22 +5025,7 @@ pub fn frames_grid_apply_action(mut s: State, action: u8, now_ms: u64) {
                     tile.doc.frame_edits = candidate
                     doc_after = .Some(tile.doc.clone())
                     let anim = anim
-                    anim.merged = effective
-                    let delays: Vec<u32> = []
-                    for info in anim.merged.view_of() {
-                        delays.push(info.delay_ms)
-                    }
-                    anim.delays = delays
-                    anim.trim_start = 0u32
-                    anim.trim_end = (anim.merged.len() - 1u64).to_u32()
-                    anim.displayed_frame = 0u32
-                    anim.cache = mudae_crop.anim.FrameCache.default()
-                    if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
-                        let cache = anim.cache
-                        cache.insert(0u32, tile.preview_pixels.clone())
-                        anim.cache = cache
-                    }
-                    anim.pending = []
+                    set_anim_frames(mut anim, effective, tile.preview_w, tile.preview_pixels)
                     let anim = anim_rebuild(move anim)
                     let player = anim.player
                     player.seek_frame(anim.timeline, 0u32, now_ms)

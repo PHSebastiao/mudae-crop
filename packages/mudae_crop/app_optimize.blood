@@ -2,7 +2,7 @@
 /// comum às três saídas e o resultado da busca guardado no bloco.
 ///
 /// O resultado vale só para o bloco como estava no despacho: `OptKey`
-/// guarda `Doc`, trecho e alvo, e qualquer diferença o descarta. Como no
+/// guarda `Doc`, trecho, velocidade e alvo, e qualquer diferença o descarta. Como no
 /// original, a otimização começa desligada, não é lembrada entre aberturas
 /// e mexer no alvo não a liga.
 namespace mudae_crop.app
@@ -58,6 +58,7 @@ pub struct OptKey {
     pub doc: mudae_crop.core.Doc
     pub trim_start: u32
     pub trim_end: u32
+    pub speed_percent: u16
     pub target_bytes: u64
 }
 
@@ -101,19 +102,22 @@ pub fn gif_plan(tile: Tile) -> (mudae_crop.export_gif.GifWork, Vec<u32>) {
     match tile.anim {
         .Some(anim) => {
             work.loop_count = match anim.loop_count { .Some(n) => n, .None => 0u32 }
-            let total = frames_grid_total_of(anim)
-            let source = frames_grid_source_of(anim)
-            let gi: u32 = anim.trim_start
-            while gi <= anim.trim_end && gi < total {
-                match mudae_crop.frames_grid.effective_index(tile.doc.frame_edits.view_of(), total, gi) {
-                    .Some(effective) => {
-                        work.indices.push(effective)
-                        work.delays_ms.push(mudae_crop.frames_grid.frame_delay(tile.doc.frame_edits.view_of(), gi, source[gi.to_u64()].delay_ms))
-                        frames.push(gi)
-                    },
-                    .None => {}
-                }
-                gi += 1u32
+            // A lista que reproduz já traz as remoções e durações da grade:
+            // sai no arquivo o que a prévia mostra. A velocidade vale sobre o
+            // tempo acumulado, na grade de 10 ms, para a duração total não
+            // derivar; quadro nenhum fica abaixo do mínimo do GIF.
+            let line = mudae_crop.anim.Timeline.new(anim.delays.view_of(), .Some(mudae_crop.core.Span { start: anim.trim_start, end: anim.trim_end }), anim.player.speed_percent)
+            let end_ms: u64 = 0u64
+            let sent_ms: u64 = 0u64
+            for rel in 0u32..line.frame_count {
+                let at: u32 = line.first_frame + rel
+                end_ms += line.frame_ms(rel)
+                let want: u64 = if end_ms > sent_ms { end_ms - sent_ms } else { 0u64 }
+                let delay: u32 = mudae_crop.anim.normalize_delay_ms(std.num.min<u64>(want, mudae_crop.anim.MAX_FRAME_MS.to_u64()).to_u32())
+                sent_ms += delay.to_u64()
+                work.indices.push(anim.merged[at.to_u64()].source_start)
+                work.delays_ms.push(delay)
+                frames.push(at)
             }
         },
         .None => {}
@@ -128,11 +132,11 @@ pub fn tile_outputs_gif(s: State, tile: Tile) -> bool {
 }
 
 pub fn opt_key_of(s: State, tile: Tile) -> OptKey {
-    let (from, to): (u32, u32) = match tile.anim {
-        .Some(anim) => (anim.trim_start, anim.trim_end),
-        .None => (0u32, 0u32),
+    let (from, to, speed): (u32, u32, u16) = match tile.anim {
+        .Some(anim) => (anim.trim_start, anim.trim_end, anim.player.speed_percent),
+        .None => (0u32, 0u32, 100u16),
     }
-    OptKey { doc: tile.doc.clone(), trim_start: from, trim_end: to, target_bytes: s.opt.target_bytes }
+    OptKey { doc: tile.doc.clone(), trim_start: from, trim_end: to, speed_percent: speed, target_bytes: s.opt.target_bytes }
 }
 
 /// O resultado guardado ainda descreve o bloco como ele está?
