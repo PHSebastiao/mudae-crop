@@ -787,5 +787,7 @@ priv fn en(key: Key) -> str {
         .UxTipSamePost => "The next upload goes into your last post instead of creating a new one.",
         .UxTipPalette => "Click to use it on the border and copy the code",
         .UxBorderPicked => "Border color: {hex} · copied",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "The file no longer exists: {path}",
     }
 }

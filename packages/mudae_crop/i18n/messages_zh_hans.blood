@@ -787,5 +787,7 @@ priv fn zh_hans(key: Key) -> str {
         .UxTipSamePost => "下一次上传会加入上一次发布，而不是新建一个。",
         .UxTipPalette => "点击用作边框颜色并复制代码",
         .UxBorderPicked => "边框颜色：{hex} · 已复制",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "文件已不存在：{path}",
     }
 }

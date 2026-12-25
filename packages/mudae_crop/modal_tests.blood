@@ -1,0 +1,104 @@
+/// Painel aberto e ações do histórico (issue #88): o clique não atravessa o
+/// escurecimento e a falha ao abrir vira aviso.
+namespace mudae_crop.modal_tests
+
+priv fn modal_click(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+}
+
+test "com o histórico aberto o clique não chega ao que está por baixo (issue #88)" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let under = ui.key("root").child("root-body").child("topbar").child("open-path-box").child("open-path")
+    let .Some(at) = ui.Scene.rect_of(w, under) else { assert false; return }
+    let x = at.x + at.w * 0.5
+    let y = at.y + at.h * 0.5
+    let _ = mudae_crop.app.on(mut s, .OpenHistory, ui.Cmds.new())
+    ui.Scene.invalidate(mut w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    modal_click(mut w, mut s, x, y)
+    assert !s.open_requested
+    assert s.history_open
+    // Os botões do próprio painel e o Esc seguem valendo.
+    w.input_with(mut s, .Key { key: .Escape }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.history_open
+    let _ = mudae_crop.app.on(mut s, .OpenHistory, ui.Cmds.new())
+    ui.Scene.invalidate(mut w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let close = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("history-panel").child("history-head").child("history-close-box").child("history-close")
+    let .Some(x_at) = ui.Scene.rect_of(w, close) else { assert false; return }
+    modal_click(mut w, mut s, x_at.x + x_at.w * 0.5, x_at.y + x_at.h * 0.5)
+    assert !s.history_open
+    // Fechado, o mesmo ponto volta a acionar o botão da barra.
+    ui.Scene.invalidate(mut w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    modal_click(mut w, mut s, x, y)
+    assert s.open_requested
+}
+
+/// Estante que só sabe falhar.
+priv layer ShelfBroken: mudae_crop.os.Shelf {
+    fn reveal(path: str) -> () fails { mudae_crop.os.ShelfError } {
+        fail .Failed { message: path.clone() }
+    }
+
+    fn open_link(uri: str) -> () fails { mudae_crop.os.ShelfError } {
+        fail .Failed { message: uri.clone() }
+    }
+
+    fn list_names(folder: str) -> Vec<str> fails { mudae_crop.os.ShelfError } {
+        fail .Failed { message: folder.clone() }
+    }
+}
+
+priv layer ShelfFine: mudae_crop.os.Shelf {
+    fn reveal(path: str) -> () fails { mudae_crop.os.ShelfError } {
+        let _ = path
+    }
+
+    fn open_link(uri: str) -> () fails { mudae_crop.os.ShelfError } {
+        let _ = uri
+    }
+
+    fn list_names(folder: str) -> Vec<str> fails { mudae_crop.os.ShelfError } {
+        let _ = folder
+        []
+    }
+}
+
+test "histórico: arquivo apagado e falha ao abrir viram aviso (issue #88)" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    provide { ShelfFine, std.sys.MemFs } {
+        // Apagado: avisa mesmo quando a pasta abriria.
+        s.history_reveal_path = "/exp/apagado.png"
+        mudae_crop.app.run_history_reveal(mut s)
+        assert s.toast_text == "O arquivo não existe mais: /exp/apagado.png"
+        assert s.toast_error
+        assert s.history_reveal_path == ""
+        // Existente: abre sem aviso.
+        s.toast_text = ""
+        std.sys.Fs.write_atomic("/cartao.png", std.bytes.of_str("x"))?
+        s.history_reveal_path = "/cartao.png"
+        mudae_crop.app.run_history_reveal(mut s)
+        assert s.toast_text == ""
+        s.history_open_link = "https://example.com"
+        mudae_crop.app.run_history_open(mut s)
+        assert s.toast_text == ""
+        assert s.history_open_link == ""
+    }
+    provide { ShelfBroken, std.sys.MemFs } {
+        s.history_open_link = "https://example.com"
+        mudae_crop.app.run_history_open(mut s)
+        assert s.toast_text == "Não foi possível abrir o link. https://example.com"
+        std.sys.Fs.write_atomic("/cartao.png", std.bytes.of_str("x"))?
+        s.history_reveal_path = "/cartao.png"
+        mudae_crop.app.run_history_reveal(mut s)
+        assert s.toast_text == "Não foi possível abrir no Explorador. /cartao.png"
+        assert s.toast_error
+    }
+}

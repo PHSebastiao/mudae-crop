@@ -787,5 +787,7 @@ priv fn pt_br(key: Key) -> str {
         .UxTipSamePost => "O próximo envio entra na sua última publicação, em vez de criar outra.",
         .UxTipPalette => "Clique para usar na borda e copiar o código",
         .UxBorderPicked => "Cor da borda: {hex} · copiada",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "O arquivo não existe mais: {path}",
     }
 }

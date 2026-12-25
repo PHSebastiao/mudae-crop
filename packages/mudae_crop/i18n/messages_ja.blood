@@ -787,5 +787,7 @@ priv fn ja(key: Key) -> str {
         .UxTipSamePost => "次のアップロードを新しい投稿ではなく、直前の投稿に追加します。",
         .UxTipPalette => "クリックで枠線に使い、コードをコピー",
         .UxBorderPicked => "枠線の色：{hex} · コピーしました",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "ファイルが見つかりません：{path}",
     }
 }

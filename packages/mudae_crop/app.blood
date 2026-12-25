@@ -8057,6 +8057,50 @@ pub fn history_reveal_at(mut s: State, index: u64) {
     }
 }
 
+/// Abre o link pedido pelo histórico; a falha vira aviso (issue #88).
+pub fn run_history_open(mut s: State) needs { mudae_crop.os.Shelf } {
+    let link: str = s.history_open_link.clone()
+    s.history_open_link = ""
+    let opened: bool = try {
+        mudae_crop.os.Shelf.open_link(link)?
+        true
+    } catch {
+        mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
+    }
+    if !opened {
+        let words = s.i18n.render(mudae_crop.i18n.TextRef.new(.AppOpenLinkFailed).text("reason", link))
+        show_toast(mut s, words, true)
+    }
+}
+
+/// Mostra na pasta o arquivo pedido pelo histórico. O arquivo é conferido
+/// antes: no Linux só a pasta é aberta, e um arquivo apagado passaria como
+/// sucesso (issue #88).
+pub fn run_history_reveal(mut s: State) needs { mudae_crop.os.Shelf, std.sys.Fs } {
+    let path: str = s.history_reveal_path.clone()
+    s.history_reveal_path = ""
+    let there: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !there {
+        let gone = s.i18n.render(mudae_crop.i18n.TextRef.new(.HistoryFileMissing).text("path", path))
+        show_toast(mut s, gone, true)
+        return
+    }
+    let shown: bool = try {
+        mudae_crop.os.Shelf.reveal(path)?
+        true
+    } catch {
+        mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
+    }
+    if !shown {
+        let words = s.i18n.render(mudae_crop.i18n.TextRef.new(.AppRevealFailed).text("reason", path))
+        show_toast(mut s, words, true)
+    }
+}
+
 /// Limpa o histórico (só depois da confirmação na tela) e pede a gravação.
 pub fn clear_output_history(mut s: State) {
     mudae_crop.core.OutputHistory.clear(mut s.out_history)
@@ -8978,25 +9022,11 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 ui.Scene.invalidate(mut w)
             }
             if state.history_open_link.len() > 0u64 {
-                let open_now: str = state.history_open_link.clone()
-                state.history_open_link = ""
-                let _ = try {
-                    mudae_crop.os.Shelf.open_link(open_now)?
-                    true
-                } catch {
-                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
-                }
+                run_history_open(mut state)
                 ui.Scene.invalidate(mut w)
             }
             if state.history_reveal_path.len() > 0u64 {
-                let reveal_now: str = state.history_reveal_path.clone()
-                state.history_reveal_path = ""
-                let _ = try {
-                    mudae_crop.os.Shelf.reveal(reveal_now)?
-                    true
-                } catch {
-                    mudae_crop.os.ShelfError.Unsupported | mudae_crop.os.ShelfError.Failed { .. } => false,
-                }
+                run_history_reveal(mut state)
                 ui.Scene.invalidate(mut w)
             }
             // Página da release (issue #68): abrir no navegador pela

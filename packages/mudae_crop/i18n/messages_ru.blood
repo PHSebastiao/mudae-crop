@@ -787,5 +787,7 @@ priv fn ru(key: Key) -> str {
         .UxTipSamePost => "Следующая отправка попадёт в последнюю публикацию, а не создаст новую.",
         .UxTipPalette => "Нажмите, чтобы применить к рамке и скопировать код",
         .UxBorderPicked => "Цвет рамки: {hex} · скопирован",
+        // --- histórico: arquivo apagado (issue #88) ---
+        .HistoryFileMissing => "Файл больше не существует: {path}",
     }
 }

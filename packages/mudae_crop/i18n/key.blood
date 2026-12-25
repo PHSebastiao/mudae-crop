@@ -791,6 +791,8 @@ pub enum Key {
     UxTipSamePost,
     UxTipPalette,
     UxBorderPicked,
+    // --- histórico: arquivo apagado (issue #88) ---
+    HistoryFileMissing,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1581,5 +1583,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UxTipSamePost)
     keys.push(Key.UxTipPalette)
     keys.push(Key.UxBorderPicked)
+    // --- histórico: arquivo apagado (issue #88) ---
+    keys.push(Key.HistoryFileMissing)
     keys
 }
