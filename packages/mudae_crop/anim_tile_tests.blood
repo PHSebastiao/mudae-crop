@@ -524,3 +524,35 @@ test "quadro adiantado não redesenha a janela; com a grade aberta, sim" {
     s.grid.open = true
     assert mudae_crop.app.outcome_redraws(s, ahead)
 }
+
+test "GIF removido com quadros em voo volta a tocar no desfazer" {
+    let s = ready_anim_state()
+    mudae_crop.app.sync_anim_view(mut s)
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    let rev = anim_of(mut s).view.rev
+    let sent: Vec<u32> = []
+    for _ in 0..5 {
+        match mudae_crop.app.anim_next_request(mut s) {
+            .Some(frame) => {
+                mudae_crop.app.anim_mark_pending(mut s, frame)
+                sent.push(frame)
+            },
+            .None => {}
+        }
+    }
+    assert sent.len() > 0u64
+    assert mudae_crop.app.remove_tile_recorded(mut s, 0u64)
+    // As respostas chegam com o bloco fora da prancheta e são descartadas.
+    for frame in sent.view_of() {
+        assert !mudae_crop.app.apply_import_outcome(mut s, .AnimFrame {
+            generation: gen, frame, rev, full: false, preview_w: 4u32, preview_h: 4u32,
+            pixels: Vec.filled(64u64, 5u8), raw: [],
+        })
+    }
+    assert mudae_crop.app.undo_board(mut s)
+    assert anim_of(mut s).view.in_flight == 0u32
+    assert mudae_crop.app.anim_next_request(mut s) is .Some(_)
+}

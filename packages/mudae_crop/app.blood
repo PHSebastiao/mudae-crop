@@ -2688,6 +2688,19 @@ priv fn reconcile_after_history(mut s: State) {
                     // desfazer não despacha mais render/paleta (bilhete
                     // vencido para sempre).
                     s.queue.unretire(tile.generation)
+                    // Os quadros pedidos antes da remoção foram descartados na
+                    // chegada: sem zerar a conta, o teto de pedidos em voo
+                    // travava a reprodução do GIF devolvido.
+                    let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+                    match taken_anim {
+                        .Some(anim) => {
+                            let anim = anim
+                            anim.pending = []
+                            anim.view.in_flight = 0u32
+                            tile.anim = .Some(anim)
+                        },
+                        .None => {}
+                    }
                     if tile.phase is .Importing {
                         // Removido no meio da importação e devolvido pelo
                         // desfazer: o laço redespacha (o resultado da
