@@ -307,11 +307,11 @@ pub fn gif_frame_rect(prep: Prepared, frame: u64) -> FrameRect {
     }
 }
 
-priv fn gif_finish_prepare(mut prep: Prepared, frames: [InputFrame], opts: EncodeOptions, bin_error: [f64]) {
+priv fn gif_finish_prepare<W: ?Discard + SearchWatch>(mut prep: Prepared, frames: [InputFrame], opts: EncodeOptions, bin_error: [f64], watch: W) {
     let npix = prep.width.to_u64() * prep.height.to_u64()
     let target = gif_clamp_options(opts).max_colors.to_u64() - 1u64
     let f: u64 = 0u64
-    while f < prep.frame_count {
+    while f < prep.frame_count && !watch.should_stop() {
         let err = frame_error_sampled(frames[f].pixels.view_of(), npix, bin_error)
         if opts.error_limit > 0.0 && err > opts.error_limit {
             let made = gif_local_palette(frames[f].pixels.view_of(), npix, target)
@@ -402,6 +402,13 @@ priv fn gif_new_prepared(width: u32, height: u32, frame_count: u64, move palette
 /// Quantiza os quadros (paleta global + locais quando o erro pede) para
 /// índices de um byte, em sequência.
 pub fn gif_prepare(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions) -> Prepared fails { EncodeError } {
+    gif_prepare_watched(width, height, frames, opts, NeverStop {})?
+}
+
+/// `gif_prepare` que confere a parada a cada quadro. Parada no meio, o
+/// resultado sai incompleto (retângulos faltando): confira `should_stop`
+/// antes de escrever a partir dele.
+pub fn gif_prepare_watched<W: ?Discard + SearchWatch>(width: u32, height: u32, frames: [InputFrame], opts: EncodeOptions, watch: W) -> Prepared fails { EncodeError } {
     gif_validate(width, height, frames)?
     let palette = gif_global_palette(frames, opts)
     let npix = width.to_u64() * height.to_u64()
@@ -417,7 +424,7 @@ pub fn gif_prepare(width: u32, height: u32, frames: [InputFrame], opts: EncodeOp
     let step = total / HIST_SAMPLES
     if step == 0u64 { step = 1u64 }
     let hf: u64 = 0u64
-    while hf < frames.len() {
+    while hf < frames.len() && !watch.should_stop() {
         hist_add_frame(mut hist, frames[hf].pixels.view_of(), npix, step)
         hf += 1u64
     }
@@ -426,16 +433,16 @@ pub fn gif_prepare(width: u32, height: u32, frames: [InputFrame], opts: EncodeOp
     let bin_error = cache.1
     let indices: Vec<u8> = Vec.filled(npix * frames.len(), 0u8)
     let f: u64 = 0u64
-    while f < frames.len() {
+    while f < frames.len() && !watch.should_stop() {
         let base = f * npix
         let dst = indices.view_of_mut()
         gif_map_frame_at(bin_index.view_of(), frames[f].pixels.view_of(), npix, mut dst, base)
         f += 1u64
     }
     let prep = gif_new_prepared(width, height, frames.len(), move palette, move indices, frames)
-    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of())
+    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of(), watch)
     let rf: u64 = 0u64
-    while rf < prep.frame_count {
+    while rf < prep.frame_count && !watch.should_stop() {
         prep.rects.push(gif_frame_rect(prep, rf))
         rf += 1u64
     }
@@ -477,7 +484,7 @@ pub fn gif_prepare_parallel(width: u32, height: u32, frames: [InputFrame], opts:
         })
     }
     let prep = gif_new_prepared(width, height, frames.len(), move palette, move indices, frames)
-    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of())
+    gif_finish_prepare(mut prep, frames, opts, bin_error.view_of(), NeverStop {})
     let rects: Vec<FrameRect> = []
     let ri: u64 = 0u64
     while ri < prep.frame_count {
@@ -613,10 +620,16 @@ pub fn gif_extract_rect(prep: Prepared, frame: u64, mut ws: Workspace) {
 /// do espaço de trabalho. `out` é esvaziado (a capacidade fica): depois
 /// de aquecido, o laço não aloca.
 pub fn gif_write_into(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, mut out: Vec<u8>) {
+    gif_write_watched(prep, opts, mut ws, mut out, NeverStop {})
+}
+
+/// `gif_write_into` que confere a parada a cada quadro; parada no
+/// meio, `out` fica truncado e não deve ser usado.
+pub fn gif_write_watched<W: ?Discard + SearchWatch>(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, mut out: Vec<u8>, watch: W) {
     out.clear()
     gif_write_header(prep, opts.loop_count, mut out)
     let f: u64 = 0u64
-    while f < prep.frame_count {
+    while f < prep.frame_count && !watch.should_stop() {
         let rect = prep.rects[f]
         let empty = rect.w == 0u32 || rect.h == 0u32
         let emit_w = if empty { 1u32 } else { rect.w }
@@ -677,14 +690,20 @@ pub fn gif_write_parallel(prep: Prepared, opts: EncodeOptions) -> Vec<u8> needs 
 /// `lzw_compress_lossy_into`). Com `tol_sq` ≤ 0 delega para a escrita sem
 /// perda, byte a byte.
 pub fn gif_write_lossy_into(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, tol_sq: f64, mut out: Vec<u8>) {
+    gif_write_lossy_watched(prep, opts, mut ws, tol_sq, mut out, NeverStop {})
+}
+
+/// `gif_write_lossy_into` que confere a parada a cada quadro; parada no
+/// meio, `out` fica truncado e não deve ser usado.
+pub fn gif_write_lossy_watched<W: ?Discard + SearchWatch>(prep: Prepared, opts: EncodeOptions, mut ws: Workspace, tol_sq: f64, mut out: Vec<u8>, watch: W) {
     if tol_sq <= 0.0 {
-        gif_write_into(prep, opts, mut ws, mut out)
+        gif_write_watched(prep, opts, mut ws, mut out, watch)
         return
     }
     out.clear()
     gif_write_header(prep, opts.loop_count, mut out)
     let f: u64 = 0u64
-    while f < prep.frame_count {
+    while f < prep.frame_count && !watch.should_stop() {
         let rect = prep.rects[f]
         let empty = rect.w == 0u32 || rect.h == 0u32
         let emit_w = if empty { 1u32 } else { rect.w }

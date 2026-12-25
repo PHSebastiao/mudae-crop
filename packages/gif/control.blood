@@ -1,0 +1,75 @@
+/// Cancelamento e progresso da busca pelo alvo (issue #85).
+///
+/// A busca pode levar vários segundos, então ela roda fora da thread da
+/// janela e precisa responder a um pedido de parada no meio de um degrau.
+/// Quem codifica pergunta `should_stop` a cada quadro e avisa `rung_done`
+/// a cada degrau terminado. Depois de um `should_stop` verdadeiro o que
+/// foi montado até ali está incompleto e NUNCA é usado: a busca falha com
+/// `OptimizeError.Cancelled`.
+///
+/// `NeverStop` é a testemunha dos caminhos sem controle (os públicos de
+/// antes desta issue): mesmos bytes, sem átomo nenhum.
+namespace mudae_crop.gif
+
+pub trait SearchWatch {
+    fn should_stop(w: Self) -> bool
+    fn rung_done(w: Self)
+}
+
+@derive(Copy)
+pub struct NeverStop {}
+
+impl SearchWatch for NeverStop {
+    fn should_stop(w: Self) -> bool { false }
+    fn rung_done(w: Self) {}
+}
+
+/// O controle do app: cada trabalho leva um bilhete crescente, e o pedido
+/// de cancelar grava o maior bilhete cancelado — assim cancelar um
+/// trabalho nunca derruba o seguinte, sem precisar limpar bandeira.
+/// `halt` diferente de zero é o encerramento da worker (janela fechando).
+pub struct SearchControl {
+    ticket: u64
+    cancelled_upto: std.sync.Shared<std.sync.Atomic<u64>>
+    halt: std.sync.Shared<std.sync.Atomic<u64>>
+    rungs: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+/// Toma novas referências aos três átomos; quem chamou continua dono das
+/// suas. Zera o contador de degraus.
+pub fn SearchControl.new(ticket: u64, cancelled_upto: std.sync.Shared<std.sync.Atomic<u64>>, halt: std.sync.Shared<std.sync.Atomic<u64>>, rungs: std.sync.Shared<std.sync.Atomic<u64>>) -> SearchControl {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(rungs, |a: std.sync.Atomic<u64>| -> () {
+        a.store(0u64, std.sync.Ordering.Release)
+    })
+    SearchControl {
+        ticket,
+        cancelled_upto: std.sync.Shared.share(cancelled_upto),
+        halt: std.sync.Shared.share(halt),
+        rungs: std.sync.Shared.share(rungs),
+    }
+}
+
+pub fn SearchControl.release(move c: SearchControl) {
+    let SearchControl { ticket: _, cancelled_upto, halt, rungs } = move c
+    std.sync.Shared.release_atomic<u64>(move cancelled_upto)
+    std.sync.Shared.release_atomic<u64>(move halt)
+    std.sync.Shared.release_atomic<u64>(move rungs)
+}
+
+priv fn control_load(slot: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(slot, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
+}
+
+impl SearchWatch for SearchControl {
+    fn should_stop(w: Self) -> bool {
+        control_load(w.cancelled_upto) >= w.ticket || control_load(w.halt) != 0u64
+    }
+
+    fn rung_done(w: Self) {
+        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(w.rungs, |a: std.sync.Atomic<u64>| -> () {
+            let _ = a.fetch_add(1u64, std.sync.Ordering.AcqRel)
+        })
+    }
+}

@@ -36,6 +36,8 @@ pub enum CandidateProblem {
 @derive(Copy, Eq, Show)
 pub enum OptimizeError {
     InvalidCandidate
+    /// O pedido de parada chegou no meio da busca (`SearchWatch`).
+    Cancelled
 }
 
 /// Um degrau da escada: compressão com perda pedida (0 = sem perda),
@@ -402,6 +404,10 @@ priv fn opt_map_diffusion(bin_index: [u8], palette: [mudae_crop.core.Rgb], pixel
 /// `gif_resolve_dither`). Sem paletas locais: os degraus com perda usam
 /// só a global, e o degrau zero sem perda conserva as locais do #51.
 pub fn gif_prepare_variant(width: u32, height: u32, frames: [InputFrame], colors: u32, dither: Dither) -> Prepared fails { EncodeError } {
+    opt_prepare_variant(width, height, frames, colors, dither, NeverStop {})?
+}
+
+priv fn opt_prepare_variant<W: ?Discard + SearchWatch>(width: u32, height: u32, frames: [InputFrame], colors: u32, dither: Dither, watch: W) -> Prepared fails { EncodeError } {
     opt_validate(width, height, frames)?
     let palette = opt_global_palette(frames, colors)
     let npix = width.to_u64() * height.to_u64()
@@ -415,7 +421,7 @@ pub fn gif_prepare_variant(width: u32, height: u32, frames: [InputFrame], colors
     let step = total / HIST_SAMPLES
     if step == 0u64 { step = 1u64 }
     let hf: u64 = 0u64
-    while hf < frames.len() {
+    while hf < frames.len() && !watch.should_stop() {
         hist_add_frame(mut hist, frames[hf].pixels.view_of(), npix, step)
         hf += 1u64
     }
@@ -428,7 +434,7 @@ pub fn gif_prepare_variant(width: u32, height: u32, frames: [InputFrame], colors
     let clamped = std.num.clamp<u32>(colors, 2u32, 256u32)
     let amp = 32.0 * (1.0 - clamped.to_u64().to_f64() / 256.0)
     let f: u64 = 0u64
-    while f < frames.len() {
+    while f < frames.len() && !watch.should_stop() {
         let base = f * npix
         let dst = indices.view_of_mut()
         match dither {
@@ -474,7 +480,7 @@ pub fn gif_prepare_variant(width: u32, height: u32, frames: [InputFrame], colors
         rects: [],
     }
     let rf: u64 = 0u64
-    while rf < prep.frame_count {
+    while rf < prep.frame_count && !watch.should_stop() {
         prep.rects.push(gif_frame_rect(prep, rf))
         rf += 1u64
     }
@@ -482,11 +488,11 @@ pub fn gif_prepare_variant(width: u32, height: u32, frames: [InputFrame], colors
 }
 
 /// Escreve o GIF de um `Prepared` de variante com a tolerância do degrau.
-priv fn opt_write_variant(prep: Prepared, rung: LadderRung, loop_count: u32) -> Vec<u8> {
+priv fn opt_write_variant<W: ?Discard + SearchWatch>(prep: Prepared, rung: LadderRung, loop_count: u32, watch: W) -> Vec<u8> {
     let opts = EncodeOptions { max_colors: rung.colors, loop_count, error_limit: 0.0 }
     let ws = Workspace.new()
     let out: Vec<u8> = []
-    gif_write_lossy_into(prep, opts, mut ws, gif_lossy_tolerance_sq(rung.compression), mut out)
+    gif_write_lossy_watched(prep, opts, mut ws, gif_lossy_tolerance_sq(rung.compression), mut out, watch)
     out
 }
 
@@ -552,7 +558,7 @@ priv fn OptSearch.encode_cached(mut s: OptSearch, idx: u64, width: u32, height: 
             let prep = gif_prepare(width, height, frames, opts)?
             s.prepares += 1u64
             let used = prep.palette.len().to_u32()
-            let got = opt_write_variant(prep, rung, s.opts.loop_count)
+            let got = opt_write_variant(prep, rung, s.opts.loop_count, NeverStop {})
             .Some((got, used))
         } else {
             let hit: i64 = -1i64
@@ -571,7 +577,7 @@ priv fn OptSearch.encode_cached(mut s: OptSearch, idx: u64, width: u32, height: 
                 made
             }
             let used = prep.palette.len().to_u32()
-            let got = opt_write_variant(prep, rung, s.opts.loop_count)
+            let got = opt_write_variant(prep, rung, s.opts.loop_count, NeverStop {})
             .Some((got, used))
         }
     } catch {
@@ -584,20 +590,22 @@ priv fn OptSearch.encode_cached(mut s: OptSearch, idx: u64, width: u32, height: 
 /// paralelo: cada ponto da rodada é independente e não divide cache; os
 /// closures de tarefa só leem capturas — a contagem de preparações fica
 /// com quem dobra o candidato).
-priv fn opt_encode_rung_fresh(idx: u64, width: u32, height: u32, frames: [InputFrame], opts: OptimizeOptions, dither: Dither) -> Option<(Vec<u8>, u32)> {
+priv fn opt_encode_rung_fresh<W: ?Discard + SearchWatch>(idx: u64, width: u32, height: u32, frames: [InputFrame], opts: OptimizeOptions, dither: Dither, watch: W) -> Option<(Vec<u8>, u32)> {
     let ladder = gif_ladder()
     let rung = ladder[idx]
     let try_out: Option<(Vec<u8>, u32)> = try {
         if idx == 0u64 {
             let enc = EncodeOptions { max_colors: 256u32, loop_count: opts.loop_count, error_limit: opts.error_limit }
-            let prep = gif_prepare(width, height, frames, enc)?
+            let prep = gif_prepare_watched(width, height, frames, enc, watch)?
+            if watch.should_stop() { return .None }
             let used = prep.palette.len().to_u32()
-            let got = opt_write_variant(prep, rung, opts.loop_count)
+            let got = opt_write_variant(prep, rung, opts.loop_count, watch)
             .Some((got, used))
         } else {
-            let prep = gif_prepare_variant(width, height, frames, rung.colors, dither)?
+            let prep = opt_prepare_variant(width, height, frames, rung.colors, dither, watch)?
+            if watch.should_stop() { return .None }
             let used = prep.palette.len().to_u32()
-            let got = opt_write_variant(prep, rung, opts.loop_count)
+            let got = opt_write_variant(prep, rung, opts.loop_count, watch)
             .Some((got, used))
         }
     } catch {
@@ -607,9 +615,9 @@ priv fn opt_encode_rung_fresh(idx: u64, width: u32, height: u32, frames: [InputF
 }
 
 /// `opt_encode_rung_fresh` pelo estado: conta a preparação tentada.
-priv fn OptSearch.encode_fresh(mut s: OptSearch, idx: u64, width: u32, height: u32, frames: [InputFrame]) -> Option<(Vec<u8>, u32)> {
+priv fn OptSearch.encode_fresh<W: ?Discard + SearchWatch>(mut s: OptSearch, idx: u64, width: u32, height: u32, frames: [InputFrame], watch: W) -> Option<(Vec<u8>, u32)> {
     s.prepares += 1u64
-    opt_encode_rung_fresh(idx, width, height, frames, s.opts, s.dither)
+    opt_encode_rung_fresh(idx, width, height, frames, s.opts, s.dither, watch)
 }
 
 /// Valida o candidato lendo-o de volta e, se passar, dobra-o no estado:
@@ -651,9 +659,13 @@ priv fn OptSearch.evaluate_serial(mut s: OptSearch, idx: u64, width: u32, height
 }
 
 /// Avalia um degrau no caminho paralelo (preparação própria por ponto).
-priv fn OptSearch.evaluate_fresh(mut s: OptSearch, idx: u64, width: u32, height: u32, frames: [InputFrame]) {
+/// Parada pedida no meio, o degrau não entra no estado: quem chama confere
+/// `should_stop` e falha com `Cancelled`.
+priv fn OptSearch.evaluate_fresh<W: ?Discard + SearchWatch>(mut s: OptSearch, idx: u64, width: u32, height: u32, frames: [InputFrame], watch: W) {
     if s.tried[idx] { return }
-    let made = s.encode_fresh(idx, width, height, frames)
+    let made = s.encode_fresh(idx, width, height, frames, watch)
+    if watch.should_stop() { return }
+    watch.rung_done()
     s.fold_candidate(idx, made, width, height, frames.len())
 }
 
@@ -701,7 +713,7 @@ priv fn OptSearch.next_round_points(s: OptSearch) -> Vec<u64> {
 /// Fecha a busca: confere o vizinho menos agressivo do escolhido (e
 /// desce enquanto ele couber e for o menor dos que cabem) e monta o
 /// resultado. Sem nenhum candidato válido, falha `InvalidCandidate`.
-priv fn OptSearch.finish(mut s: OptSearch, width: u32, height: u32, frames: [InputFrame]) -> OptimizeResult fails { OptimizeError } {
+priv fn OptSearch.finish<W: ?Discard + SearchWatch>(mut s: OptSearch, width: u32, height: u32, frames: [InputFrame], watch: W) -> OptimizeResult fails { OptimizeError } {
     let target_on = s.opts.target_bytes > 0u64
     if target_on {
         let guard: u64 = 0u64
@@ -718,7 +730,8 @@ priv fn OptSearch.finish(mut s: OptSearch, width: u32, height: u32, frames: [Inp
                 if s.fit_idx == neighbor.to_i64() { continue }
                 break
             }
-            s.evaluate_fresh(neighbor, width, height, frames)
+            s.evaluate_fresh(neighbor, width, height, frames, watch)
+            if watch.should_stop() { fail OptimizeError.Cancelled }
             guard += 1u64
         }
     }
@@ -755,7 +768,7 @@ pub fn gif_optimize_to_target(width: u32, height: u32, frames: [InputFrame], opt
     s.evaluate_serial(0u64, width, height, frames)
     if opts.target_bytes == 0u64 || s.fit_idx == 0i64 {
         if s.small_idx < 0i64 { fail OptimizeError.InvalidCandidate }
-        return s.finish(width, height, frames)?
+        return s.finish(width, height, frames, NeverStop {})?
     }
     let round: u64 = 0u64
     while round < 3u64 {
@@ -767,7 +780,7 @@ pub fn gif_optimize_to_target(width: u32, height: u32, frames: [InputFrame], opt
         }
         round += 1u64
     }
-    s.finish(width, height, frames)?
+    s.finish(width, height, frames, NeverStop {})?
 }
 
 /// Um candidato por ponto da rodada em paralelo: cada tarefa codifica o
@@ -781,11 +794,19 @@ pub struct OptCandidate {
 /// codificados ao mesmo tempo pelas tarefas; a escolha e a validação por
 /// leitura de volta são as mesmas, e os bytes finais são os mesmos.
 pub fn gif_optimize_to_target_parallel(width: u32, height: u32, frames: [InputFrame], opts: OptimizeOptions) -> OptimizeResult needs { std.tasks.Tasks } fails { EncodeError, OptimizeError } {
+    gif_optimize_to_target_watched(width, height, frames, opts, NeverStop {})?
+}
+
+/// A busca paralela com testemunha (issue #85): avisa cada degrau pronto
+/// e, quando a parada é pedida, abandona os degraus em andamento e falha
+/// com `Cancelled` — nunca devolve candidato montado pela metade.
+pub fn gif_optimize_to_target_watched<W: ?Discard + SearchWatch>(width: u32, height: u32, frames: [InputFrame], opts: OptimizeOptions, watch: W) -> OptimizeResult needs { std.tasks.Tasks } fails { EncodeError, OptimizeError } {
     let s = opt_new_search(width, height, frames, opts)?
-    s.evaluate_fresh(0u64, width, height, frames)
+    s.evaluate_fresh(0u64, width, height, frames, watch)
+    if watch.should_stop() { fail OptimizeError.Cancelled }
     if opts.target_bytes == 0u64 || s.fit_idx == 0i64 {
         if s.small_idx < 0i64 { fail OptimizeError.InvalidCandidate }
-        return s.finish(width, height, frames)?
+        return s.finish(width, height, frames, watch)?
     }
     let round: u64 = 0u64
     while round < 3u64 {
@@ -802,7 +823,8 @@ pub fn gif_optimize_to_target_parallel(width: u32, height: u32, frames: [InputFr
         let par_opts = s.opts
         let par_dither = s.dither
         std.tasks.par_for_chunks_mut<OptCandidate>(mut data, 1u64, |ci: u64, mut chunk: [OptCandidate]| -> () {
-            let made = opt_encode_rung_fresh(points[ci], width, height, frames, par_opts, par_dither)
+            let made = opt_encode_rung_fresh(points[ci], width, height, frames, par_opts, par_dither, watch)
+            if !watch.should_stop() { watch.rung_done() }
             match made {
                 .Some(pair) => {
                     chunk[0] = OptCandidate { bytes: pair.0, colors_used: pair.1 }
@@ -810,6 +832,7 @@ pub fn gif_optimize_to_target_parallel(width: u32, height: u32, frames: [InputFr
                 .None => {},
             }
         })
+        if watch.should_stop() { fail OptimizeError.Cancelled }
         let pi2: u64 = 0u64
         while pi2 < points.len() {
             let cand = cands[pi2]
@@ -824,29 +847,45 @@ pub fn gif_optimize_to_target_parallel(width: u32, height: u32, frames: [InputFr
         }
         round += 1u64
     }
-    s.finish(width, height, frames)?
+    s.finish(width, height, frames, watch)?
 }
 
 /// Quantos quadros a estimativa E3 olha no máximo.
 pub const ESTIMATE_SAMPLE_FRAMES: u64 = 8u64
 
-/// Estimativa do tamanho do GIF sem perda por amostra de até 8 quadros
-/// (E3, spec §11): codifica a amostra espaçada e escala pelo total — é o
-/// sinal `~` da estimativa, nunca o número exato. Com 8 quadros ou menos,
-/// a amostra é o GIF inteiro e a estimativa é o tamanho exato.
-pub fn gif_estimate_size(width: u32, height: u32, frames: [InputFrame]) -> u64 fails { EncodeError } {
-    opt_validate(width, height, frames)?
-    let total = frames.len()
-    let take = if total > ESTIMATE_SAMPLE_FRAMES { ESTIMATE_SAMPLE_FRAMES } else { total }
-    let step = total / take
-    let stride = if step == 0u64 { 1u64 } else { step }
-    let sample: Vec<InputFrame> = []
+/// Índices da amostra da estimativa: até 8 quadros espaçados (todos,
+/// quando são 8 ou menos). Quem renderiza pede só estes quadros.
+pub fn gif_estimate_indices(total: u64) -> Vec<u64> {
+    let take = std.num.min<u64>(total, ESTIMATE_SAMPLE_FRAMES)
+    let out: Vec<u64> = []
+    if take == 0u64 { return out }
+    let stride = total / take
     let i: u64 = 0u64
-    while i < total && sample.len() < take {
-        sample.push(InputFrame { pixels: frames[i].pixels.clone(), delay_ms: frames[i].delay_ms })
+    while i < total && out.len() < take {
+        out.push(i)
         i += stride
     }
-    let encoded = gif_encode(width, height, sample.view_of(), EncodeOptions.default())?
-    if sample.len() == total { return encoded.len() }
+    out
+}
+
+/// Estimativa a partir da amostra já renderizada (`gif_estimate_indices`):
+/// codifica a amostra e escala pelo total — é o sinal `~` da estimativa,
+/// nunca o número exato. Com a amostra igual ao GIF inteiro, é o tamanho
+/// exato.
+pub fn gif_estimate_sampled(width: u32, height: u32, sample: [InputFrame], total: u64) -> u64 fails { EncodeError } {
+    let encoded = gif_encode(width, height, sample, EncodeOptions.default())?
+    if sample.len() >= total { return encoded.len() }
     encoded.len() * total / sample.len()
+}
+
+/// Estimativa do tamanho do GIF sem perda por amostra de até 8 quadros
+/// (E3, spec §11). Com 8 quadros ou menos, a amostra é o GIF inteiro e a
+/// estimativa é o tamanho exato.
+pub fn gif_estimate_size(width: u32, height: u32, frames: [InputFrame]) -> u64 fails { EncodeError } {
+    opt_validate(width, height, frames)?
+    let sample: Vec<InputFrame> = []
+    for i in gif_estimate_indices(frames.len()) {
+        sample.push(InputFrame { pixels: frames[i].pixels.clone(), delay_ms: frames[i].delay_ms })
+    }
+    gif_estimate_sampled(width, height, sample.view_of(), frames.len())?
 }

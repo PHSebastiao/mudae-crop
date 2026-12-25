@@ -122,7 +122,7 @@ pub fn bench_gif_optimize_target_serial(mut b: std.perf.Bencher) -> u64 {
             gif_optimize_to_target(128u32, 96u32, view, opts)?.bytes
         } catch {
             EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => [],
-            OptimizeError.InvalidCandidate => [],
+            OptimizeError.InvalidCandidate | OptimizeError.Cancelled => [],
         }
         last = out
         let _ = last.len().black_box()
@@ -170,7 +170,7 @@ pub fn bench_gif_optimize_target_parallel(mut b: std.perf.Bencher) -> u64 needs 
             gif_optimize_to_target_parallel(128u32, 96u32, view, opts)?.bytes
         } catch {
             EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => [],
-            OptimizeError.InvalidCandidate => [],
+            OptimizeError.InvalidCandidate | OptimizeError.Cancelled => [],
         }
         last = out
         let _ = last.len().black_box()
