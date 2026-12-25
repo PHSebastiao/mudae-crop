@@ -102,3 +102,21 @@ test "histórico: arquivo apagado e falha ao abrir viram aviso (issue #88)" {
         assert s.toast_error
     }
 }
+
+test "painel aberto segura os atalhos do editor (issue #88)" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = mudae_crop.app.on(mut s, .OpenHistory, ui.Cmds.new())
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let open_key: ui.Input = .Key { key: .Char { ch: 111u32 }, mods: ui.Mods { cmd: true } }
+    w.input_with(mut s, open_key, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.open_requested
+    w.input_with(mut s, .Key { key: .Escape }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert !s.history_open
+    ui.Scene.invalidate(mut w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    w.input_with(mut s, open_key, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.open_requested
+}

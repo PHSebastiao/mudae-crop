@@ -116,7 +116,7 @@ test "elegíveis excluem enviado e não confirmado: não confirmado nunca reenvi
 
 test "lote completo: links unidos por $ na ordem da prancheta, copiados ao fim, histórico gravado" {
     let (s, gens) = ready3()
-    s.now_ms = 5000u64
+    s.wall_ms = 5000u64
     send(mut s, .UploadAllModeToggle)
     send(mut s, .UploadAll)
     let links: [str; 3] = [

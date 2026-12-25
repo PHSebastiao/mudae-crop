@@ -326,6 +326,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("root-body", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, gap: 0.0, style: root_style }) { mut v =>
             // Com o tour aberto as teclas são dele (issue #87).
             if !s.tour_open {
+                // Esc global (issue #55): o foco pode ter ficado no palco que o
+                // destaque substituiu; sem nada aberto a tecla não faz nada.
+                v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
+                v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
+                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
+                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
+            }
+            // Painel aberto também segura os atalhos do editor (issue #88):
+            // Ctrl+S exportava e Ctrl+Enter enviaria por trás dele.
+            if !s.tour_open && !overlay_open(s) {
                 v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
                 v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
                 v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
@@ -340,12 +350,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
                 v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
                 v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
-                v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
-                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
-                v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
-                // Esc global (issue #55): o foco pode ter ficado no palco que o
-                // destaque substituiu; sem nada aberto a tecla não faz nada.
-                v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
                 v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .MoveActiveTileLeft)
                 v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .MoveActiveTileRight)
             }

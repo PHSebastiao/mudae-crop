@@ -645,6 +645,8 @@ pub struct State {
     /// única fonte do desenho (o `now_ns` do quadro e o do evento não
     /// compartilham época com ele em todos os caminhos do host).
     pub now_ms: u64
+    /// Data em ms Unix, para o histórico; `now_ms` só serve para intervalos.
+    pub wall_ms: u64
     /// Soltar arquivos sobre a janela é suportado nesta plataforma. O
     /// `run()` preenche com `mudae_crop.os.supports_file_drop()`; o padrão
     /// aqui é o histórico (Windows), para os testes sem janela.
@@ -827,6 +829,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         spotlight_tile_id: 0u64,
         spotlight_start_ms: 0u64,
         now_ms: 0u64,
+        wall_ms: 0u64,
         drop_supported: true,
         drag_count: 0u64,
         show_limitations: false,
@@ -7992,7 +7995,7 @@ pub fn record_upload_history(mut s: State, title: str, link: str, post_id: str, 
         return
     }
     let item: mudae_crop.core.OutputItem = mudae_crop.core.OutputItem.new(
-        .Upload, title.clone(), link.clone(), "", post_id.clone(), thumb_path.clone(), s.now_ms,
+        .Upload, title.clone(), link.clone(), "", post_id.clone(), thumb_path.clone(), s.wall_ms,
     )
     mudae_crop.core.OutputHistory.record(mut s.out_history, item.clone())
     s.out_history_save_requested = true
@@ -8005,7 +8008,7 @@ pub fn record_export_history(mut s: State, title: str, path: str) {
         return
     }
     let item: mudae_crop.core.OutputItem = mudae_crop.core.OutputItem.new(
-        .Export, title.clone(), "", path.clone(), "", path.clone(), s.now_ms,
+        .Export, title.clone(), "", path.clone(), "", path.clone(), s.wall_ms,
     )
     mudae_crop.core.OutputHistory.record(mut s.out_history, item.clone())
     s.out_history_save_requested = true
@@ -8768,6 +8771,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // debounce da paleta e acerta os textos dos painéis.
             let pal_sync_now_ms = ui.WindowHost.now_ns() / 1000000u64
             state.now_ms = pal_sync_now_ms
+            state.wall_ms = (std.sys.Clock.wall().ns / 1000000i64).to_u64()
             // Destaque aberto pelo gesto/botão (sem relógio confiável no
             // `on`): carimba o início da transição aqui e redesenha
             // enquanto ela corre.
