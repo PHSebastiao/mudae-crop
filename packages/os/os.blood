@@ -137,6 +137,11 @@ pub extern service Native {
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_open_files_portal"
 
+    fn dialog_choose_folder(
+        title: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_choose_folder"
+
     fn dialog_choose_folder_portal(
         title: [u8],
         mut out: [u8],
@@ -216,6 +221,11 @@ pub shareable extern service DialogNative {
         extensions_nl: [u8],
         mut out: [u8],
     ) -> i32 = "mudae_crop_os_dialog_open_files_portal"
+
+    fn dialog_choose_folder(
+        title: [u8],
+        mut out: [u8],
+    ) -> i32 = "mudae_crop_os_dialog_choose_folder"
 
     fn dialog_choose_folder_portal(
         title: [u8],
@@ -422,6 +432,7 @@ pub shareable service NativeDialogs {
     fn open_files_native(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
     fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> PickResult
+    fn choose_folder_native(title: str) -> PickResult
     fn choose_folder_portal(title: str) -> PickResult
 }
 
@@ -508,6 +519,13 @@ priv fn portal_open_many_pick(title: str, filter_label: str, extensions: [str]) 
     decode_pick_buffer_many(raw, rc)
 }
 
+priv fn native_folder_pick(title: str) -> PickResult needs { DialogNative } {
+    let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
+    let rc: i32 = DialogNative.dialog_choose_folder(title, mut dst)
+    decode_pick_buffer(raw, rc)
+}
+
 priv fn portal_folder_pick(title: str) -> PickResult needs { DialogNative } {
     let raw = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
     let dst: [u8] = raw.slice_mut(0u64, DIALOG_PATH_CAP)
@@ -532,6 +550,10 @@ pub layer NativeDialogs.Live: NativeDialogs needs { DialogNative } {
 
     fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> PickResult {
         portal_open_many_pick(title, filter_label, extensions)
+    }
+
+    fn choose_folder_native(title: str) -> PickResult {
+        native_folder_pick(title)
     }
 
     fn choose_folder_portal(title: str) -> PickResult {
@@ -826,8 +848,13 @@ pub layer Dialogs.Live: Dialogs needs { NativeDialogs, Runner } {
     fn choose_folder(title: str) -> Option<str> fails { DialogError } {
         let any_failed = false
         let failure_message: str = ""
+        let (native, failed0, msg0) = remember_failure(NativeDialogs.choose_folder_native(title), any_failed, move failure_message)
+        match native {
+            .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move native, failed0, move msg0)?,
+            .Unsupported | .Failed { .. } => {}
+        }
         let portal_try = NativeDialogs.choose_folder_portal(title)
-        let (portal, failed1, msg1) = remember_failure(portal_try, any_failed, move failure_message)
+        let (portal, failed1, msg1) = remember_failure(portal_try, failed0, move msg0)
         match portal {
             .Picked { .. } | .PickedMany { .. } | .Cancelled => return finish_pick(move portal, failed1, move msg1)?,
             .Unsupported | .Failed { .. } => {}

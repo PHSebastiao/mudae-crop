@@ -94,6 +94,10 @@ priv layer MockNativeDialogsUnsupported: mudae_crop.os.NativeDialogs {
         .Unsupported
     }
 
+    fn choose_folder_native(title: str) -> mudae_crop.os.PickResult {
+        .Unsupported
+    }
+
     fn choose_folder_portal(title: str) -> mudae_crop.os.PickResult {
         let _ = title
         .Unsupported
@@ -245,6 +249,10 @@ priv layer MockNativeDialogsPortalOk: mudae_crop.os.NativeDialogs {
         let _ = title
         let _ = filter_label
         let _ = extensions
+        .Unsupported
+    }
+
+    fn choose_folder_native(title: str) -> mudae_crop.os.PickResult {
         .Unsupported
     }
 
@@ -539,4 +547,26 @@ test "o teto só morde acima dele, e zero desliga" {
     assert !over_limit(100u64, 100u64)
     assert over_limit(101u64, 100u64)
     assert !over_limit(4_000_000_000u64, 0u64)
+}
+
+/// Só o seletor nativo responde, como no Windows, onde não há portal nem
+/// reservas.
+priv layer MockNativeFolderOk: mudae_crop.os.NativeDialogs {
+    fn open_file_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult { .Unsupported }
+    fn open_files_native(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult { .Unsupported }
+    fn open_file_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult { .Unsupported }
+    fn open_files_portal(title: str, filter_label: str, extensions: [str]) -> mudae_crop.os.PickResult { .Unsupported }
+    fn choose_folder_native(title: str) -> mudae_crop.os.PickResult { .Picked { path: "C:/saída" } }
+    fn choose_folder_portal(title: str) -> mudae_crop.os.PickResult { .Unsupported }
+}
+
+test "escolher pasta usa o diálogo nativo quando ele existe" {
+    provide { mudae_crop.os.Dialogs.Live, MockNativeFolderOk, MockRunnerNone, std.sys.Env.Test } {
+        let picked: Option<str> = try {
+            mudae_crop.os.Dialogs.choose_folder("Exportar")?
+        } catch {
+            e => .Some("falhou: $e")
+        }
+        assert picked == .Some("C:/saída")
+    }
 }

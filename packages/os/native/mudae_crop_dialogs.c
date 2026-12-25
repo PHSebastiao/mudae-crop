@@ -191,7 +191,7 @@ static int32_t brj_dialog_open_impl(
     const uint8_t *filter_label, uint64_t filter_label_len,
     const uint8_t *exts, uint64_t exts_len,
     uint8_t *out, uint64_t out_cap,
-    int multiple
+    int multiple, int folder
 ) {
     if (out == NULL || out_cap == 0u || out_cap > (uint64_t)INT32_MAX) return -3;
     if (title == NULL && title_len > 0u) return -3;
@@ -230,7 +230,8 @@ static int32_t brj_dialog_open_impl(
 
     DWORD options = 0u;
     if (FAILED(IFileOpenDialog_GetOptions(dlg, &options))) goto cleanup;
-    options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+    options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST;
+    options |= folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST;
     if (multiple) options |= FOS_ALLOWMULTISELECT;
     if (FAILED(IFileOpenDialog_SetOptions(dlg, options))) goto cleanup;
     if (wtitle != NULL && wtitle[0] != L'\0'
@@ -337,7 +338,7 @@ int32_t mudae_crop_os_dialog_open_file(
 ) {
 #if defined(_WIN32)
     return brj_dialog_open_impl(
-        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 0
+        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 0, 0
     );
 #else
     (void)title;
@@ -362,7 +363,7 @@ int32_t mudae_crop_os_dialog_open_files(
 ) {
 #if defined(_WIN32)
     return brj_dialog_open_impl(
-        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 1
+        title, title_len, filter_label, filter_label_len, exts, exts_len, out, out_cap, 1, 0
     );
 #else
     (void)title;
@@ -371,6 +372,24 @@ int32_t mudae_crop_os_dialog_open_files(
     (void)filter_label_len;
     (void)exts;
     (void)exts_len;
+    (void)out;
+    (void)out_cap;
+    return -2;
+#endif
+}
+
+/* Escolher pasta: o mesmo dialogo, em modo de pastas. */
+int32_t mudae_crop_os_dialog_choose_folder(
+    const uint8_t *title, uint64_t title_len,
+    uint8_t *out, uint64_t out_cap
+) {
+#if defined(_WIN32)
+    return brj_dialog_open_impl(
+        title, title_len, NULL, 0u, NULL, 0u, out, out_cap, 0, 1
+    );
+#else
+    (void)title;
+    (void)title_len;
     (void)out;
     (void)out_cap;
     return -2;
