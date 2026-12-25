@@ -374,3 +374,38 @@ test "proporção original: a da imagem, girando junto com ela" {
     s.tiles[0u64].doc.crop.quarter_turns = 1u8
     assert mudae_crop.app.original_ratio(s) == .Some(.Custom { w: 6u32, h: 5u32 })
 }
+
+test "saída na janela mínima: as opções do Image Chest aparecem inteiras, em PNG e em GIF" {
+    for gif in [false, true] {
+        let s = mudae_crop.app.State.new(.PtBr)
+        for i in 0u32..3u32 {
+            let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/card-${i}.gif")
+            assert mudae_crop.app.apply_import_outcome(mut s, scr_done(gen, if gif { .Gif } else { .Png }))
+            if gif { scr_anim(mut s, gen, 20u32) }
+        }
+        assert (s.export_format is .Gif) == gif
+        s.viewport_w = 960.0
+        s.viewport_h = 640.0
+        assert mudae_crop.app.output_compact(s)
+        let w = scr_scene(s, 960.0, 640.0)
+        let panel = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel")
+        let scroll = panel.child("output-panel-scroll")
+        let view = scr_rect(w, scroll)
+        let options = scr_rect(w, scroll.child("tile-export").child("tile-upload-options"))
+        assert options.y + options.h <= view.y + view.h + 0.5
+        // Na janela padrão o arranjo é o de sempre.
+        s.viewport_w = 1200.0
+        s.viewport_h = 800.0
+        assert !mudae_crop.app.output_compact(s)
+    }
+}
+
+test "Aplicar a todos fecha pelo X, sem aplicar nada" {
+    let s = scr_ready(2u64)
+    mudae_crop.app.open_applyall_dialog(mut s)
+    let w = scr_scene(s, 1200.0, 800.0)
+    let close = scr_rect(w, ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog").child("applyall-head").child("applyall-close-box").child("applyall-close"))
+    assert close.w >= 28.0 && close.h >= 28.0
+    scr_send(mut s, .ApplyAllCancel)
+    assert !s.applyall_open
+}

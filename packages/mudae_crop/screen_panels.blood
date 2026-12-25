@@ -514,7 +514,7 @@ priv fn draw_left_icons(s: State, mut v: ui.View<Msg>) {
 /// Uma linha de tamanho: nome à esquerda, medidas à direita.
 priv fn size_row(mut v: ui.View<Msg>, key: str, name: str, dims: str, on: bool, w: f32, move msg: Msg) {
     let h: f32 = 30.0
-    let st = tone_style(mut v, if on { Tone.Selected } else { Tone.Ghost }, .Left, 30.0, 76.0, false)
+    let st = tone_style(mut v, if on { Tone.Selected } else { Tone.Ghost }, .Left, 30.0, if dims.len() > 0u64 { 76.0 } else { 4.0 }, false)
     let dims_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, if on { mudae_crop.theme.text() } else { mudae_crop.theme.text_faint() }, .Right)
     v.stack("$key-box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         v.button_box(key, name, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
@@ -532,6 +532,16 @@ priv fn size_row(mut v: ui.View<Msg>, key: str, name: str, dims: str, on: bool, 
     }
 }
 
+/// Primeira coluna dos tamanhos no arranjo compacto (Nativo, Carta 2×); a
+/// segunda fica com o resto, por causa de "Personalizado".
+pub const COMPACT_SIZE_W: f32 = 100.0
+
+/// Janela baixa: a coluna da saída aperta para o envio não ficar cortado
+/// embaixo das ações. 550 pt de palco é onde o arranjo normal deixa de caber.
+pub fn output_compact(s: State) -> bool {
+    stage_height_pt(s) < 550.0
+}
+
 /// As escolhas da saída (parte que rola): formato, tamanho, waifu2x e envio.
 priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
     let track = segment_track(mut v)
@@ -541,6 +551,7 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
     let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
     let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
     let source = tile_source(tile)
+    let compact: bool = output_compact(s)
     let (out_w, out_h) = if tile.doc.upscale.enabled {
         let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
         (fw, fh)
@@ -554,12 +565,29 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         let (c2_w, c2_h) = match mudae_crop.core.Ratio.card_size(tile.doc.ratio, 2u8) { .Some(dims) => dims, .None => (450u32, 700u32) }
         let (cu_w, cu_h) = match out_now { .Custom { w: cw2, h: ch2, .. } => (cw2, ch2), _ => (out_w, out_h) }
         let is_custom: bool = match out_now { .Custom { .. } => true, _ => false }
-        section_head(mut v, "tile-export-heading", s.i18n.text(.ExportSizeHeading), "")
-        v.col("tile-export-sizes", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
-            size_row(mut v, "tile-export-native", s.i18n.text(.ExportNative), "${nat_w}×${nat_h}", out_now is .Native, meta_w, .SetOutNative)
-            size_row(mut v, "tile-export-carta1", s.i18n.text(.ExportCarta1), "${c1_w}×${c1_h}", match out_now { .Card { scale: 1u8 } => true, _ => false }, meta_w, .SetOutCard1)
-            size_row(mut v, "tile-export-carta2", s.i18n.text(.ExportCarta2), "${c2_w}×${c2_h}", match out_now { .Card { scale: 2u8 } => true, _ => false }, meta_w, .SetOutCard2)
-            size_row(mut v, "tile-export-custom", s.i18n.text(.ExportCustom), if is_custom { "${cu_w}×${cu_h}" } else { "" }, is_custom, meta_w, .SetOutCustom)
+        let on1: bool = match out_now { .Card { scale: 1u8 } => true, _ => false }
+        let on2: bool = match out_now { .Card { scale: 2u8 } => true, _ => false }
+        if compact {
+            // Duas colunas; as medidas do escolhido sobem para o título.
+            let first_w: f32 = COMPACT_SIZE_W
+            let second_w: f32 = meta_w - 2.0 - first_w
+            section_head(mut v, "tile-export-heading", s.i18n.text(.ExportSizeHeading), "${out_w}×${out_h}")
+            v.row("tile-export-sizes", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+                size_row(mut v, "tile-export-native", s.i18n.text(.ExportNative), "", out_now is .Native, first_w, .SetOutNative)
+                size_row(mut v, "tile-export-carta1", s.i18n.text(.ExportCarta1), "", on1, second_w, .SetOutCard1)
+            }
+            v.row("tile-export-sizes-2", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+                size_row(mut v, "tile-export-carta2", s.i18n.text(.ExportCarta2), "", on2, first_w, .SetOutCard2)
+                size_row(mut v, "tile-export-custom", s.i18n.text(.ExportCustom), "", is_custom, second_w, .SetOutCustom)
+            }
+        } else {
+            section_head(mut v, "tile-export-heading", s.i18n.text(.ExportSizeHeading), "")
+            v.col("tile-export-sizes", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+                size_row(mut v, "tile-export-native", s.i18n.text(.ExportNative), "${nat_w}×${nat_h}", out_now is .Native, meta_w, .SetOutNative)
+                size_row(mut v, "tile-export-carta1", s.i18n.text(.ExportCarta1), "${c1_w}×${c1_h}", on1, meta_w, .SetOutCard1)
+                size_row(mut v, "tile-export-carta2", s.i18n.text(.ExportCarta2), "${c2_w}×${c2_h}", on2, meta_w, .SetOutCard2)
+                size_row(mut v, "tile-export-custom", s.i18n.text(.ExportCustom), if is_custom { "${cu_w}×${cu_h}" } else { "" }, is_custom, meta_w, .SetOutCustom)
+            }
         }
         if is_custom {
             let locked = match out_now { .Custom { locked, .. } => locked, _ => true }
@@ -601,14 +629,19 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 },
             }
         }
-        group_gap(mut v, "tile-export-gap-1", 6.0)
+        group_gap(mut v, "tile-export-gap-1", if compact { 2.0 } else { 6.0 })
 
         // waifu2x (issue #64): um interruptor; escala e ruído só aparecem
         // com ele ligado.
         let waifu_on = tile.doc.upscale.enabled
         let gif_format_on: bool = s.export_format is .Gif && gif_export_ok(tile)
-        switch_row(mut v, "tile-export-waifu-row", "tile-export-waifu-toggle", s.i18n.text(.UxWaifuLabel), waifu_on, !gif_format_on, meta_w, .WaifuToggle)
-        if gif_format_on {
+        // Janela baixa em GIF: o interruptor que não serve cede o lugar.
+        let waifu_hidden: bool = compact && gif_format_on
+        if !waifu_hidden {
+            switch_row(mut v, "tile-export-waifu-row", "tile-export-waifu-toggle", s.i18n.text(.UxWaifuLabel), waifu_on, !gif_format_on, meta_w, .WaifuToggle)
+        }
+        if waifu_hidden {
+        } else if gif_format_on {
             v.text_box("tile-export-waifu-gif-note", s.i18n.text(.UxWaifuGifNote), .Fill, .Hug, meta_style)
         } else if waifu_on {
             draw_waifu_options(s, tile, meta_w, track, mut v)
@@ -654,7 +687,7 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 }
             }
         }
-        group_gap(mut v, "tile-export-gap-2", 8.0)
+        group_gap(mut v, "tile-export-gap-2", if compact { 2.0 } else { 8.0 })
 
         // Image Chest (issue #62): como a publicação sai.
         section_head(mut v, "tile-upload-heading", s.i18n.text(.SettingsSectionImageChest), "")
@@ -737,7 +770,10 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
     let warn_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.warn(), .Left)
     let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
     let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
-    v.col("tile-export-actions", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 6.0 }) { mut v =>
+    let compact: bool = output_compact(s)
+    let main_h: f32 = if compact { 34.0 } else { 40.0 }
+    let send_h: f32 = if compact { 32.0 } else { OPEN_BUTTON_H }
+    v.col("tile-export-actions", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: if compact { 4.0 } else { 6.0 } }) { mut v =>
         let eff_gif: bool = s.export_format is .Gif && gif_export_ok(tile)
         let format_word: str = if eff_gif { "GIF" } else { "PNG" }
         // A estimativa mede UM quadro em PNG: para o GIF ela erraria por
@@ -758,8 +794,8 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         } else {
             s.i18n.render(mudae_crop.i18n.TextRef.new(.ExportExport).text("format", format_word))
         }
-        v.row("tile-export-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
-            action_button(mut v, "tile-export-btn", .Download, export_label, if busy { "" } else { estimate }, meta_w, 40.0, .Primary, .ExportPng)
+        v.row("tile-export-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: main_h }, align: .Center }) { mut v =>
+            action_button(mut v, "tile-export-btn", .Download, export_label, if busy { "" } else { estimate }, meta_w, main_h, .Primary, .ExportPng)
         }
         if tile.exp_status == 2u8 {
             let saved = s.i18n.render(
@@ -797,8 +833,8 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 } else {
                     s.i18n.text(.ExportUpload)
                 }
-                v.row("tile-upload-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: OPEN_BUTTON_H }, align: .Center }) { mut v =>
-                    action_button(mut v, "tile-upload-btn", .Send, send_label, "", meta_w, OPEN_BUTTON_H, .Soft, .UploadSend)
+                v.row("tile-upload-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: send_h }, align: .Center }) { mut v =>
+                    action_button(mut v, "tile-upload-btn", .Send, send_label, "", meta_w, send_h, .Soft, .UploadSend)
                 }
                 // A causa e o próximo passo também moram junto ao card ativo
                 // (`tile-upload-failed-note`); aqui, ao lado do reenvio.
@@ -905,9 +941,10 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
     let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
     let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
     let inner_w: f32 = mudae_crop.board.RIGHT_W - 24.0
+    let compact: bool = output_compact(s)
     v.col("output-panel", ui.Box { w: .Fixed { pt: mudae_crop.board.RIGHT_W }, h: .Fill, align: .Start, gap: 0.0, style: panel_style }) { mut v =>
         let live: bool = panels_live(s)
-        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 8.0, pad: ui.Insets.xy(12.0, 14.0) }) { mut v =>
+        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: if compact { 4.0 } else { 8.0 }, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 14.0 }) }) { mut v =>
             match active_tile(s) {
                 .Some(tile) => {
                     if live {
@@ -935,7 +972,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
             })
             match active_tile(s) {
                 .Some(tile) => {
-                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 12.0 }) }) { mut v =>
                         draw_output_actions(s, tile, inner_w, mut v)
                     }
                 },
@@ -948,17 +985,13 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
 /// "Aplicar a todos…" (issue #57): um interruptor por tipo, a nota do que
 /// fica de fora e o Aplicar em destaque.
 priv fn draw_applyall_dialog(s: State, mut v: ui.View<Msg>) {
-    let title_style = v.style(ui.Style {
-        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
-        color: .Some(mudae_crop.theme.text())
-    })
     let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
     let cancel_style = tone_style(mut v, .Soft, .Center, 16.0, 16.0, false)
     let confirm_style = tone_style(mut v, .Primary, .Center, 16.0, 16.0, false)
     let choice = s.applyall_choice
     let row_w: f32 = MODAL_W - 40.0
     v.col("applyall-dialog", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 4.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
-        v.text("applyall-title", s.i18n.text(.ApplyAllTitle), title_style)
+        overlay_head(mut v, "applyall-head", "applyall-title", "applyall-close", s.i18n.text(.ApplyAllTitle), s.i18n.text(.CommonClose), .ApplyAllCancel)
         group_gap(mut v, "applyall-gap-1", 6.0)
         switch_row(mut v, "applyall-frame-row", "applyall-frame", s.i18n.text(.ApplyAllFrame), choice.frame, true, row_w, .ApplyAllFrameToggle)
         switch_row(mut v, "applyall-fill-row", "applyall-fill", s.i18n.text(.ApplyAllFill), choice.fill, true, row_w, .ApplyAllFillToggle)
