@@ -515,6 +515,7 @@ test "R6: falha genérica e não-confirmado também trazem causa e próximo pass
         described: false,
         demoted: false,
         error: .None,
+        opt: .None,
     })
     let w = e2e_scene(s, E2E_W, E2E_H)
     let text = e2e_decl_text(w)?
@@ -537,6 +538,7 @@ test "R6: falha genérica e não-confirmado também trazem causa e próximo pass
         described: false,
         demoted: false,
         error: .Some(.Unconfirmed),
+        opt: .None,
     })
     let w2 = e2e_scene(s2, E2E_W, E2E_H)
     let text2 = e2e_decl_text(w2)?

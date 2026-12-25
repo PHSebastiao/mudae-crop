@@ -63,6 +63,7 @@ priv fn upload_result(gen: u64, ok: bool, link: str, error: Option<mudae_crop.ch
         described: false,
         demoted: false,
         error,
+        opt: .None,
     }
 }
 
@@ -228,6 +229,8 @@ test "exportação entra no histórico com o arquivo como prévia; copiar/abrir/
         preview_pixels: [],
         is_batch: false,
         is_gif: false,
+        opt: .None,
+        file_bytes: 0u64,
     }
     assert mudae_crop.app.apply_export_outcome(mut s, outcome)
     assert mudae_crop.core.OutputHistory.len(s.out_history.clone()) == 1u64

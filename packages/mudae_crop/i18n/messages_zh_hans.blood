@@ -329,9 +329,9 @@ priv fn zh_hans(key: Key) -> str {
         .ExportRatioStretched => "已拉伸",
         .ExportOptimized => "已优化 · {size}",
         .ExportSourceMeta => "源文件 {format} {width}×{height}",
-        .ExportOverGuidance => "{estimate} 超过 Mudae 建议的 {limit}。",
-        .ExportOverGuidanceGif => " 优化 GIF 可减小体积；发送仍然允许。",
-        .ExportOverGuidanceReduced => " 发送仍然允许；缩小尺寸可以得到更小的文件。",
+        .ExportOverGuidance => "{estimate}：文件较大（达到 {limit} 时提示）。",
+        .ExportOverGuidanceGif => "打开“优化 GIF”可减小体积。",
+        .ExportOverGuidanceReduced => "缩小尺寸可得到更小的文件。",
         .ExportFormatLabel => "导出格式",
         .ExportFormatPng => "PNG",
         .ExportFormatPngTitle => "静态图片",
@@ -792,5 +792,8 @@ priv fn zh_hans(key: Key) -> str {
         .TourRatioEmptyBody => "画框默认是 9:14，也就是 Mudae 卡片的形状。打开图片后，左侧栏里有其他比例。",
         // --- histórico: arquivo apagado (issue #88) ---
         .HistoryFileMissing => "文件已不存在：{path}",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "正在优化 GIF · 第 {attempt} 次尝试",
+        .OptimizeWaiting => "优化排队中",
     }
 }

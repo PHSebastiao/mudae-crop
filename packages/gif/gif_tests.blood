@@ -737,3 +737,95 @@ test "corpus: com o alvo do original (escalado), o GIF não passa dele" {
         }
     }
 }
+
+/// Testemunha que pede a parada depois de `after` conferências e guarda
+/// quantas houve: prova que a busca para no MEIO do trabalho.
+struct TripWatch {
+    asked: std.sync.Shared<std.sync.Atomic<u64>>
+    after: u64
+}
+
+impl SearchWatch for TripWatch {
+    fn should_stop(w: Self) -> bool {
+        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(w.asked, |a: std.sync.Atomic<u64>| -> u64 {
+            a.fetch_add(1u64, std.sync.Ordering.AcqRel)
+        }) >= w.after
+    }
+
+    fn rung_done(w: Self) {}
+}
+
+priv fn t_search_outcome<W: ?Discard + SearchWatch>(frames: [InputFrame], watch: W) -> str needs { std.tasks.Tasks } {
+    let opts = OptimizeOptions { target_bytes: 1u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+    try {
+        let got = gif_optimize_to_target_watched(frames_w(), frames_h(), frames, opts, watch)?
+        "ok ${got.evaluations}"
+    } catch {
+        OptimizeError.Cancelled => "cancelado",
+        OptimizeError.InvalidCandidate => "invalido",
+        EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => "encoder",
+    }
+}
+
+priv fn frames_w() -> u32 { 48u32 }
+priv fn frames_h() -> u32 { 32u32 }
+
+test "busca com controle: mesmos bytes, conta degraus e o cancelamento não vaza" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let frames = t_two_tone_frames()
+        let w = frames_w()
+        let h = frames_h()
+        let opts = OptimizeOptions { target_bytes: 1u64, dither: Dither.Auto, loop_count: 0u32, error_limit: 0.0004 }
+        let plain = gif_optimize_to_target_parallel(w, h, frames.view_of(), opts)?
+        let cancelled = std.sync.Shared.new_atomic<u64>(gif_cancel_bit(3u64))
+        let halt = std.sync.Shared.new_atomic<u64>(0u64)
+        let rungs = std.sync.Shared.new_atomic<u64>(99u64)
+        // O bilhete 4 é outro, não o cancelado: corre até o fim.
+        let live = SearchControl.new(4u64, cancelled, halt, rungs)
+        let same: (Vec<u8>, u64) = try {
+            let got = gif_optimize_to_target_watched(w, h, frames.view_of(), opts, live)?
+            (got.bytes, got.evaluations)
+        } catch {
+            OptimizeError.Cancelled | OptimizeError.InvalidCandidate => ([], 0u64),
+            EncodeError.NoFrames | EncodeError.BadDimensions | EncodeError.BadFrameSize => ([], 0u64),
+        }
+        assert same.0 == plain.bytes
+        let seen = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(rungs, |a: std.sync.Atomic<u64>| -> u64 { a.load(std.sync.Ordering.Acquire) })
+        assert gif_progress_attempt(seen, 4u64) == .Some(same.1 + 1u64)
+        assert gif_progress_attempt(seen, 5u64) is .None
+        SearchControl.release(move live)
+        // O bilhete 3 já estava cancelado.
+        let dead = SearchControl.new(3u64, cancelled, halt, rungs)
+        assert t_search_outcome(frames.view_of(), dead) == "cancelado"
+        SearchControl.release(move dead)
+        // O encerramento da worker para qualquer bilhete.
+        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(halt, |a: std.sync.Atomic<u64>| -> () { a.store(1u64, std.sync.Ordering.Release) })
+        let halted = SearchControl.new(9u64, cancelled, halt, rungs)
+        assert t_search_outcome(frames.view_of(), halted) == "cancelado"
+        SearchControl.release(move halted)
+        std.sync.Shared.release_atomic<u64>(move cancelled)
+        std.sync.Shared.release_atomic<u64>(move halt)
+        std.sync.Shared.release_atomic<u64>(move rungs)
+    }
+}
+
+test "busca cancelada em qualquer ponto termina em Cancelled, sem candidato pela metade" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let frames = t_two_tone_frames()
+        let after: u64 = 0u64
+        while after < 120u64 {
+            let asked = std.sync.Shared.new_atomic<u64>(0u64)
+            let trip = TripWatch { asked: move asked, after }
+            assert t_search_outcome(frames.view_of(), trip) == "cancelado"
+            let TripWatch { asked: back, after: _ } = move trip
+            std.sync.Shared.release_atomic<u64>(move back)
+            after += 7u64
+        }
+    }
+}
+
+test "amostra da estimativa: espaçada, no máximo oito, sem repetir" {
+    assert gif_estimate_indices(0u64).len() == 0u64
+    assert gif_estimate_indices(3u64) == [0u64, 1u64, 2u64]
+    assert gif_estimate_indices(150u64) == [0u64, 18u64, 36u64, 54u64, 72u64, 90u64, 108u64, 126u64]
+}

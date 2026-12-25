@@ -329,9 +329,9 @@ priv fn ru(key: Key) -> str {
         .ExportRatioStretched => "растянуто",
         .ExportOptimized => "оптимизировано · {size}",
         .ExportSourceMeta => "источник {format} {width}×{height}",
-        .ExportOverGuidance => "{estimate} превышает {limit}, рекомендованные Mudae.",
-        .ExportOverGuidanceGif => " Оптимизируйте GIF, чтобы уменьшить; загрузка по-прежнему разрешена.",
-        .ExportOverGuidanceReduced => " Загрузка по-прежнему разрешена; уменьшите масштаб для меньшего файла.",
+        .ExportOverGuidance => "{estimate}: большой файл (предупреждение от {limit}).",
+        .ExportOverGuidanceGif => " Включите оптимизацию GIF, чтобы уменьшить.",
+        .ExportOverGuidanceReduced => " Уменьшите размер, чтобы файл стал меньше.",
         .ExportFormatLabel => "Формат экспорта",
         .ExportFormatPng => "PNG",
         .ExportFormatPngTitle => "Статическое изображение",
@@ -792,5 +792,8 @@ priv fn ru(key: Key) -> str {
         .TourRatioEmptyBody => "Кадр начинается с 9:14 — формата карточки Mudae. Когда изображение открыто, остальные пропорции доступны в левой колонке.",
         // --- histórico: arquivo apagado (issue #88) ---
         .HistoryFileMissing => "Файл больше не существует: {path}",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "Оптимизация GIF · попытка {attempt}",
+        .OptimizeWaiting => "Оптимизация в очереди",
     }
 }

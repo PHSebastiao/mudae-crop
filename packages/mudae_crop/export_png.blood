@@ -50,6 +50,8 @@ pub enum ExportError {
     WaifuFailed
     /// A saída do waifu2x introduziu transparência numa entrada opaca.
     WaifuOpacityLost
+    /// Cancelada pela pessoa (issue #85): nada foi gravado.
+    Cancelled
 }
 
 /// Resultado de uma codificação: bytes PNG e tamanho final.
@@ -783,35 +785,21 @@ pub fn render_export_gif(
         inputs.push(mudae_crop.gif.InputFrame { pixels: rendered.pixels, delay_ms: frame.delay_ms })
         fi += 1u64
     }
-    let opts = mudae_crop.gif.EncodeOptions { max_colors: 256u32, loop_count, error_limit: 0.0004 }
-    let bytes: Vec<u8> = try {
-        mudae_crop.gif.gif_encode(out_w, out_h, inputs.view_of(), opts)?
-    } catch {
-        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => fail .Encode,
-    }
+    let bytes: Vec<u8> = encode_gif_plain(out_w, out_h, inputs.view_of(), loop_count)?
     EncodedPng { bytes, width: out_w, height: out_h }
 }
 
-/// Exportação GIF direta para a pasta (issue #84): renderiza, codifica e
-/// grava com nome de formato GIF, no mesmo molde atômico do PNG.
-pub fn export_gif_to_folder_fs(
-    folder: str,
-    existing: Vec<str>,
-    source_path: str,
-    source_name: str,
-    stamp: mudae_crop.core.DateParts,
-    frames: [GifSourceFrame],
-    doc: mudae_crop.core.Doc,
-    loop_count: u32,
-) -> mudae_crop.core.ExportTarget needs { std.sys.Fs } fails { ExportError } {
-    let encoded = render_export_gif(frames, doc.clone(), loop_count)?
-    let card = mudae_crop.core.ExportCard {
-        source_name: source_name.clone(),
-        ratio: doc.ratio.normalized(),
-        stamp,
-        format: .Gif,
+/// Erro-limite da paleta própria por quadro nas exportações GIF.
+pub const GIF_ERROR_LIMIT: f64 = 0.0004
+
+/// O GIF sem otimização, com as opções de sempre.
+pub fn encode_gif_plain(width: u32, height: u32, frames: [mudae_crop.gif.InputFrame], loop_count: u32) -> Vec<u8> fails { ExportError } {
+    let opts = mudae_crop.gif.EncodeOptions { max_colors: 256u32, loop_count, error_limit: GIF_ERROR_LIMIT }
+    try {
+        mudae_crop.gif.gif_encode(width, height, frames, opts)?
+    } catch {
+        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => fail .Encode,
     }
-    save_export_bytes_fs(folder, existing, card, source_path, encoded.bytes)?
 }
 
 priv fn floor_div_i64(a: i64, b: i64) -> i64 {

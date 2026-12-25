@@ -1,0 +1,220 @@
+/// Os trabalhadores de exportação e de envio com a busca do GIF ligada
+/// (issue #85), rodando de verdade em tarefas: arquivo gravado dentro do
+/// alvo, cancelamento sem arquivo pela metade e envio cancelado que
+/// termina em vez de travar.
+namespace mudae_crop.app
+
+/// Rede que nunca responde nada útil: o envio só chega aqui com o arquivo
+/// pronto.
+priv layer DeadHttp: mudae_crop.net.Http {
+    fn send(req: mudae_crop.net.HttpRequest, progress: mudae_crop.net.ProgressSlot, stop: mudae_crop.net.CancelToken) -> mudae_crop.net.HttpResponse fails { mudae_crop.net.HttpError } {
+        mudae_crop.net.ProgressSlot.mark_finished(progress)
+        fail .Failed { message: "sem rede" }
+    }
+}
+
+priv fn wk_gif(count: u32, w: u32, h: u32) -> Vec<u8> {
+    let frames: Vec<mudae_crop.gif.InputFrame> = []
+    for k in 0u32..count {
+        let px: Vec<u8> = []
+        let state: u64 = k.to_u64() * 104729u64 + 7u64
+        for i in 0u32..(w * h) {
+            state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+            px.push((state / 65536u64 % 256u64).to_u8())
+            px.push(((i % w) * 5u32 % 256u32).to_u8())
+            px.push((state / 1024u64 % 256u64).to_u8())
+            px.push(255u8)
+        }
+        frames.push(mudae_crop.gif.InputFrame { pixels: px, delay_ms: 80u32 })
+    }
+    try {
+        mudae_crop.gif.gif_encode(w, h, frames.view_of(), mudae_crop.gif.EncodeOptions.default())?
+    } catch {
+        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => [],
+    }
+}
+
+priv fn wk_doc(w: u32, h: u32) -> mudae_crop.core.Doc {
+    mudae_crop.crop.full_source_doc(mudae_crop.core.Doc.default(), mudae_crop.core.SourceInfo.still(w, h))
+}
+
+priv fn wk_work(count: u32, w: u32, h: u32, ticket: u64, target: u64) -> mudae_crop.export_gif.GifWork {
+    let work = mudae_crop.export_gif.GifWork.none()
+    for k in 0u32..count {
+        work.indices.push(k)
+        work.delays_ms.push(80u32)
+    }
+    work.bytes = wk_gif(count, w, h)
+    work.src_w = w
+    work.src_h = h
+    work.optimize = target > 0u64
+    work.target_bytes = target
+    work.ticket = ticket
+    work
+}
+
+priv fn wk_export_job(work: mudae_crop.export_gif.GifWork, folder: str) -> ExportJob {
+    ExportJob {
+        generation: 1u64, seq: 1u64, is_file: true, folder: folder.clone(), existing: [],
+        source_name: "carta.gif", source_path: "/origem/carta.gif", doc: wk_doc(work.src_w, work.src_h),
+        pixels: [], src_w: work.src_w, src_h: work.src_h, is_preview: false, reserved_name: "",
+        waifu_programs: [], waifu_work_dir: "", is_gif: true, gif: work.clone(),
+        opt: .Some(OptPlan {
+            key: OptKey { doc: wk_doc(work.src_w, work.src_h), trim_start: 0u32, trim_end: 0u32, target_bytes: work.target_bytes },
+            frames: work.indices.clone(),
+        }),
+    }
+}
+
+/// Roda um pedido no trabalhador de exportação. Com `cancel_after` > 0,
+/// cancela quando a tentativa chega a esse número (como o clique faria).
+priv fn wk_run_export(move job: ExportJob, cancel_after: u64) -> Option<ExportOutcome> needs { HostPostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, mudae_crop.os.Upscaler } {
+    let ticket: u64 = job.gif.ticket
+    let jobs = std.sync.Channel.unbounded<ExportJob>()
+    let outcomes = std.sync.Channel.unbounded<ExportOutcome>()
+    let live = std.sync.Shared.new_atomic<u64>(1u64)
+    let stop = std.sync.Shared.new_atomic<u64>(0u64)
+    let mask = std.sync.Shared.new_atomic<u64>(0u64)
+    let progress = std.sync.Shared.new_atomic<u64>(0u64)
+    let _ = std.sync.Channel.send(jobs, move job)
+    let got: Option<ExportOutcome> = scope {
+        let task = fork {
+            export_worker(jobs, outcomes.sink(), 0u64, live.share(), stop.share(), mask.share(), progress.share())
+        }
+        let found: Option<ExportOutcome> = .None
+        let turns: u64 = 0u64
+        while found is .None && turns < 4000u64 {
+            turns += 1u64
+            if cancel_after > 0u64 {
+                match mudae_crop.gif.gif_progress_attempt(opt_atomic_load(progress), ticket) {
+                    .Some(n) => { if n >= cancel_after { opt_cancel_mark(mask, ticket, true) } },
+                    .None => {}
+                }
+            }
+            match std.sync.Channel.recv_timeout(outcomes, 5_000_000u64) {
+                .Ok(value) => { found = .Some(value) },
+                .Err(_) => {}
+            }
+        }
+        opt_atomic_store(stop, 1u64)
+        let _ = std.tasks.Task.join_ok(move task)
+        found
+    }
+    std.sync.Channel.release(jobs)
+    std.sync.Channel.release(outcomes)
+    std.sync.Shared.release_atomic<u64>(move live)
+    std.sync.Shared.release_atomic<u64>(move stop)
+    std.sync.Shared.release_atomic<u64>(move mask)
+    std.sync.Shared.release_atomic<u64>(move progress)
+    got
+}
+
+priv fn wk_read(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+}
+
+/// Arquivos na pasta; o máximo quando ela não se deixa listar.
+priv fn wk_count(folder: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.list(folder)?.len() } catch { std.sys.IoError { .. } => std.u64.MAX }
+}
+
+test "trabalhador: grava o GIF dentro do alvo e informa o tamanho real" {
+    provide { std.sys.Host, HostPostSys, std.tasks.Tasks = std.tasks.PoolTasks, mudae_crop.os.Upscaler.Test } {
+        let dir = std.r#test.TempDir.new()?
+        let folder: str = dir.path().clone()
+        let plain = wk_work(3u32, 40u32, 40u32, 1u64, 0u64)
+        let target: u64 = plain.bytes.len() * 2u64 / 3u64
+        match wk_run_export(wk_export_job(wk_work(3u32, 40u32, 40u32, 1u64, target), folder), 0u64) {
+            .Some(outcome) => {
+                assert outcome.ok
+                assert outcome.path.ends_with(".gif")
+                let written: Vec<u8> = wk_read(outcome.path.clone())
+                assert written.len() == outcome.file_bytes
+                assert outcome.file_bytes <= target
+                assert outcome.opt is .Some(_)
+            },
+            .None => { assert false },
+        }
+        assert wk_count(folder) == 1u64
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "trabalhador: cancelar no meio da busca não deixa arquivo na pasta" {
+    provide { std.sys.Host, HostPostSys, std.tasks.Tasks = std.tasks.PoolTasks, mudae_crop.os.Upscaler.Test } {
+        let dir = std.r#test.TempDir.new()?
+        let folder: str = dir.path().clone()
+        match wk_run_export(wk_export_job(wk_work(12u32, 160u32, 200u32, 65u64, 1u64), folder), 2u64) {
+            .Some(outcome) => {
+                assert !outcome.ok
+                assert outcome.error == .Some(.Cancelled)
+                assert outcome.opt is .None
+            },
+            .None => { assert false },
+        }
+        assert wk_count(folder) == 0u64
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+priv fn wk_run_upload(cancelled: bool) -> Option<UploadOutcome> needs { HostPostSys, std.sys.Fs, std.tasks.Tasks, mudae_crop.net.Http } {
+    let jobs = std.sync.Channel.unbounded<UploadJob>()
+    let outcomes = std.sync.Channel.unbounded<UploadOutcome>()
+    let live = std.sync.Shared.new_atomic<u64>(1u64)
+    let stop = std.sync.Shared.new_atomic<u64>(0u64)
+    let flag = std.sync.Shared.new_atomic<u64>(if cancelled { 1u64 } else { 0u64 })
+    let progress = std.sync.Shared.new_atomic<u64>(0u64)
+    let work = wk_work(2u32, 24u32, 24u32, 0u64, 1u64)
+    let job = UploadJob {
+        generation: 1u64, seq: 1u64, is_check: false, token: "teste", curl_program: "", temp_dir: "",
+        opts: mudae_crop.chest.UploadOptions { title: "t", privacy: .Hidden, sensitive: false, description: "", post_id: "", known_images: [] },
+        known_images: [], file_name: "carta.gif", pixels: [], src_w: 24u32, src_h: 24u32, doc: wk_doc(24u32, 24u32),
+        is_gif: true, gif: work.clone(),
+        opt: .Some(OptPlan { key: OptKey { doc: wk_doc(24u32, 24u32), trim_start: 0u32, trim_end: 1u32, target_bytes: 1u64 }, frames: [0u32, 1u32] }),
+    }
+    let _ = std.sync.Channel.send(jobs, move job)
+    let got: Option<UploadOutcome> = scope {
+        let task = fork {
+            upload_worker(jobs, outcomes.sink(), 0u64, live.share(), stop.share(), flag.share(), progress.share())
+        }
+        let found: Option<UploadOutcome> = .None
+        let turns: u64 = 0u64
+        while found is .None && turns < 2000u64 {
+            turns += 1u64
+            match std.sync.Channel.recv_timeout(outcomes, 5_000_000u64) {
+                .Ok(value) => { found = .Some(value) },
+                .Err(_) => {}
+            }
+        }
+        // Solta o repórter se algo travou, para o teste falhar em vez de parar.
+        opt_atomic_store(flag, 1u64)
+        opt_atomic_store(stop, 1u64)
+        let _ = std.tasks.Task.join_ok(move task)
+        found
+    }
+    std.sync.Channel.release(jobs)
+    std.sync.Channel.release(outcomes)
+    std.sync.Shared.release_atomic<u64>(move live)
+    std.sync.Shared.release_atomic<u64>(move stop)
+    std.sync.Shared.release_atomic<u64>(move flag)
+    std.sync.Shared.release_atomic<u64>(move progress)
+    got
+}
+
+test "envio: passa pela busca, e cancelado antes do transporte termina" {
+    provide { std.sys.SystemFs, HostPostSys, DeadHttp, std.tasks.Tasks = std.tasks.PoolTasks } {
+        match wk_run_upload(false) {
+            .Some(outcome) => {
+                assert !outcome.ok
+                assert outcome.error is .Some(_)
+                // O arquivo ficou pronto: o painel mostra o antes/depois.
+                assert outcome.opt is .Some(_)
+            },
+            .None => { assert false },
+        }
+        match wk_run_upload(true) {
+            .Some(outcome) => { assert outcome.error == .Some(.Cancelled) },
+            .None => { assert false },
+        }
+    }
+}

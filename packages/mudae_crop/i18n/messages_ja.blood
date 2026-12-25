@@ -329,9 +329,9 @@ priv fn ja(key: Key) -> str {
         .ExportRatioStretched => "引き伸ばし",
         .ExportOptimized => "最適化済み · {size}",
         .ExportSourceMeta => "ソース {format} {width}×{height}",
-        .ExportOverGuidance => "{estimate} は Mudae の推奨上限 {limit} を超えています。",
-        .ExportOverGuidanceGif => " GIF を最適化すると小さくなります。送信はこのままでも可能です。",
-        .ExportOverGuidanceReduced => " 送信はこのままでも可能です。サイズを下げるとファイルが小さくなります。",
+        .ExportOverGuidance => "{estimate}：大きなファイルです（{limit} 以上で表示）。",
+        .ExportOverGuidanceGif => "「GIF を最適化」をオンにすると小さくなります。",
+        .ExportOverGuidanceReduced => "サイズを下げると小さくなります。",
         .ExportFormatLabel => "書き出しの形式",
         .ExportFormatPng => "PNG",
         .ExportFormatPngTitle => "静止画像",
@@ -792,5 +792,8 @@ priv fn ja(key: Key) -> str {
         .TourRatioEmptyBody => "フレームは Mudae のカードの形、9:14 から始まります。画像を開くと、左の列でほかの比率を選べます。",
         // --- histórico: arquivo apagado (issue #88) ---
         .HistoryFileMissing => "ファイルが見つかりません：{path}",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "GIF を最適化中 · {attempt} 回目",
+        .OptimizeWaiting => "最適化の順番待ち",
     }
 }

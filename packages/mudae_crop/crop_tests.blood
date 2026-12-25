@@ -330,6 +330,7 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 up_applied_seq: 0u64,
                 up_check_empty: false,
 
+                opt: mudae_crop.app.TileOpt.new(),
             }
         },
     }

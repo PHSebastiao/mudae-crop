@@ -1,0 +1,566 @@
+/// Otimizar GIF na tela (issue #85): opções, plano dos quadros, bytes de
+/// saída, cancelamento, validade do resultado, prévia e o painel na janela
+/// mínima.
+namespace mudae_crop.optimize_tests
+
+const GW: u32 = 48u32
+const GH: u32 = 64u32
+const FRAMES: u32 = 6u32
+
+/// Quadro ruidoso e determinístico: dá trabalho ao codificador.
+priv fn noisy_frame(seed: u32) -> mudae_crop.gif.InputFrame {
+    let px: Vec<u8> = []
+    let state: u64 = seed.to_u64() * 7919u64 + 17u64
+    for i in 0u32..(GW * GH) {
+        state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+        let base: u64 = (i % GW).to_u64() * 4u64
+        px.push(((base + state / 65536u64 % 40u64) % 256u64).to_u8())
+        px.push(((i / GW).to_u64() * 3u64 % 256u64).to_u8())
+        px.push((state / 4096u64 % 64u64).to_u8())
+        px.push(255u8)
+    }
+    mudae_crop.gif.InputFrame { pixels: px, delay_ms: 50u32 + seed * 10u32 }
+}
+
+priv fn sample_gif() -> Vec<u8> {
+    let frames: Vec<mudae_crop.gif.InputFrame> = []
+    for k in 0u32..FRAMES { frames.push(noisy_frame(k)) }
+    try {
+        mudae_crop.gif.gif_encode(GW, GH, frames.view_of(), mudae_crop.gif.EncodeOptions.default())?
+    } catch {
+        mudae_crop.gif.EncodeError.NoFrames | mudae_crop.gif.EncodeError.BadDimensions | mudae_crop.gif.EncodeError.BadFrameSize => [],
+    }
+}
+
+/// Prancheta com `count` GIFs prontos, em saída GIF.
+priv fn gif_state(loc: mudae_crop.i18n.Locale, count: u32) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(loc)
+    let bytes = sample_gif()
+    for i in 0u32..count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/card-${i}.gif")
+        assert mudae_crop.app.apply_import_outcome(mut s, .Done {
+            generation: gen, kind: .Gif, src_w: GW, src_h: GH, preview_w: 4u32, preview_h: 4u32,
+            pixels: Vec.filled(64u64, 9u8), source_pixels: Vec.filled(64u64, 9u8),
+        })
+        let merged: Vec<mudae_crop.anim.MergedInfo> = []
+        for k in 0u32..FRAMES {
+            merged.push(mudae_crop.anim.MergedInfo { delay_ms: 50u32 + k * 10u32, source_start: k, source_count: 1u32 })
+        }
+        assert mudae_crop.app.apply_import_outcome(mut s, .AnimReady { generation: gen, merged, loop_count: .Some(0u32) })
+        s.tiles[i.to_u64()].source_bytes = bytes.clone()
+        s.tiles[i.to_u64()].has_bytes = true
+    }
+    s
+}
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn work_of(s: mudae_crop.app.State) -> mudae_crop.export_gif.GifWork {
+    let (work, _) = mudae_crop.app.split_gif_dispatch(mudae_crop.app.gif_dispatch(s, s.tiles[0u64], 7u64))
+    work
+}
+
+priv fn make(s: mudae_crop.app.State) -> Option<mudae_crop.export_gif.GifMade> needs { std.sys.Fs, std.tasks.Tasks } {
+    try {
+        .Some(mudae_crop.export_gif.make_gif(work_of(s), s.tiles[0u64].doc.clone(), mudae_crop.gif.NeverStop {})?)
+    } catch {
+        e => {
+            assert e == .Encode
+            .None
+        },
+    }
+}
+
+priv fn made_or_fail(got: Option<mudae_crop.export_gif.GifMade>) -> mudae_crop.export_gif.GifMade {
+    match got {
+        .Some(made) => made.clone(),
+        .None => {
+            assert false
+            mudae_crop.export_gif.GifMade { bytes: [], width: 0u32, height: 0u32, panel: .None, search_failed: true }
+        },
+    }
+}
+
+/// Um resultado pronto, como o trabalhador devolveria, para o bloco `i`.
+priv fn fake_result(s: mudae_crop.app.State, i: u64, reached: bool, failed: bool) -> mudae_crop.app.OptResult {
+    let panel = mudae_crop.gif.OptimizePanel {
+        before_bytes: 23_456_789u64, after_bytes: 14_987_654u64, compression: 200u32, colors_used: 128u32,
+        target_bytes: s.opt.target_bytes, target_reached: reached, showing_after: true,
+    }
+    mudae_crop.app.OptResult {
+        key: mudae_crop.app.opt_key_of(s, s.tiles[i]),
+        frames: [0u32, 1u32, 2u32, 3u32, 4u32, 5u32],
+        made: mudae_crop.export_gif.GifMade {
+            bytes: sample_gif(), width: GW, height: GH,
+            panel: if failed { .None } else { .Some(panel) }, search_failed: failed,
+        },
+    }
+}
+
+priv fn export_done(mut s: mudae_crop.app.State, i: u64, ok: bool, error: Option<mudae_crop.export_png.ExportError>, opt: Option<mudae_crop.app.OptResult>, is_batch: bool) -> bool {
+    mudae_crop.app.apply_export_outcome(mut s, mudae_crop.app.ExportOutcome {
+        generation: s.tiles[i].generation, seq: s.tiles[i].exp_seq, is_file: true, ok,
+        path: if ok { "/out/a.gif" } else { "" }, width: GW, height: GH, est_kind: 0u8, est_bytes: 0u64,
+        error, is_preview: false, preview_pixels: [], is_batch, is_gif: true, opt: opt.clone(), file_bytes: 14_987_654u64,
+    })
+}
+
+test "otimizar GIF: começa desligado em 15 MB e mexer no alvo não liga" {
+    let s = gif_state(.PtBr, 1u32)
+    assert !s.opt.enabled
+    assert s.opt.target_bytes == 15u64 * 1024u64 * 1024u64
+    assert s.opt.target_text == "15"
+    send(mut s, .OptTargetChanged("7,5"))
+    assert !s.opt.enabled
+    assert s.opt.target_bytes == 7_864_320u64
+    // Texto pela metade fica no campo, mas o alvo é o último válido.
+    send(mut s, .OptTargetChanged("abc"))
+    assert s.opt.target_text == "abc"
+    assert s.opt.target_bytes == 7_864_320u64
+    assert mudae_crop.app.parse_target_mb("0") is .None
+    assert mudae_crop.app.parse_target_mb("1.2.3") is .None
+    assert mudae_crop.app.parse_target_mb("0.001") == .Some(mudae_crop.app.OPT_TARGET_MIN)
+    assert mudae_crop.app.parse_target_mb("99999999999") == .Some(mudae_crop.app.OPT_TARGET_MAX)
+}
+
+test "desligada: os bytes do GIF são os mesmos de antes" {
+    provide { std.sys.SystemFs } { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = gif_state(.PtBr, 1u32)
+        s.tiles[0u64].doc.sharpness = 20u8
+        let work = work_of(s)
+        assert !work.optimize
+        assert work.indices == [0u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+        // O caminho anterior à #85: cada quadro reaberto do zero.
+        let frames: Vec<mudae_crop.export_png.GifSourceFrame> = []
+        for k in 0u64..work.indices.len() {
+            match mudae_crop.anim.decode_gif_frame_at(work.bytes.clone(), work.indices[k])? {
+                .Some(raw) => frames.push(mudae_crop.export_png.GifSourceFrame { pixels: raw.pixels.clone(), width: GW, height: GH, delay_ms: work.delays_ms[k] }),
+                .None => { assert false },
+            }
+        }
+        let before = mudae_crop.export_png.render_export_gif(frames.view_of(), s.tiles[0u64].doc.clone(), 0u32)?
+        let now = made_or_fail(make(s))
+        assert now.bytes == before.bytes
+        assert now.width == before.width && now.height == before.height
+        assert now.panel is .None && !now.search_failed
+    } }
+}
+
+test "ligada: alvo possível cabe, alvo impossível sai no menor e avisa" {
+    provide { std.sys.SystemFs } { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = gif_state(.PtBr, 1u32)
+        let plain = made_or_fail(make(s)).bytes.len()
+        s.opt.enabled = true
+        s.opt.target_bytes = plain * 3u64 / 4u64
+        let fits = made_or_fail(make(s))
+        match fits.panel {
+            .Some(panel) => {
+                assert panel.target_reached
+                assert panel.before_bytes == plain
+                assert panel.after_bytes == fits.bytes.len()
+            },
+            .None => { assert false },
+        }
+        assert fits.bytes.len() <= s.opt.target_bytes
+        s.opt.target_bytes = 1u64
+        let least = made_or_fail(make(s))
+        match least.panel {
+            .Some(panel) => { assert !panel.target_reached },
+            .None => { assert false },
+        }
+        assert least.bytes.len() < plain
+        assert mudae_crop.gif.gif_validate_candidate(least.bytes.clone(), least.width, least.height, FRAMES.to_u64(), 450u64)
+    } }
+}
+
+test "cancelada: a busca falha com Cancelled antes de haver arquivo" {
+    provide { std.sys.SystemFs } { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = gif_state(.PtBr, 1u32)
+        s.opt.enabled = true
+        s.opt.target_bytes = 1u64
+        let mask = std.sync.Shared.new_atomic<u64>(mudae_crop.gif.gif_cancel_bit(7u64))
+        let halt = std.sync.Shared.new_atomic<u64>(0u64)
+        let rungs = std.sync.Shared.new_atomic<u64>(0u64)
+        let watch = mudae_crop.gif.SearchControl.new(7u64, mask, halt, rungs)
+        let error: Option<mudae_crop.export_png.ExportError> = try {
+            let _ = mudae_crop.export_gif.make_gif(work_of(s), s.tiles[0u64].doc.clone(), watch)?
+            .None
+        } catch { e => .Some(e) }
+        assert error == .Some(.Cancelled)
+        mudae_crop.gif.SearchControl.release(move watch)
+        std.sync.Shared.release_atomic<u64>(move mask)
+        std.sync.Shared.release_atomic<u64>(move halt)
+        std.sync.Shared.release_atomic<u64>(move rungs)
+    } }
+}
+
+test "resultado: aparece no bloco e qualquer edição o invalida" {
+    let base = gif_state(.PtBr, 1u32)
+    base.opt.enabled = true
+    base.tiles[0u64].exp_seq = 1u64
+    base.tiles[0u64].exp_status = 1u8
+    base.tiles[0u64].opt.ticket = 3u64
+    let found = fake_result(base, 0u64, true, false)
+    assert export_done(mut base, 0u64, true, .None, .Some(found), false)
+    assert base.tiles[0u64].opt.ticket == 0u64
+    assert mudae_crop.app.opt_panel_of(base, base.tiles[0u64]) is .Some(_)
+    // Resultado válido: exportar de novo não procura outra vez.
+    assert work_of(base).ready is .Some(_)
+    for case in 0u32..8u32 {
+        let s = base.clone()
+        match case {
+            0u32 => { s.tiles[0u64].doc.crop.rect.w = s.tiles[0u64].doc.crop.rect.w - 3.0 },
+            1u32 => { s.tiles[0u64].doc.out = .Card { scale: 2u8 } },
+            2u32 => { s.tiles[0u64].doc.border.width += 1u32 },
+            3u32 => { s.tiles[0u64].doc.sharpness = 11u8 },
+            4u32 => {
+                match s.tiles[0u64].anim {
+                    .Some(anim) => {
+                        let anim = anim.clone()
+                        anim.trim_start = 2u32
+                        s.tiles[0u64].anim = .Some(anim)
+                    },
+                    .None => {}
+                }
+            },
+            5u32 => send(mut s, .OptTargetChanged("4")),
+            6u32 => send(mut s, .OptToggle),
+            _ => send(mut s, .SetFormatPng),
+        }
+        assert mudae_crop.app.opt_panel_of(s, s.tiles[0u64]) is .None
+        assert mudae_crop.app.purge_stale_opt(mut s)
+        assert s.tiles[0u64].opt.result is .None
+    }
+    assert !mudae_crop.app.purge_stale_opt(mut base)
+}
+
+test "bloco editado durante a busca não recebe o resultado velho" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    s.tiles[0u64].exp_seq = 1u64
+    let late = fake_result(s, 0u64, true, false)
+    s.tiles[0u64].doc.sharpness = 40u8
+    assert export_done(mut s, 0u64, true, .None, .Some(late), false)
+    assert s.tiles[0u64].exp_status == 2u8
+    assert s.tiles[0u64].opt.result is .None
+}
+
+test "busca que falha mantém o arquivo e avisa" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    s.tiles[0u64].exp_seq = 1u64
+    let failed = fake_result(s, 0u64, false, true)
+    assert export_done(mut s, 0u64, true, .None, .Some(failed), false)
+    assert s.tiles[0u64].exp_status == 2u8
+    assert mudae_crop.app.opt_failed_of(s, s.tiles[0u64])
+    assert mudae_crop.app.opt_panel_of(s, s.tiles[0u64]) is .None
+    // Sem resultado bom guardado, exportar de novo tenta outra vez.
+    assert work_of(s).ready is .None
+}
+
+test "cancelar: o bloco volta ao repouso, sem erro, e no lote vira faltante" {
+    let s = gif_state(.PtBr, 2u32)
+    s.opt.enabled = true
+    s.tiles[1u64].exp_seq = 1u64
+    s.tiles[1u64].exp_status = 1u8
+    s.tiles[1u64].opt.ticket = 5u64
+    s.opt.running = [mudae_crop.app.OptRun { generation: s.tiles[1u64].generation, ticket: 5u64 }]
+    s.active = 1u64
+    send(mut s, .OptCancel)
+    assert s.opt.cancel_tickets == [5u64]
+    assert export_done(mut s, 1u64, false, .Some(.Cancelled), .None, false)
+    assert s.tiles[1u64].exp_status == 0u8
+    assert s.tiles[1u64].exp_error is .None
+    mudae_crop.app.settle_opt_runs(mut s)
+    assert s.opt.running.is_empty()
+    // Lote: nomes em .gif, item cancelado conta como faltante.
+    provide { std.sys.Clock.Live } {
+        s.expall_folder = "/out"
+        assert mudae_crop.app.plan_export_all(mut s, [])
+    }
+    assert s.expall.items.len() == 2u64
+    for item in s.expall.items.view_of() { assert item.target_name.ends_with(".gif") }
+    assert mudae_crop.export_all.mark_running(mut s.expall, 0u64)
+    s.tiles[0u64].exp_seq = 1u64
+    s.tiles[0u64].exp_status = 1u8
+    s.tiles[0u64].opt.ticket = 6u64
+    s.opt.running = [mudae_crop.app.OptRun { generation: s.tiles[0u64].generation, ticket: 6u64 }]
+    s.opt.cancel_tickets = []
+    mudae_crop.export_all.cancel(mut s.expall)
+    mudae_crop.app.cancel_batch_opts(mut s)
+    assert s.opt.cancel_tickets == [6u64]
+    assert export_done(mut s, 0u64, false, .Some(.Cancelled), .None, true)
+    assert mudae_crop.export_all.missing_names(s.expall).len() == 2u64
+    assert mudae_crop.export_all.is_finished(s.expall)
+}
+
+test "as três saídas usam o mesmo plano e a mesma opção" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    s.opt.target_bytes = 5_000_000u64
+    match mudae_crop.app.gif_dispatch(s, s.tiles[0u64], 0u64) {
+        .Some(job) => {
+            assert job.work.optimize && job.work.target_bytes == 5_000_000u64
+            assert job.opt is .Some(_)
+        },
+        .None => { assert false },
+    }
+    // Em PNG nenhuma das três sai em GIF, mesmo com a opção ligada.
+    send(mut s, .SetFormatPng)
+    assert mudae_crop.app.gif_dispatch(s, s.tiles[0u64], 0u64) is .None
+}
+
+test "bloco removido no meio da busca: ela é cancelada" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.running = [mudae_crop.app.OptRun { generation: 999u64, ticket: 4u64 }]
+    mudae_crop.app.settle_opt_runs(mut s)
+    assert s.opt.cancel_tickets == [4u64]
+    assert s.opt.running.is_empty()
+}
+
+test "prévia antes/depois: alterna a fonte e redesenha os quadros" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    s.tiles[0u64].exp_seq = 1u64
+    mudae_crop.app.sync_anim_view(mut s)
+    assert mudae_crop.app.opt_preview_source(s.tiles[0u64], 0u32) is .None
+    let found = fake_result(s, 0u64, true, false)
+    assert export_done(mut s, 0u64, true, .None, .Some(found), false)
+    mudae_crop.app.sync_anim_view(mut s)
+    match mudae_crop.app.opt_preview_source(s.tiles[0u64], 3u32) {
+        .Some(source) => {
+            assert source.index == 3u32
+            assert source.key != s.tiles[0u64].generation
+            assert source.bytes.len() > 0u64
+        },
+        .None => { assert false },
+    }
+    send(mut s, .OptPreviewToggle)
+    mudae_crop.app.sync_anim_view(mut s)
+    assert mudae_crop.app.opt_preview_source(s.tiles[0u64], 3u32) is .None
+    send(mut s, .OptPreviewToggle)
+    mudae_crop.app.sync_anim_view(mut s)
+    assert mudae_crop.app.opt_preview_source(s.tiles[0u64], 3u32) is .Some(_)
+    // O Ajustar precisa da origem inteira.
+    s.tiles[0u64].adjust = true
+    mudae_crop.app.sync_anim_view(mut s)
+    assert mudae_crop.app.opt_preview_source(s.tiles[0u64], 3u32) is .None
+    // Trecho 2..5: o quadro 4 da linha é o terceiro do arquivo.
+    assert mudae_crop.app.opt_frame_index([2u32, 3u32, 4u32, 5u32], 4u32) == 2u32
+    assert mudae_crop.app.opt_frame_index([2u32, 3u32, 4u32, 5u32], 0u32) == 0u32
+}
+
+test "o quadro do GIF otimizado aparece inteiro, sem borda nova nem recorte" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    s.tiles[0u64].exp_seq = 1u64
+    let found = fake_result(s, 0u64, true, false)
+    assert export_done(mut s, 0u64, true, .None, .Some(found), false)
+    mudae_crop.app.sync_anim_view(mut s)
+    match mudae_crop.app.opt_preview_source(s.tiles[0u64], 0u32) {
+        .Some(source) => {
+            match mudae_crop.anim.decode_gif_frame_at(source.bytes.clone(), source.index)? {
+                .Some(raw) => {
+                    let shown = mudae_crop.import.render_pixels_preview_bordered(raw.pixels.clone(), GW, GH, source.doc, GW, GH, .Final, true)
+                    assert shown.width == GW && shown.height == GH
+                    assert shown.pixels == raw.pixels
+                },
+                .None => { assert false },
+            }
+        },
+        .None => { assert false },
+    }
+}
+
+priv fn scroll_id() -> ui.Id {
+    ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-panel-scroll")
+}
+
+/// Tudo o que `tile-export` desenhou cabe na área visível da coluna, e
+/// nenhum texto passa da largura dela? Devolve o que sobrou, ou vazio.
+priv fn overflow_of(s: mudae_crop.app.State, tag: str) -> str {
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 960.0, 640.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    match (ui.Scene.rect_of(w, scroll_id()), ui.Scene.rect_of(w, scroll_id().child("tile-export"))) {
+        (.Some(view), .Some(body)) => {
+            if body.y + body.h > view.y + view.h + 0.5 {
+                "$tag: ${body.y + body.h} > ${view.y + view.h}\n"
+            } else { "" }
+        },
+        _ => "$tag: sem coluna\n",
+    }
+}
+
+test "painel inteiro à vista em 960×640: desligado, ligado, buscando, com resultado e com falha" {
+    let out: str = ""
+    for loc in mudae_crop.i18n.Locale.all() {
+        for n in [1u32, 3u32] {
+            let s = gif_state(loc, n)
+            s.viewport_w = 960.0
+            s.viewport_h = 640.0
+            assert mudae_crop.app.output_compact(s)
+            let tag: str = "${mudae_crop.i18n.Locale.tag(loc)} n=$n"
+            out.push(overflow_of(s, "$tag desligado"))
+            send(mut s, .OptToggle)
+            out.push(overflow_of(s, "$tag ligado"))
+            assert mudae_crop.app.chest_options_folded(s, s.tiles[s.active])
+            send(mut s, .OptSectionToggle)
+            assert !mudae_crop.app.chest_options_folded(s, s.tiles[s.active])
+            out.push(overflow_of(s, "$tag chest aberto"))
+            send(mut s, .OptSectionToggle)
+            let a: u64 = s.active
+            s.tiles[a].opt.ticket = 2u64
+            s.opt.progress = 2u64 * 65536u64 + 3u64
+            out.push(overflow_of(s, "$tag buscando"))
+            s.tiles[a].opt.ticket = 0u64
+            s.tiles[a].opt.result = .Some(fake_result(s, a, false, false))
+            out.push(overflow_of(s, "$tag resultado"))
+            s.tiles[a].opt.result = .Some(fake_result(s, a, false, true))
+            out.push(overflow_of(s, "$tag falha"))
+            // Aviso de tamanho (issue #86), antes e depois de exportar.
+            s.tiles[a].opt.result = .None
+            s.tiles[a].opt.est_gif = true
+            s.tiles[a].est_kind = 2u8
+            s.tiles[a].est_bytes = 23_456_789u64
+            send(mut s, .OptTargetChanged("20"))
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag aviso ligado"))
+            send(mut s, .OptToggle)
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag aviso desligado"))
+            send(mut s, .OptToggle)
+            s.tiles[a].opt.result = .Some(fake_result(s, a, false, false))
+            s.tiles[a].exp_status = 2u8
+            s.tiles[a].opt.file_bytes = 23_456_789u64
+            s.tiles[a].exp_path = "C:/Users/alguem/Pictures/saida/carta-mudae-9x14-2026-12-25-10-30-00.gif"
+            s.tiles[a].exp_w = 450u32
+            s.tiles[a].exp_h = 700u32
+            out.push(overflow_of(s, "$tag exportado com aviso"))
+            send(mut s, .SetFormatPng)
+            s.tiles[a].exp_status = 0u8
+            out.push(overflow_of(s, "$tag png"))
+            s.tiles[a].opt.est_gif = false
+            assert mudae_crop.app.size_warning_text(s, s.tiles[a]) is .Some(_)
+            out.push(overflow_of(s, "$tag png com aviso"))
+        }
+    }
+    assert out == ""
+}
+
+test "a seção só existe com origem animada e saída em GIF" {
+    let s = gif_state(.PtBr, 1u32)
+    s.opt.enabled = true
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let section = scroll_id().child("tile-export").child("tile-optimize")
+    assert ui.Scene.rect_of(w, section) is .Some(_)
+    assert ui.Scene.rect_of(w, section.child("tile-optimize-target-row").child("tile-optimize-target")) is .Some(_)
+    send(mut s, .SetFormatPng)
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    assert ui.Scene.rect_of(w2, section) is .None
+}
+
+// --- aviso de tamanho (issue #86) ---
+
+test "aviso: um byte abaixo não avisa, exatamente na referência avisa" {
+    let limit: u64 = 15u64 * 1024u64 * 1024u64
+    assert mudae_crop.core.SIZE_GUIDANCE_BYTES == limit
+    assert !mudae_crop.core.over_size_guidance(limit - 1u64)
+    assert mudae_crop.core.over_size_guidance(limit)
+    for gif in [false, true] {
+        let s = gif_state(.PtBr, 1u32)
+        if !gif { send(mut s, .SetFormatPng) }
+        // Na estimativa…
+        s.tiles[0u64].est_kind = 1u8
+        s.tiles[0u64].opt.est_gif = gif
+        s.tiles[0u64].est_bytes = limit - 1u64
+        assert mudae_crop.app.size_warning_text(s, s.tiles[0u64]) is .None
+        s.tiles[0u64].est_bytes = limit
+        match mudae_crop.app.size_warning_text(s, s.tiles[0u64]) {
+            .Some(text) => {
+                // Sinal e palavras, não só cor; sem atribuir o limite ao Mudae.
+                assert text.starts_with("⚠ ")
+                assert text.contains("arquivo grande")
+                assert text.contains("Otimizar GIF") == gif
+                assert !text.contains("Mudae")
+            },
+            .None => { assert false },
+        }
+        // …e no arquivo gravado, pelo tamanho real.
+        s.tiles[0u64].est_bytes = 1000u64
+        s.tiles[0u64].exp_status = 2u8
+        s.tiles[0u64].opt.file_bytes = limit - 1u64
+        assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .None
+        s.tiles[0u64].opt.file_bytes = limit
+        assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) == .Some((limit, mudae_crop.app.SizeSign.Exact))
+    }
+}
+
+test "aviso na tela não bloqueia exportar nem enviar" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_kind = 2u8
+    s.tiles[0u64].opt.est_gif = true
+    s.tiles[0u64].est_bytes = 40_000_000u64
+    assert mudae_crop.app.size_warning_text(s, s.tiles[0u64]) is .Some(_)
+    send(mut s, .ExportPng)
+    assert s.export_requested
+    assert s.tiles[0u64].exp_status == 1u8
+    send(mut s, .UploadSend)
+    assert s.upload_requested
+}
+
+test "tamanho esperado: teto no alvo quando otimiza, e só do formato corrente" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_kind = 2u8
+    s.tiles[0u64].est_bytes = 40_000_000u64
+    // Estimativa de PNG não vale para GIF.
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) is .None
+    s.tiles[0u64].opt.est_gif = true
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) == .Some((40_000_000u64, mudae_crop.app.SizeSign.Approximate))
+    send(mut s, .OptToggle)
+    assert mudae_crop.app.expected_size(s, s.tiles[0u64]) == .Some((mudae_crop.core.SIZE_GUIDANCE_BYTES, mudae_crop.app.SizeSign.Capped))
+    assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .None
+    send(mut s, .OptTargetChanged("18"))
+    assert mudae_crop.app.size_to_warn(s, s.tiles[0u64]) is .Some(_)
+}
+
+test "estimativa refaz quando muda o formato ou o trecho do GIF" {
+    let s = gif_state(.PtBr, 1u32)
+    s.tiles[0u64].est_dirty = false
+    s.tiles[0u64].opt.est_gif = true
+    s.tiles[0u64].opt.est_key = .Some(mudae_crop.app.opt_key_of(s, s.tiles[0u64]))
+    mudae_crop.app.sync_estimate(mut s)
+    assert !s.tiles[0u64].est_dirty
+    s.tiles[0u64].opt.est_gif = false
+    mudae_crop.app.sync_estimate(mut s)
+    assert s.tiles[0u64].est_dirty
+    s.tiles[0u64].est_dirty = false
+    s.tiles[0u64].opt.est_gif = true
+    match s.tiles[0u64].anim {
+        .Some(anim) => {
+            let anim = anim.clone()
+            anim.trim_end = 3u32
+            s.tiles[0u64].anim = .Some(anim)
+        },
+        .None => { assert false },
+    }
+    mudae_crop.app.sync_estimate(mut s)
+    assert s.tiles[0u64].est_dirty
+}
+
+test "estimativa do GIF: com até oito quadros é o tamanho exato do arquivo" {
+    provide { std.sys.SystemFs } { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = gif_state(.PtBr, 1u32)
+        let est = mudae_crop.export_gif.estimate_gif(work_of(s), s.tiles[0u64].doc.clone(), mudae_crop.gif.NeverStop {})?
+        assert est.kind is .Exact
+        assert est.bytes == made_or_fail(make(s)).bytes.len()
+    } }
+}

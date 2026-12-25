@@ -629,7 +629,7 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 },
             }
         }
-        group_gap(mut v, "tile-export-gap-1", if compact { 2.0 } else { 6.0 })
+        group_gap(mut v, "tile-export-gap-1", if compact { 0.0 } else { 6.0 })
 
         // waifu2x (issue #64): um interruptor; escala e ruído só aparecem
         // com ele ligado.
@@ -687,12 +687,19 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 }
             }
         }
-        group_gap(mut v, "tile-export-gap-2", if compact { 2.0 } else { 8.0 })
+        // Otimizar GIF (issue #85): só com origem animada e saída em GIF.
+        // Na janela mínima o aviso de tamanho mora aqui também em PNG.
+        if gif_format_on || opt_body_visible(s, tile) { draw_optimize_section(s, tile, meta_w, mut v) }
+        group_gap(mut v, "tile-export-gap-2", if !compact { 8.0 } else if gif_format_on { 0.0 } else { 2.0 })
 
         // Image Chest (issue #62): como a publicação sai.
-        section_head(mut v, "tile-upload-heading", s.i18n.text(.SettingsSectionImageChest), "")
+        draw_chest_head(s, tile, meta_w, mut v)
+        if chest_options_folded(s, tile) { return }
+        // Na janela mínima, como o lote publica fica com as opções do Image
+        // Chest; o rodapé guarda só os botões.
+        let batch_here: bool = compact && batch_mode_offered(s)
         v.col("tile-upload-options", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
-            v.row("tile-upload-privacy", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+            v.row("tile-upload-privacy", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: if compact { 30.0 } else { 34.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
                 segment(mut v, "tile-upload-hidden", s.i18n.text(.PrivacyHidden), s.upload_privacy is .Hidden, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Hidden))
                 segment(mut v, "tile-upload-public", s.i18n.text(.PrivacyPublic), s.upload_privacy is .Public, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Public))
                 segment(mut v, "tile-upload-secret", s.i18n.text(.PrivacySecret), s.upload_privacy is .Secret, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Secret))
@@ -701,6 +708,9 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             switch_row(mut v, "tile-upload-credit-row", "tile-upload-credit", s.i18n.text(.SettingsCredit), s.upload_credit, true, meta_w, .UploadCreditToggle)
             if same_post_offered(s) {
                 switch_row(mut v, "tile-upload-samepost-row", "tile-upload-samepost", s.i18n.text(.ExportSamePost), s.upload_same_post, true, meta_w, .UploadSamePostToggle)
+            }
+            if batch_here {
+                switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
             }
         }
     }
@@ -739,7 +749,9 @@ priv fn draw_waifu_options(s: State, tile: Tile, meta_w: f32, track: ui.StyleId,
 /// Botão largo do rodapé da saída: ícone, texto e um detalhe à direita. Se
 /// o texto não couber com o ícone (russo), o ícone cede o lugar.
 priv fn action_button(mut v: ui.View<Msg>, key: str, icon: Icon, label: str, detail: str, w: f32, h: f32, tone: Tone, move msg: Msg) {
-    let detail_w: f32 = if detail.len() > 0u64 { 70.0 } else { 12.0 }
+    let detail_w: f32 = if detail.len() > 0u64 {
+        std.num.max<f32>(70.0, v.measure_text(detail, ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Right)) + 20.0)
+    } else { 12.0 }
     let fits: bool = v.measure_text(label, ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)) <= w - 36.0 - detail_w
     let st = tone_style(mut v, tone, .Left, if fits { 36.0 } else { 10.0 }, if fits { detail_w } else { 6.0 }, false)
     let ink = tone_ink(tone)
@@ -771,22 +783,20 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
     let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
     let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
     let compact: bool = output_compact(s)
-    let main_h: f32 = if compact { 34.0 } else { 40.0 }
-    let send_h: f32 = if compact { 32.0 } else { OPEN_BUTTON_H }
+    let main_h: f32 = if compact { 32.0 } else { 40.0 }
+    let send_h: f32 = if compact { 30.0 } else { OPEN_BUTTON_H }
     v.col("tile-export-actions", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: if compact { 4.0 } else { 6.0 } }) { mut v =>
         let eff_gif: bool = s.export_format is .Gif && gif_export_ok(tile)
         let format_word: str = if eff_gif { "GIF" } else { "PNG" }
-        // A estimativa mede UM quadro em PNG: para o GIF ela erraria por
-        // centenas de vezes, então o botão fica sem número.
-        let estimate: str = if eff_gif || tile.est_kind == 0u8 {
-            ""
-        } else if tile.est_kind == 1u8 {
-            mudae_crop.export_png.format_byte_size(tile.est_bytes)
-        } else {
-            s.i18n.render(
-                mudae_crop.i18n.TextRef.new(.ExportEstimateApproximate)
-                    .text("size", mudae_crop.export_png.format_byte_size(tile.est_bytes)),
-            )
+        // O tamanho é o do formato que vai sair (issue #86): GIF pela
+        // amostra de quadros, PNG pela imagem.
+        let estimate: str = match expected_size(s, tile) {
+            .Some((bytes, sign)) => {
+                // O sinal fica no botão mesmo com o aviso recolhido.
+                let size: str = size_text(s, bytes, sign)
+                if size_to_warn(s, tile) is .Some(_) { "⚠ $size" } else { size }
+            },
+            .None => "",
         }
         let busy: bool = tile.exp_status == 1u8
         let export_label = if busy {
@@ -805,6 +815,9 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                     .uint("height", tile.exp_h.to_u64())
                     .text("name", tile.exp_path.clone()),
             )
+            // Na janela mínima, só o nome: o caminho inteiro já saiu no aviso
+            // passageiro e fica no histórico.
+            let saved: str = if compact { "✓ ${ellipsis_name(file_name_of(tile.exp_path.clone()), 28u64)}" } else { saved }
             v.text_box("tile-export-saved", saved, .Fill, .Hug, ok_style)
         }
         if tile.exp_status == 3u8 {
@@ -821,6 +834,13 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                     )
                     v.text_box("tile-export-failed", failed, .Fill, .Hug, error_style)
                 },
+                .None => {}
+            }
+        }
+        // Em GIF o aviso mora na seção Otimizar GIF, ao lado do remédio.
+        if !eff_gif && !compact {
+            match size_warning_text(s, tile) {
+                .Some(warning) => v.text_box("tile-size-warning", warning, .Fill, .Hug, warn_style),
                 .None => {}
             }
         }
@@ -930,10 +950,18 @@ priv fn draw_batch_actions(s: State, meta_w: f32, small_style: ui.StyleId, meta_
                     mudae_crop.i18n.TextRef.new(.ExportUploadAll).uint("count", ready),
                 )
                 action_button(mut v, "tile-upload-all-btn", .Send, all_label, "", meta_w, 30.0, .Ghost, .UploadAll)
-                switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
+                if !output_compact(s) {
+                    switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
+                }
             }
         }
     }
+}
+
+/// "Uma publicação só" vale para o próximo Enviar todos: com um em
+/// andamento já não muda nada.
+priv fn batch_mode_offered(s: State) -> bool {
+    mudae_crop.app.ready_count(s) >= 2u64 && !mudae_crop.chest.SendAllBatch.is_active(s.sendall.clone())
 }
 
 /// A coluna da saída: escolhas que rolam em cima, ações presas embaixo.
@@ -944,14 +972,14 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
     let compact: bool = output_compact(s)
     v.col("output-panel", ui.Box { w: .Fixed { pt: mudae_crop.board.RIGHT_W }, h: .Fill, align: .Start, gap: 0.0, style: panel_style }) { mut v =>
         let live: bool = panels_live(s)
-        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: if compact { 4.0 } else { 8.0 }, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 14.0 }) }) { mut v =>
+        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: if compact { 4.0 } else { 8.0 }, pad: ui.Insets { left: 12.0, top: if compact { 6.0 } else { 14.0 }, right: 12.0, bottom: if compact { 1.0 } else { 14.0 } } }) { mut v =>
             match active_tile(s) {
                 .Some(tile) => {
                     if live {
                         let gif_ok = gif_export_ok(tile)
                         let eff_gif: bool = s.export_format is .Gif && gif_ok
                         let track = segment_track(mut v)
-                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: if compact { 30.0 } else { 36.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
                             segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
                             segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
                         }
@@ -972,7 +1000,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
             })
             match active_tile(s) {
                 .Some(tile) => {
-                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, if compact { 8.0 } else { 12.0 }) }) { mut v =>
+                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, if compact { 6.0 } else { 12.0 }) }) { mut v =>
                         draw_output_actions(s, tile, inner_w, mut v)
                     }
                 },

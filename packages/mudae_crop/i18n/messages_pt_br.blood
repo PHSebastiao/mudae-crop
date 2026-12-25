@@ -329,9 +329,9 @@ priv fn pt_br(key: Key) -> str {
         .ExportRatioStretched => "esticada",
         .ExportOptimized => "otimizado · {size}",
         .ExportSourceMeta => "origem {format} {width}×{height}",
-        .ExportOverGuidance => "{estimate} passa dos {limit} recomendados pelo Mudae.",
-        .ExportOverGuidanceGif => " Otimize o GIF para reduzir; o upload continua liberado.",
-        .ExportOverGuidanceReduced => " O upload continua liberado; reduza a escala para um arquivo menor.",
+        .ExportOverGuidance => "{estimate}: arquivo grande (aviso a partir de {limit}).",
+        .ExportOverGuidanceGif => " Ligue Otimizar GIF para reduzir.",
+        .ExportOverGuidanceReduced => " Diminua o tamanho para um arquivo menor.",
         .ExportFormatLabel => "Formato da exportação",
         .ExportFormatPng => "PNG",
         .ExportFormatPngTitle => "Imagem estática",
@@ -792,5 +792,8 @@ priv fn pt_br(key: Key) -> str {
         .TourRatioEmptyBody => "A moldura começa em 9:14, o formato da carta do Mudae. Com uma imagem aberta, a coluna da esquerda traz as outras proporções.",
         // --- histórico: arquivo apagado (issue #88) ---
         .HistoryFileMissing => "O arquivo não existe mais: {path}",
+        // --- otimizar GIF na tela (issue #85) ---
+        .OptimizeAttempt => "Otimizando GIF · tentativa {attempt}",
+        .OptimizeWaiting => "Otimização na fila",
     }
 }

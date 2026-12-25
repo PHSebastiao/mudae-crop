@@ -796,6 +796,9 @@ pub enum Key {
     TourRatioEmptyBody,
     // --- histórico: arquivo apagado (issue #88) ---
     HistoryFileMissing,
+    // --- otimizar GIF na tela (issue #85) ---
+    OptimizeAttempt,
+    OptimizeWaiting,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1591,5 +1594,8 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TourRatioEmptyBody)
     // --- histórico: arquivo apagado (issue #88) ---
     keys.push(Key.HistoryFileMissing)
+    // --- otimizar GIF na tela (issue #85) ---
+    keys.push(Key.OptimizeAttempt)
+    keys.push(Key.OptimizeWaiting)
     keys
 }
