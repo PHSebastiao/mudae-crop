@@ -239,7 +239,7 @@ priv fn ready_state() -> mudae_crop.app.State {
 
 priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
     match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             mudae_crop.app.Tile {
@@ -278,6 +278,9 @@ priv fn tile_clone(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 source_pixels: [],
                 adjust: false,
                 eyedropper: false,
+                live_pixels: [],
+                live_frame: std.u32.MAX,
+                live_paused: false,
                 gesture: .None,
                 pointer_x: 0.0,
                 pointer_y: 0.0,
@@ -507,8 +510,10 @@ test "Ajustar: alça do canto muda o tamanho travado ancorando o oposto" {
         mudae_crop.core.SourceInfo.still(90u32, 140u32),
     ))
     let (hx, hy) = mudae_crop.crop.handle_point(map, before, .Se)
-    let down_x = stage.x + hx.to_f32()
-    let down_y = stage.y + hy.to_f32()
+    // O palco pode sair encolhido para caber na janela (rodada 5, #84).
+    let k: f32 = mudae_crop.app.adjust_zoom(s).to_f32()
+    let down_x = stage.x + hx.to_f32() * k
+    let down_y = stage.y + hy.to_f32() * k
     w.input_with(mut s, .Down { x: down_x, y: down_y }, mudae_crop.app.draw, mudae_crop.app.on)
     w.input_with(mut s, .Move { x: down_x - 30.0, y: down_y }, mudae_crop.app.draw, mudae_crop.app.on)
     let dragged = tile_clone(mut s)
@@ -531,9 +536,7 @@ test "conta-gotas lê a origem decodificada e aplica como preenchimento" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let btn = stage_rect(w, "tile-actions")
-    let _ = btn
-    let drop_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-actions-2").child("tile-eyedropper-btn")
+    let drop_id = mudae_crop.app.dock_button_id("tile-eyedropper-btn")
     match ui.Scene.rect_of(w, drop_id) {
         .Some(_) => {},
         .None => assert false,

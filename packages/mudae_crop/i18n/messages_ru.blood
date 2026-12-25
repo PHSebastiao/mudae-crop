@@ -210,7 +210,7 @@ priv fn ru(key: Key) -> str {
         .DownloadHttpStatus => "Сервер ответил {status} для {host}.",
         .DownloadNotImageType => "Ссылка не ведёт на изображение или видео ({type}). Используйте прямую ссылку на PNG, JPG, GIF, WebP, MP4, MOV или WebM.",
         .DownloadNotImageHost => "Ссылка {host} не вернула распознанное изображение или видео. Используйте прямую ссылку на файл.",
-        .DownloadTooLarge => "Загрузка превышает 30 МБ. Возьмите файл меньше или сначала оптимизируйте GIF.",
+        .DownloadTooLarge => "Загрузка превышает 1 ГБ. Возьмите файл меньше или сначала оптимизируйте GIF.",
         .DownloadCancelled => "Загрузка отменена.",
         .DownloadUnreachable => "Не удалось связаться с {host}. Проверьте подключение или ссылку.",
         .DownloadFailedHost => "Не удалось загрузить ссылку с {host}. {detail}",
@@ -624,7 +624,6 @@ priv fn ru(key: Key) -> str {
         .TourBorderTitle => "Рамка и палитра",
         .TourBorderBody => "Рамка рисуется последней, после улучшения. Палитра предлагает цвета, взятые из самого изображения.",
         // --- limites e nomes (issue #41) ---
-        .LimitsSourceBytes => "Источник больше 30 МБ. Используйте файл меньшего размера.",
         .LimitsExportSide => "Экспорт больше 4096 px по стороне. Уменьшите размер.",
         .LimitsSourcePixels => "Источник больше 100 мегапикселей. Используйте изображение меньшего размера.",
         .LimitsNameNoFree => "В этой папке нет свободного имени для \"{name}\".",
@@ -775,5 +774,18 @@ priv fn ru(key: Key) -> str {
         .UxGifSpeedLabel => "Скорость",
         .UxBadgeUploadFailed => "ошибка отправки",
         .UxWaifuGifNote => "waifu2x не применяется к GIF",
+        .UxToolbarAdjust => "Правка",
+        .UxActiveFailedHint => "Активный блок с ошибкой. Выберите готовый блок.",
+        .UxWaifuLabel => "waifu2x",
+        // --- original, balões e paleta na borda (rodada 5 da #84) ---
+        .UxRatioOriginal => "Исходное",
+        .UxTipHidden => "Для отправки по ссылке, без показа на сайте. Вариант Image Chest по умолчанию.",
+        .UxTipPublic => "Открыта всем: любой может найти её на Image Chest.",
+        .UxTipSecret => "Самый закрытый вариант Image Chest. Проверьте, что ссылка открывается, прежде чем использовать её в Mudae.",
+        .UxTipSensitive => "Помечает публикацию как чувствительный контент (NSFW).",
+        .UxTipCredit => "Добавляет в описание публикации ссылку на Mudae Crop.",
+        .UxTipSamePost => "Следующая отправка попадёт в последнюю публикацию, а не создаст новую.",
+        .UxTipPalette => "Нажмите, чтобы применить к рамке и скопировать код",
+        .UxBorderPicked => "Цвет рамки: {hex} · скопирован",
     }
 }

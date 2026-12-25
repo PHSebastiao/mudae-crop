@@ -160,6 +160,24 @@ pub extern service Native {
     fn filedrop_pending() -> i32 = "mudae_crop_os_filedrop_pending"
 
     fn filedrop_poll(mut out: [u8]) -> i32 = "mudae_crop_os_filedrop_poll"
+
+    fn chrome_attach() -> i32 = "mudae_crop_os_chrome_attach"
+
+    fn chrome_detach() -> i32 = "mudae_crop_os_chrome_detach"
+
+    fn chrome_zones(left_pt: i32, modal: i32) -> i32 = "mudae_crop_os_chrome_zones"
+
+    fn chrome_command(cmd: i32) -> i32 = "mudae_crop_os_chrome_command"
+
+    fn chrome_zoomed() -> i32 = "mudae_crop_os_chrome_zoomed"
+
+    fn clip_write_text(text: [u8]) -> i64 = "mudae_crop_os_clip_write_text"
+
+    fn clip_read(kind: i32, mut out: [u8]) -> i64 = "mudae_crop_os_clip_read"
+
+    fn shell_open_link(uri: [u8]) -> i32 = "mudae_crop_os_shell_open_link"
+
+    fn shell_reveal(path: [u8]) -> i32 = "mudae_crop_os_shell_reveal"
 }
 
 /// As funções C de diálogo do `Native`, outra vez, num serviço
@@ -939,9 +957,7 @@ priv fn detected_protocol_or_fail() -> ClipProtocol needs { std.sys.Env } fails 
 }
 
 /// Camada de `Clip` do Linux: `wl-paste`/`wl-copy` em Wayland, `xclip` em
-/// X11. No Windows o diálogo/clipboard nativo é do `ui.desktop` vindouro;
-/// aqui nenhum programa auxiliar existe e o serviço responde
-/// `Unsupported`, como o `Dialogs` respondia no Linux antes da #44.
+/// X11. No Windows quem responde é a `Clip.System` (`system.blood`).
 pub layer Clip.Live: Clip needs { Runner, std.sys.Env } {
     fn read_image() -> Option<Vec<u8>> fails { ClipError } {
         let protocol = detected_protocol_or_fail()?
@@ -1075,7 +1091,7 @@ priv fn detached_xdg_open(target: str) -> CmdOutcome needs { Runner } {
 /// Camada de `Shelf` do Linux: abrir link pela portal XDG (`OpenURI`) com
 /// reserva `xdg-open`; mostrar na pasta abre a pasta pai com `xdg-open`
 /// (a portal não tem "revelar e selecionar" — limitação registrada).
-/// No Windows o serviço responde `Unsupported` até a camada própria.
+/// No Windows quem responde é a `Shelf.System` (`system.blood`).
 pub layer Shelf.Live: Shelf needs { Native, Runner, std.sys.Env, std.sys.Fs } {
     fn reveal(path: str) -> () fails { ShelfError } {
         let parent: Option<str> = try {

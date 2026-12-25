@@ -1,7 +1,7 @@
 /// Importação pelo conteúdo (spec §9, issue #45): identificar pelos magic
-/// bytes, conferir os tetos do núcleo (30 MB em `core.check_source_bytes`,
-/// 100 MP em `core.check_source_pixels`/`Caps.max_pixels`) e decodificar o
-/// primeiro quadro. Puro em relação ao disco: os bytes chegam prontos; quem
+/// bytes, conferir os tetos do núcleo (100 MP em
+/// `core.check_source_pixels`/`Caps.max_pixels`) e decodificar o primeiro
+/// quadro. Puro em relação ao disco: os bytes chegam prontos; quem
 /// lê arquivo ou clipboard é o laço da janela.
 ///
 /// Vídeo (MP4/M4V/MOV/WebM) é identificado pelo conteúdo, mas o primeiro
@@ -35,8 +35,6 @@ pub enum SourceKind {
 /// de tradução mora em `mudae_crop.i18n.import_key`.
 @derive(Copy, Eq, Show)
 pub enum ImportError {
-    /// Acima de 30 MB (antes de decodificar).
-    SourceTooLarge
     /// Acima de 100 megapixels (medido no cabeçalho, antes do raster).
     SourceTooManyPixels
     /// Conteúdo que nenhum formato O5 reconhece.
@@ -64,7 +62,7 @@ pub enum ImportError {
     DownloadForbidden
     /// Outro status de erro do servidor ao link.
     DownloadStatus
-    /// O download passou de 30 MB no meio do corpo.
+    /// O download passou da trava de rede (`net.MAX_BYTES`) no meio do corpo.
     DownloadTooLarge
     /// Download cancelado pela pessoa.
     DownloadCancelled
@@ -305,15 +303,10 @@ pub fn apply_orientation(move pixels: Vec<u8>, width: u32, height: u32, orientat
 /// Confere os tetos e decodifica o primeiro quadro de `bytes`.
 ///
 /// Ordem da spec §9: identificar → cabeçalho → limites → decodificar.
-/// Os 30 MB são conferidos sobre o vetor já lido (o chamador confere o
-/// tamanho do arquivo antes de ler); os 100 MP são cobrados duas vezes —
+/// O tamanho do arquivo não tem teto; os 100 MP são cobrados duas vezes —
 /// no `inspect` via `Caps` e no núcleo — antes de qualquer raster.
 pub fn prepare_first_frame(bytes: Vec<u8>) -> Result<DecodedFirst, ImportError> {
     if bytes.is_empty() { return .Err(.Empty) }
-    match mudae_crop.core.check_source_bytes(bytes.len()) {
-        .Some(_) => return .Err(.SourceTooLarge),
-        .None => {}
-    }
     let view: [u8] = bytes.view_of()
     let kind: SourceKind = match sniff_kind(view) {
         .Some(found) => found,
@@ -466,4 +459,28 @@ pub fn display_name(path: str) -> str {
     }
     if start >= trimmed.len() { return trimmed.clone() }
     trimmed[start..trimmed.len()].clone()
+}
+
+/// Vídeo local pela extensão. O ffmpeg abre o arquivo pelo caminho, então o
+/// app não precisa (nem deve) trazer gigabytes para a memória só para
+/// descobrir o formato.
+pub fn video_kind_of_path(path: str) -> Option<SourceKind> {
+    let name = lower_path(path)
+    if name.ends_with(".mp4") { return .Some(.Mp4) }
+    if name.ends_with(".mov") { return .Some(.Mov) }
+    if name.ends_with(".m4v") { return .Some(.M4v) }
+    if name.ends_with(".webm") { return .Some(.Webm) }
+    .None
+}
+
+priv fn lower_path(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            out.push(std.text.from_scalar(c + 32u32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
 }

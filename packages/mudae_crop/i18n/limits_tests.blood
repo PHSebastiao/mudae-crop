@@ -4,7 +4,6 @@ namespace mudae_crop.i18n.tests
 
 test "limit and name error codes map to keys that resolve in all six languages" {
     let limits: Vec<mudae_crop.core.LimitError> = [
-        .SourceTooLarge,
         .ExportSideTooLarge,
         .SourceTooManyPixels,
     ]
@@ -24,12 +23,10 @@ test "limit and name error codes map to keys that resolve in all six languages" 
         assert text.contains("{name}")
     }
 
-    assert mudae_crop.i18n.limit_key(.SourceTooLarge) == .LimitsSourceBytes
     assert mudae_crop.i18n.limit_key(.ExportSideTooLarge) == .LimitsExportSide
     assert mudae_crop.i18n.limit_key(.SourceTooManyPixels) == .LimitsSourcePixels
     assert mudae_crop.i18n.name_key(.NoFreeName) == .LimitsNameNoFree
 
-    assert mudae_crop.i18n.pattern(.PtBr, .LimitsSourceBytes).contains("30 MB")
     assert mudae_crop.i18n.pattern(.PtBr, .LimitsExportSide).contains("4096 px")
     assert mudae_crop.i18n.pattern(.PtBr, .LimitsSourcePixels).contains("100 megapixels")
 

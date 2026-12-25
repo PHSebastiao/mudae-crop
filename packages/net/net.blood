@@ -6,7 +6,7 @@
 /// `os`. Aqui mora o que a spec manda conferir antes e depois de cada salto:
 ///
 /// - só `http`/`https`, inclusive nos redirecionamentos, no máximo 5;
-/// - o teto de 30 MB (`MAX_BYTES`, o mesmo de `core.MAX_SOURCE_BYTES`) é
+/// - a trava de 1 GB (`MAX_BYTES`, contra servidor que nunca termina) é
 ///   passado ao transporte, que o cobra **enquanto os bytes chegam** — e
 ///   conferido de novo sobre o corpo recebido, com o `Content-Length`
 ///   comparando o que devia ter chegado;
@@ -36,9 +36,10 @@ pub enum Method {
     Put
 }
 
-/// Teto de corpo por download, em bytes: 30 × 1024 × 1024, o mesmo teto
-/// de origem de `mudae_crop.core.MAX_SOURCE_BYTES` (spec §9, O6).
-pub const MAX_BYTES: u64 = 30u64 * 1024u64 * 1024u64
+/// Trava de corpo por download, em bytes: 1 GB. Não é limite de produto
+/// (arquivo local não tem nenhum); só impede que um link que nunca para de
+/// mandar dados encha a memória.
+pub const MAX_BYTES: u64 = 1024u64 * 1024u64 * 1024u64
 
 /// Máximo de redirecionamentos seguidos num download (spec §9).
 pub const MAX_REDIRECTS: u64 = 5u64

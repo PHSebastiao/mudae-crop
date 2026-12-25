@@ -89,9 +89,10 @@ test "arquivo ruim, vazio ou de outro formato vira erro nomeado, sem derrubar" {
     assert err_is(mudae_crop.import.prepare_first_frame(video), .VideoKind)
 }
 
-test "acima de 30 MB recusa antes de sniffar ou decodificar" {
-    let big: Vec<u8> = Vec.filled(mudae_crop.core.MAX_SOURCE_BYTES + 1u64, 0u8)
-    assert err_is(mudae_crop.import.prepare_first_frame(big), .SourceTooLarge)
+test "vídeo local é reconhecido pela extensão, sem ler o arquivo" {
+    assert mudae_crop.import.video_kind_of_path("C:/v/Carta.MP4") is .Some(.Mp4)
+    assert mudae_crop.import.video_kind_of_path("/v/a.webm") is .Some(.Webm)
+    assert mudae_crop.import.video_kind_of_path("/v/a.gif").is_none()
 }
 
 test "cabeçalho acima de 100 MP recusa como teto de pixels" {

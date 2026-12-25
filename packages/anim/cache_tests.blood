@@ -112,6 +112,8 @@ pub struct FakeProducer {
 }
 
 impl SequentialProducer for FakeProducer {
+    fn producer_cursor(p: Self) -> Option<u32> { .Some(p.cursor) }
+
     fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
         p.cursor = frame
         p.seeks.push(frame)
@@ -160,4 +162,16 @@ test "pular para o começo e para a borda do ponto de retomada" {
     assert producer.seeks == [0u32, 16u32]
     let beyond = decode_at(mut producer, 20u32)?
     assert beyond is .None
+}
+
+test "quadros em sequência não voltam ao ponto de retomada" {
+    let producer = FakeProducer { total: 50u32, cursor: 0u32, seeks: [], advances: 0u64 }
+    for frame in 0..40 {
+        match decode_at(mut producer, frame.to_u32())? {
+            .Some(raw) => assert raw.pixels[0u64] == (frame + 1).to_u8(),
+            .None => assert false,
+        }
+    }
+    // Um avanço por quadro: antes eram até dezesseis (e o GIF reabria).
+    assert producer.advances == 40u64
 }

@@ -247,7 +247,7 @@ test "modo: alternar somar/substituir e lote vazio não mexe em nada" {
     assert s.history.undo_len() == 1u64
 }
 
-test "painel esquerdo: botão do modo e, durante o lote, progresso e cancelar" {
+test "durante o lote o painel mostra progresso e cancelar; o modo mora nas Configurações" {
     let s = mudae_crop.app.State.new(.PtBr)
     let _ = mudae_crop.app.begin_import_paths(mut s, paths3(), .Append)
     let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
@@ -255,12 +255,27 @@ test "painel esquerdo: botão do modo e, durante o lote, progresso e cancelar" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     let left = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
-    assert ui.Scene.rect_of(w, left.child("left-import-mode-btn")) is .Some(_)
     assert ui.Scene.rect_of(w, left.child("left-batch-progress")) is .Some(_)
     assert ui.Scene.rect_of(w, left.child("left-batch-cancel-btn")) is .Some(_)
     // Alternar pelo botão (Msg) troca o modo corrente.
     let _ = mudae_crop.app.on(mut s, .ToggleImportMode, ui.Cmds.new())
     assert s.import_mode == .Replace
+    // Nas Configurações os dois modos aparecem lado a lado e cada um se
+    // escolhe direto.
+    s.settings_open = true
+    let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(s, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
+    let modes = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel").child("settings-import")
+    let .Some(append) = ui.Scene.rect_of(w2, modes.child("settings-import-append")) else { assert false; return }
+    assert ui.Scene.rect_of(w2, modes.child("settings-import-replace")) is .Some(_)
+    let x = append.x + append.w * 0.5
+    let y = append.y + append.h * 0.5
+    w2.input_with(mut s, .Move { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w2.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w2.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    assert s.import_mode == .Append
 }
 
 test "core: replace_board guarda os dois lados e desfazer/refazer trocam a lista inteira" {

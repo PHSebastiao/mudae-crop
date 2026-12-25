@@ -1,0 +1,674 @@
+/// O centro da janela (rodada 5 da #84): o convite vazio, os cards sobre a
+/// luz ambiente, a dica de modo, o dock de ferramentas e a linha do tempo.
+///
+/// Princípio: **o que se faz com a mão sobre a imagem mora no dock**, sempre
+/// no mesmo lugar, e o dock muda com o modo — no Ajustar só aparece o que
+/// serve para ajustar. O card fica limpo: imagem, nome, medidas e um ×.
+namespace mudae_crop.app
+
+pub const TOPBAR_BAR_H: f32 = 50.0
+pub const DOCK_H: f32 = 40.0
+pub const DOCK_AREA_H: f32 = 74.0
+pub const STAGE_HINT_H: f32 = 26.0
+pub const TIMELINE_H: f32 = 52.0
+pub const PALETTE_BAR_H: f32 = 48.0
+
+/// Altura que sobra para os cards entre a barra de cima e o dock.
+pub fn stage_height_pt(s: State) -> f32 {
+    let used: f32 = TOPBAR_BAR_H + STAGE_HINT_H + DOCK_AREA_H + PALETTE_BAR_H
+    match active_tile(s) {
+        .Some(tile) => {
+            match tile.anim {
+                .Some(anim) => { used += if anim.is_video { TIMELINE_H + 30.0 } else { TIMELINE_H } },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    if s.viewport_h > used + 120.0 { s.viewport_h - used } else { 120.0 }
+}
+
+/// Ajustar e Destacar são de um card só: ele cresce no meio do palco e os
+/// outros saem de cena até a pessoa voltar.
+pub fn solo_mode(s: State) -> bool {
+    if s.spotlight_tile_id != 0u64 { return true }
+    match active_tile(s) {
+        .Some(tile) => tile.adjust,
+        .None => false,
+    }
+}
+
+/// Área em pontos que o palco ampliado pode ocupar, já sem a legenda.
+pub fn solo_box_pt(s: State) -> (f64, f64) {
+    let (vw, _) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
+    (
+        std.num.max<f64>(vw.to_f64() - mudae_crop.board.PAD * 2.0, 120.0),
+        std.num.max<f64>(stage_height_pt(s).to_f64() - 76.0, 160.0),
+    )
+}
+
+/// Quanto o palco do Ajustar encolhe para as oito alças caberem na janela.
+pub fn adjust_zoom(s: State) -> f64 {
+    match active_tile(s) {
+        .Some(tile) => {
+            let (dw, dh) = mudae_crop.crop.adjust_size_pt(mudae_crop.crop.bounds_of(tile.doc, tile_source(tile)))
+            if !(dw > 0.0) || !(dh > 0.0) { return 1.0 }
+            let (bw, bh) = solo_box_pt(s)
+            std.num.min<f64>(1.0, std.num.min<f64>(bw / dw, bh / dh))
+        },
+        .None => 1.0,
+    }
+}
+
+/// Uma tecla desenhada como tecla.
+priv fn key_cap(mut v: ui.View<Msg>, key: str, text: str) {
+    pill_text(mut v, key, text, mudae_crop.theme.FONT_SECTION, mudae_crop.theme.text_dim(), mudae_crop.theme.raised(), mudae_crop.theme.line_control().with_alpha(0.5), 7.0, 2.0)
+}
+
+/// Dois cards em leque atrás do convite: a prancheta aceita vários.
+priv fn paint_empty_fan(mut c: ui.canvas.Ctx, w: f32, h: f32, card_w: f32, card_h: f32) {
+    paint_tilted_card(mut c, w, h, card_w, card_h, -0.13, 1.0, mudae_crop.theme.line())
+    paint_tilted_card(mut c, w, h, card_w, card_h, -0.13, 0.0, mudae_crop.theme.panel())
+    paint_tilted_card(mut c, w, h, card_w, card_h, 0.13, 1.0, mudae_crop.theme.line())
+    paint_tilted_card(mut c, w, h, card_w, card_h, 0.13, 0.0, mudae_crop.theme.panel())
+    paint_tilted_card(mut c, w, h, card_w, card_h, 0.0, 0.0, mudae_crop.theme.bg())
+}
+
+/// Um retângulo cheio girado em torno da base; `grow` engorda para virar
+/// contorno do que vem por cima.
+priv fn paint_tilted_card(mut c: ui.canvas.Ctx, w: f32, h: f32, card_w: f32, card_h: f32, rad: f32, grow: f32, fill: ui.Color) {
+    let center = ui.canvas.Pt.new(w * 0.5, h * 0.5 + card_h * 0.42)
+    let x0 = w * 0.5 - card_w * 0.5 - grow
+    let x1 = w * 0.5 + card_w * 0.5 + grow
+    let y0 = h * 0.5 - card_h * 0.5 - grow
+    let y1 = h * 0.5 + card_h * 0.5 + grow
+    let a = ui.canvas.Pt.new(x0, y0).rotate(center, rad)
+    let b = ui.canvas.Pt.new(x1, y0).rotate(center, rad)
+    let d = ui.canvas.Pt.new(x1, y1).rotate(center, rad)
+    let e = ui.canvas.Pt.new(x0, y1).rotate(center, rad)
+    ui.canvas.Ctx.tri_solid(mut c, a, b, d, fill, 0u32)
+    ui.canvas.Ctx.tri_solid(mut c, a, d, e, fill, 0u32)
+}
+
+/// Prancheta vazia: um card 9:14 em branco que diz o que fazer com ele.
+priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
+    let faint_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Center)
+    let win_h: f32 = v.height()
+    // A moldura encolhe em janela baixa para o Abrir nunca sair da tela.
+    let scale: f64 = if win_h > 0.0 {
+        std.num.clamp<f64>((win_h.to_f64() - 150.0) / FRAME_H.to_f64(), 0.7, 1.0)
+    } else {
+        1.0
+    }
+    let ew: f32 = (FRAME_W.to_f64() * scale).to_f32()
+    let eh: f32 = (FRAME_H.to_f64() * scale).to_f32()
+    let copy_w: f32 = ew - 36.0
+    v.col("empty", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 14.0 }) { mut v =>
+        v.stack("empty-card", ui.Box { w: .Fixed { pt: ew }, h: .Fixed { pt: eh } }) { mut v =>
+            v.canvas_static("empty-frame", ui.Size { w: ew, h: eh }, |mut c| {
+                paint_empty_fan(mut c, ew, eh, ew, eh)
+                paint_empty_frame(mut c, ew, eh)
+            })
+            v.col("empty-copy", ui.Box { w: .Fixed { pt: ew }, h: .Fixed { pt: eh }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                v.canvas_static("empty-icon", ui.Size { w: 48.0, h: 48.0 }, |mut c| {
+                    paint_disc(mut c, 24.0, 24.0, 23.0, mudae_crop.theme.raised())
+                    paint_icon(mut c, .Plus, 16.0, 16.0, mudae_crop.theme.text())
+                })
+                centered_lines(mut v, "empty-title", s.i18n.text(.UxEmptyTitle), copy_w, ui.Font.aligned(18.0, ui.FACE_MEDIUM, .Center), mudae_crop.theme.text())
+                let invite_key = if s.drop_supported { mudae_crop.i18n.Key.EmptyInvite } else { mudae_crop.i18n.Key.EmptyInviteNoDrop }
+                centered_lines(mut v, "invite", s.i18n.text(invite_key), copy_w, ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Center), mudae_crop.theme.text_dim())
+                label_button(mut v, "open", .Folder, s.i18n.text(.AppOpen), .Hug, OPEN_BUTTON_H, .Primary, .Open)
+                v.row("empty-keys", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    key_cap(mut v, "empty-key-open", "Ctrl+O")
+                    key_cap(mut v, "empty-key-paste", "Ctrl+V")
+                }
+            }
+        }
+        v.text("empty-formats", "PNG · JPG · GIF · WebP · MP4", faint_style)
+        if s.show_limitations {
+            v.col("limitations-row", ui.Box { w: .Fixed { pt: EMPTY_COPY_W }, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("platform-limitations", s.i18n.text(.PlatformLinuxLimitations), .Fill, .Hug, faint_style)
+            }
+        }
+        if s.error_reason.len() > 0u64 {
+            let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Center)
+            let notice = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppOpenDialogFailed).text("reason", s.error_reason.clone()),
+            )
+            v.text("open-error", notice, error_style)
+        }
+    }
+}
+
+/// Um card na prancheta: palco, nome com o × e as medidas com o selo. O
+/// selo mora na linha das medidas, então todos os cards alinham no topo.
+priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, now_ms: u64, mut v: ui.View<Msg>) {
+    let name_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
+        color: .Some(if is_active { mudae_crop.theme.text() } else { mudae_crop.theme.text_dim() })
+    })
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
+    let (card_w, card_h) = mudae_crop.board.card_size_of(tile.doc)
+    let zw: f32 = (card_w * zoom).to_f32()
+    let zh: f32 = (card_h * zoom).to_f32()
+    // Card mais baixo que a fileira desce até a base dela: os nomes ficam
+    // todos na mesma linha.
+    let lift: f32 = if solo_mode(s) { 0.0 } else { std.num.max<f32>((board_row_h(s) * zoom).to_f32() - zh, 0.0) }
+    let meta_w: f32 = zw + 8.0
+    // A chave do bloco é o id estável e o estilo opta no FLIP do `pkg/ui`
+    // (issue #55): ao reordenar, cada card desliza para o lugar novo.
+    let tile_style = v.style(ui.Style {
+        animate: true
+        transition: if s.reduced_motion {
+            .Snap
+        } else {
+            .Curve(ui.motion.Spring { duration: 0.18, bounce: 0.0 })
+        }
+    })
+    let frame_style = v.style(ui.Style {
+        border_w: if is_active { 2.0 } else { 0.0 }
+        border: if is_active { .Some(mudae_crop.theme.focus()) } else { .None }
+        radius: 8.0
+    })
+    let spotlight_on = is_spotlight_on(s, index)
+    let (solo_w, _) = solo_box_pt(s)
+    let adjust_w: f32 = if is_active && tile.adjust {
+        let (dw, _) = mudae_crop.crop.adjust_size_pt(mudae_crop.crop.bounds_of(tile.doc, tile_source(tile)))
+        (dw * adjust_zoom(s)).to_f32()
+    } else {
+        0.0
+    }
+    let col_w: f32 = if spotlight_on { solo_w.to_f32() } else { std.num.max<f32>(meta_w, adjust_w) }
+    v.col("tile-${tile.id}", ui.Box { style: tile_style, w: .Fixed { pt: col_w }, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: lift, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let shown_w: f32 = col_w
+        match tile.phase {
+            .Ready => {
+                if spotlight_on {
+                    shown_w = draw_spotlight_stage(s, tile, index, zoom, now_ms, solo_w, mut v)
+                } else if is_active && tile.adjust {
+                    draw_adjust_stage(s, tile, index, mut v)
+                } else {
+                    v.col("tile-stage-frame", ui.Box { w: .Fixed { pt: zw + 8.0 }, h: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 4.0), style: frame_style }) { mut v =>
+                        draw_normal_stage(s, tile, index, zoom, mut v)
+                    }
+                }
+            },
+            .Failed => {
+                v.col("tile-frame-box", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                    v.canvas_static("tile-frame", ui.Size { w: zw, h: zh }, |mut c| {
+                        paint_error_frame(mut c, zw, zh)
+                    })
+                }
+            },
+            .Importing => {
+                let done: f32 = tile.progress.to_f32() / 100.0
+                v.col("tile-frame-box", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                    v.canvas_static("tile-frame", ui.Size { w: zw, h: zh }, |mut c| {
+                        paint_empty_frame(mut c, zw, zh)
+                        let bw = zw * 0.6
+                        paint_pill(mut c, (zw - bw) * 0.5, zh * 0.5, bw, 6.0, mudae_crop.theme.raised())
+                        if done > 0.03 { paint_pill(mut c, (zw - bw) * 0.5, zh * 0.5, bw * done, 6.0, mudae_crop.theme.focus()) }
+                    })
+                }
+            },
+        }
+        let eff_w: f32 = if solo_mode(s) { std.num.max<f32>(shown_w, 160.0) } else { shown_w }
+        let max_chars: u64 = std.num.max<f32>((eff_w - 40.0) / 7.5, 5.0).to_u64()
+        v.row("tile-name-row", ui.Box { w: .Fixed { pt: eff_w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text_box("tile-name", ellipsis_name(tile.name.clone(), max_chars), .Fill, .Hug, name_style)
+            if is_active { v.describe(ui.SELECTED, "") }
+            icon_button(mut v, "tile-remove-btn", .Close, s.i18n.text(.BoardRemoveLabel), 28.0, 28.0, .Ghost, .RemoveTile(index))
+        }
+        match tile.phase {
+            .Ready => {
+                let kind_label = match tile.kind {
+                    .Some(kind) => mudae_crop.import.kind_label(kind),
+                    .None => "",
+                }
+                let meta = if kind_label.len() > 0u64 {
+                    "$kind_label · ${tile.src_w}×${tile.src_h}"
+                } else {
+                    "${tile.src_w}×${tile.src_h}"
+                }
+                v.row("tile-meta-row", ui.Box { w: .Fixed { pt: eff_w }, h: .Fixed { pt: 20.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    v.text("tile-meta", meta, meta_style)
+                    match tile_badge(s, index) {
+                        .Some(b) => {
+                            let ink = badge_ink(b)
+                            pill_text(mut v, "tile-badge", badge_label(s, tile, b), mudae_crop.theme.FONT_SECTION, ink, ui.Color.over_srgb(mudae_crop.theme.bg_deep(), ink, 0.16), ui.Color.clear(), 6.0, 1.0)
+                        },
+                        .None => {}
+                    }
+                }
+                // Falha de envio: causa e próximo passo perto do card ativo
+                // (issue #82/F4); os inativos ficam só com o selo.
+                let note_opt: Option<str> = if is_active { upload_note_text(s, tile) } else { .None }
+                match note_opt {
+                    .Some(note) => {
+                        v.col("tile-upload-failed-note-row", ui.Box { w: .Fixed { pt: eff_w }, h: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                            v.text_box("tile-upload-failed-note", note.clone(), .Fill, .Hug, error_style)
+                        }
+                    },
+                    .None => {}
+                }
+            },
+            .Importing => {
+                let stage_text = s.i18n.text(mudae_crop.i18n.import_stage_key(tile.stage))
+                let percent = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ImportProgressPercent).uint("percent", tile.progress),
+                )
+                v.text("tile-progress", "$stage_text $percent", meta_style)
+                if is_active {
+                    label_button(mut v, "tile-cancel", .Close, s.i18n.text(.CommonCancel), .Hug, 32.0, .Soft, .CancelImport)
+                }
+            },
+            .Failed => {
+                match tile.error {
+                    .Some(error) => {
+                        let notice = match tile.net_error.clone() {
+                            .Some(net_error) => s.i18n.render(mudae_crop.i18n.download_ref(net_error)),
+                            .None => import_error_text(s, error, tile.name.clone(), tile.error_detail.clone()),
+                        }
+                        v.col("tile-error-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                            v.text_box("tile-error", notice, .Fill, .Hug, error_style)
+                        }
+                    },
+                    .None => {}
+                }
+            },
+        }
+    }
+}
+
+/// A prancheta (issue #54): só os cards visíveis são declarados — e são os
+/// únicos que ocupam textura. A fileira fica no meio do palco.
+priv fn draw_board(s: State, mut v: ui.View<Msg>) {
+    let (vw, vh) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
+    let eff_view = effective_board_view(s, vw)
+    let widths = board_widths(s)
+    let visible = mudae_crop.board.visible_indices(widths.view_of(), eff_view, vw.to_f64(), vh.to_f64())
+    let zoom: f64 = eff_view.zoom
+    let active_idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    let tile_h_pt: f32 = (board_row_h(s) * zoom).to_f32()
+    let area_h: f32 = stage_height_pt(s)
+    let solo: bool = solo_mode(s)
+    // Legenda do card: nome (28), medidas (20) e os respiros.
+    let row_h: f32 = tile_h_pt + 68.0
+    let top: f32 = if solo || row_h + 12.0 >= area_h { 6.0 } else { (area_h - row_h) * 0.5 }
+    v.scroll("board", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 0.0, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if solo {
+            match tile_at(s, active_idx) {
+                .Some(tile) => {
+                    // A fileira ocupa a área toda: clicar em qualquer lugar
+                    // fora da imagem sai do destaque.
+                    v.row("board-row", ui.Box { w: .Fill, h: .Fixed { pt: area_h - 8.0 }, align: .Start, justify: .Center }) { mut v =>
+                        draw_tile(s, tile, active_idx, true, zoom, s.now_ms, mut v)
+                    }
+                    attach_board_input(mut v)
+                },
+                .None => {}
+            }
+        } else if !visible.is_empty() {
+            let first = visible[0u64]
+            let spacer_raw: f64 = mudae_crop.board.tile_x(eff_view, widths.view_of(), first) + board_center_inset(s, eff_view, vw, first)
+            // O gap da fileira entra entre o espaçador e o primeiro card:
+            // recua o espaçador em GAP para o card cair em tile_x.
+            let spacer_w: f32 = (if spacer_raw > mudae_crop.board.GAP { spacer_raw - mudae_crop.board.GAP } else { 0.0 }).to_f32()
+            v.row("board-row", ui.Box { w: .Hug, h: .Hug, align: .Start, gap: mudae_crop.board.GAP.to_f32() }) { mut v =>
+                if spacer_w > 0.0 {
+                    v.canvas_static("board-spacer", ui.Size { w: spacer_w, h: tile_h_pt }, |mut c| {
+                        let _ = c
+                    })
+                }
+                for idx in visible.view_of() {
+                    // O lugar insinuado do arrasto (issue #55).
+                    if s.drag_tile_id != 0u64 && s.drag_to == idx && s.drag_to != s.drag_from {
+                        v.canvas_static("tile-drop-hint", ui.Size { w: 6.0, h: tile_h_pt }, |mut c| {
+                            fill_rect(mut c, 0.0, 0.0, 6.0, tile_h_pt, mudae_crop.theme.focus())
+                        })
+                    }
+                    match tile_at(s, idx) {
+                        .Some(tile) => draw_tile(s, tile, idx, idx == active_idx, zoom, s.now_ms, mut v),
+                        .None => {}
+                    }
+                }
+            }
+            // O handler fica na fileira (o Scroll recusa `on_input`): roda
+            // simples cai no Scroll nativo; Ctrl/Shift e clique fora do
+            // palco voltam para `BoardInput`.
+            attach_board_input(mut v)
+        }
+    }
+}
+
+/// Fileira menor que a vista: quanto recuar para ela ficar no meio.
+priv fn board_center_inset(s: State, view: mudae_crop.board.BoardView, vw: f32, first: u64) -> f64 {
+    if first != 0u64 { return 0.0 }
+    let content = mudae_crop.board.content_w(board_widths(s).view_of(), view) + 8.0 * s.tiles.len().to_f64()
+    if content < vw.to_f64() { (vw.to_f64() - content) * 0.5 } else { 0.0 }
+}
+
+/// A luz ambiente atrás do card ativo. Some nos modos em que a cor precisa
+/// ser julgada no neutro (Ajustar, conta-gotas) e no destaque.
+priv fn draw_stage_glow(s: State, mut v: ui.View<Msg>) {
+    let (vw, _vh) = board_viewport_pt(s, s.viewport_w, s.viewport_h)
+    let area_h: f32 = stage_height_pt(s)
+    let lit: bool = match active_tile(s) {
+        .Some(tile) => tile_ready(tile) && !tile.adjust && !tile.eyedropper && s.spotlight_tile_id == 0u64,
+        .None => false,
+    }
+    if !lit || !(vw > 0.0) { return }
+    let colors = glow_colors(s.pal.colors.view_of())
+    if colors.is_empty() { return }
+    let view = effective_board_view(s, vw)
+    let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    let zoom32: f32 = view.zoom.to_f32()
+    let widths = board_widths(s)
+    let card_w: f64 = widths[idx]
+    let x: f64 = mudae_crop.board.tile_x(view, widths.view_of(), idx) + board_center_inset(s, view, vw, 0u64) + 8.0 * idx.to_f64()
+    let cx: f32 = (x + card_w * view.zoom * 0.5 + 4.0).to_f32()
+    let cy: f32 = area_h * 0.5
+    v.canvas_static("stage-glow", ui.Size { w: vw, h: area_h }, |mut c| {
+        ui.canvas.Ctx.set_clip(mut c, ui.Rect.new(0.0, 0.0, vw, area_h))
+        paint_glow(mut c, cx, cy, card_w.to_f32() * zoom32 * 1.3 + 40.0, area_h * 0.5, colors.view_of())
+    })
+    v.decorative()
+}
+
+/// Dica do modo corrente, em cima do palco: uma linha, sempre no mesmo
+/// lugar e com a altura reservada — entrar num modo não empurra a imagem.
+priv fn draw_stage_hint(s: State, mut v: ui.View<Msg>) {
+    let hint_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Center)
+    let hint_text: str = ""
+    let hint_id: str = ""
+    if s.spotlight_tile_id != 0u64 {
+        hint_text = s.i18n.text(.BoardSpotlightHint)
+        hint_id = "stage-hint-spotlight"
+    } else if s.reorder_mode {
+        hint_text = s.i18n.text(.UxStageHintReorder)
+        hint_id = "stage-hint-reorder"
+    } else {
+        match active_tile(s) {
+            .Some(tile) => {
+                if tile.phase is .Ready && tile.adjust {
+                    hint_text = s.i18n.text(.CropAdjustHint)
+                    hint_id = "stage-hint-adjust"
+                } else if tile.phase is .Ready && tile.eyedropper {
+                    hint_text = s.i18n.text(.CropEyedropperHint)
+                    hint_id = "stage-hint-eyedropper"
+                }
+            },
+            .None => {}
+        }
+    }
+    v.row("stage-hint", ui.Box { w: .Fill, h: .Fixed { pt: STAGE_HINT_H }, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if hint_text.len() > 0u64 {
+            v.text_box(hint_id.clone(), hint_text.clone(), .Fill, .Hug, hint_style)
+        }
+    }
+}
+
+priv fn dock_sep(mut v: ui.View<Msg>, key: str) {
+    v.canvas_static(key, ui.Size { w: 9.0, h: 32.0 }, |mut c| {
+        fill_rect(mut c, 4.0, 8.0, 1.0, 16.0, mudae_crop.theme.line_control().with_alpha(0.5))
+    })
+}
+
+/// O id de um botão do dock, para saber em qual o ponteiro está.
+pub fn dock_button_id(name: str) -> ui.Id {
+    ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-dock-area").child("stage-dock").child("$name-box").child(name)
+}
+
+/// O que o botão sob o ponteiro faz, com a tecla dele.
+priv fn dock_tip(s: State, mut v: ui.View<Msg>) -> str {
+    let hot = v.hovered()
+    if hot.is_none() { return "" }
+    if hot == dock_button_id("tile-adjust-btn") { return "${s.i18n.text(.ShortcutsAdjustFrame)} · C" }
+    if hot == dock_button_id("tile-rotate-btn") { return "${s.i18n.text(.ShortcutsRotate)} · R" }
+    if hot == dock_button_id("tile-eyedropper-btn") { return s.i18n.text(.CropEyedropper) }
+    if hot == dock_button_id("tile-zoom-out") || hot == dock_button_id("tile-zoom-in") {
+        return "${s.i18n.text(.ShortcutsWheelCrop)} · ${s.i18n.text(.ShortcutsZoomKey)}"
+    }
+    if hot == dock_button_id("tile-spotlight-btn") { return s.i18n.text(.UxSpotlightBtn) }
+    if hot == dock_button_id("stage-reorder-btn") { return "${s.i18n.text(.BoardReorder)} · Alt+←/→" }
+    ""
+}
+
+/// O dock: as ferramentas do card ativo, sempre no mesmo lugar. Cada modo
+/// mostra só o que serve nele, e a saída do modo é o botão destacado.
+priv fn draw_dock(s: State, mut v: ui.View<Msg>) {
+    let tip_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Center)
+    let dock_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.line())
+        radius: 12.0
+        shadow_blur: 16.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.35
+    })
+    let (ready, adjust, eyedropper) = match active_tile(s) {
+        .Some(tile) => (tile_ready(tile), tile.adjust, tile.eyedropper),
+        .None => (false, false, false),
+    }
+    let tip = dock_tip(s, mut v)
+    let live_hex: str = eyedropper_hex(s)
+    let tool: Tone = if ready { .Ghost } else { .Off }
+    v.col("stage-dock-area", ui.Box { w: .Fill, h: .Fixed { pt: DOCK_AREA_H }, align: .Center, gap: 4.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+        v.row("stage-dock-tip", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+            if live_hex.len() > 0u64 {
+                key_cap(mut v, "tile-eyedropper-hex", live_hex.clone())
+            } else if tip.len() > 0u64 {
+                v.text("dock-tip", tip.clone(), tip_style)
+            }
+        }
+        v.row("stage-dock", ui.Box { w: .Hug, h: .Fixed { pt: DOCK_H }, align: .Center, gap: 2.0, pad: ui.Insets.xy(4.0, 4.0), style: dock_style }) { mut v =>
+            if s.spotlight_tile_id != 0u64 {
+                label_button(mut v, "tile-spotlight-close-btn", .Close, s.i18n.text(.CommonClose), .Hug, 32.0, .Selected, .CloseSpotlight)
+            } else if s.reorder_mode {
+                icon_button(mut v, "tile-move-left-btn", .Left, "Alt+←", 36.0, 32.0, .Ghost, .MoveActiveTileLeft)
+                icon_button(mut v, "tile-move-right-btn", .Right, "Alt+→", 36.0, 32.0, .Ghost, .MoveActiveTileRight)
+                dock_sep(mut v, "dock-sep-1")
+                label_button(mut v, "stage-reorder-btn", .Check, s.i18n.text(.BoardReorderDone), .Hug, 32.0, .Selected, .ToggleReorderMode)
+            } else {
+                if adjust {
+                    label_button(mut v, "tile-adjust-btn", .Check, s.i18n.text(.RailFinishAdjust), .Hug, 32.0, .Selected, .ToggleAdjust)
+                } else {
+                    label_button(mut v, "tile-adjust-btn", .Crop, s.i18n.text(.UxToolbarAdjust), .Hug, 32.0, tool, .ToggleAdjust)
+                }
+                dock_sep(mut v, "dock-sep-1")
+                icon_button(mut v, "tile-zoom-out", .Minus, s.i18n.text(.ShortcutsZoom), 36.0, 32.0, tool, .ZoomOut)
+                icon_button(mut v, "tile-zoom-in", .Plus, s.i18n.text(.ShortcutsZoom), 36.0, 32.0, tool, .ZoomIn)
+                icon_button(mut v, "tile-rotate-btn", .Rotate, s.i18n.text(.CropRotateLabel), 36.0, 32.0, tool, .RotateCrop)
+                if !adjust {
+                    dock_sep(mut v, "dock-sep-2")
+                    icon_button(mut v, "tile-eyedropper-btn", .Dropper, s.i18n.text(.CropEyedropper), 36.0, 32.0, if eyedropper { .Selected } else { tool }, .EyedropperToggle)
+                    icon_button(mut v, "tile-spotlight-btn", .Expand, s.i18n.text(.UxSpotlightBtn), 36.0, 32.0, tool, .ToggleSpotlight)
+                    if s.tiles.len() >= 2u64 {
+                        icon_button(mut v, "stage-reorder-btn", .Reorder, s.i18n.text(.BoardReorder), 36.0, 32.0, .Ghost, .ToggleReorderMode)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// O HEX sob o ponteiro com o conta-gotas ligado; vazio fora dele.
+priv fn eyedropper_hex(s: State) -> str {
+    match active_tile(s) {
+        .Some(tile) => {
+            if !tile.eyedropper || !tile.has_pointer || !tile_ready(tile) { return "" }
+            match mudae_crop.crop.sample_at_pointer(tile.doc.clone(), tile_source(tile), dropper_pixels(tile), tile_display_map(tile), tile.pointer_x, tile.pointer_y) {
+                .Some(color) => mudae_crop.crop.hex_of(color),
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+/// A trilha do GIF inteiro: o trecho aceso entre as duas alças e a agulha
+/// no quadro corrente.
+pub fn paint_timeline(mut c: ui.canvas.Ctx, w: f32, h: f32, from: f32, to: f32, at: f32) {
+    let pad: f32 = 8.0
+    let span = w - pad * 2.0
+    let x0 = pad + span * from
+    let x1 = pad + span * to
+    let xa = pad + span * at
+    let mid = h * 0.5
+    paint_pill(mut c, 0.0, mid, w, 6.0, mudae_crop.theme.line_control().with_alpha(0.4))
+    fill_rect(mut c, x0, mid - 3.0, x1 - x0, 6.0, mudae_crop.theme.focus().with_alpha(0.75))
+    paint_pill_v(mut c, x0, mid, 6.0, 20.0, mudae_crop.theme.focus())
+    paint_pill_v(mut c, x1, mid, 6.0, 20.0, mudae_crop.theme.focus())
+    paint_disc(mut c, xa, mid, 6.0, mudae_crop.theme.accent())
+}
+
+priv fn paint_pill_v(mut c: ui.canvas.Ctx, cx: f32, cy: f32, w: f32, h: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    let half = (h - w) * 0.5
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(cx, cy - half), ui.canvas.Pt.new(cx, cy + half), st)
+}
+
+/// O que a pessoa pegou na trilha: a agulha ou uma das alças do trecho.
+pub const TIMELINE_GRAB_NONE: u8 = 0u8
+pub const TIMELINE_GRAB_SEEK: u8 = 1u8
+pub const TIMELINE_GRAB_START: u8 = 2u8
+pub const TIMELINE_GRAB_END: u8 = 3u8
+
+/// Arrasto na trilha: o aperto decide o que foi pego (`tol` é o alcance da
+/// alça em fração da trilha) e cada passo pede o quadro ao laço, que tem o
+/// relógio da reprodução.
+pub fn timeline_drag(mut s: State, kind: ui.DragKind, ratio: f32, tol: f32) {
+    let (total, start, end) = match active_tile(s) {
+        .Some(tile) => match tile.anim {
+            .Some(anim) => (anim.merged.len().to_u32(), anim.trim_start, anim.trim_end),
+            .None => (0u32, 0u32, 0u32),
+        },
+        .None => (0u32, 0u32, 0u32),
+    }
+    if total < 2u32 { return }
+    let last: f32 = (total - 1u32).to_f32()
+    let at: f32 = std.num.clamp<f32>(ratio, 0.0, 1.0)
+    if kind is .Start {
+        let d_start: f32 = (at - start.to_f32() / last).abs()
+        let d_end: f32 = (at - end.to_f32() / last).abs()
+        s.timeline_grab = if d_start <= tol && d_start <= d_end {
+            TIMELINE_GRAB_START
+        } else if d_end <= tol {
+            TIMELINE_GRAB_END
+        } else {
+            TIMELINE_GRAB_SEEK
+        }
+    }
+    if s.timeline_grab == TIMELINE_GRAB_NONE { return }
+    if kind is .Cancel {
+        s.timeline_grab = TIMELINE_GRAB_NONE
+        return
+    }
+    s.timeline_request = s.timeline_grab
+    s.timeline_frame = (at * last + 0.5).to_u32()
+    if kind is .End { s.timeline_grab = TIMELINE_GRAB_NONE }
+}
+
+/// Aplica o pedido da trilha com o relógio do laço: leva a agulha ao quadro
+/// ou move a alça (o trecho nunca inverte) e mostra o quadro da alça.
+pub fn apply_timeline_request(mut s: State, now_ms: u64) -> bool {
+    let what: u8 = s.timeline_request
+    if what == TIMELINE_GRAB_NONE { return false }
+    s.timeline_request = TIMELINE_GRAB_NONE
+    let frame: u32 = s.timeline_frame
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
+            match taken_anim {
+                .Some(anim) => {
+                    let anim = anim
+                    let show: u32 = frame
+                    if what == TIMELINE_GRAB_START {
+                        anim.trim_start = if frame > anim.trim_end { anim.trim_end } else { frame }
+                        show = anim.trim_start
+                        anim = anim_rebuild(move anim)
+                    } else if what == TIMELINE_GRAB_END {
+                        anim.trim_end = if frame < anim.trim_start { anim.trim_start } else { frame }
+                        show = anim.trim_end
+                        anim = anim_rebuild(move anim)
+                    }
+                    let rel: u32 = if show > anim.trim_start { show - anim.trim_start } else { 0u32 }
+                    let player = anim.player
+                    player.seek_frame(anim.timeline, rel, now_ms)
+                    anim.player = player
+                    anim.anchored = true
+                    anim.displayed_frame = player.frame_at(anim.timeline, now_ms)
+                    tile.anim = .Some(anim)
+                    tile.est_dirty = true
+                },
+                .None => {}
+            }
+            put_active(mut s, move tile)
+        },
+        .None => {}
+    }
+    true
+}
+
+/// A linha do tempo do card animado (issue #49): tocar, a trilha que se
+/// arrasta (agulha e alças do trecho), contador, velocidade e quadros.
+priv fn draw_timeline(s: State, anim: AnimTile, meta_w: f32, mut v: ui.View<Msg>) {
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Center)
+    let text_btn = tone_style(mut v, .Ghost, .Center, 8.0, 8.0, false)
+    let total: u32 = anim.merged.len().to_u32()
+    let last: f32 = if total > 1u32 { (total - 1u32).to_f32() } else { 1.0 }
+    let from: f32 = anim.trim_start.to_f32() / last
+    let to: f32 = anim.trim_end.to_f32() / last
+    let at: f32 = anim.displayed_frame.to_f32() / last
+    let rel = if anim.displayed_frame >= anim.trim_start { anim.displayed_frame - anim.trim_start } else { 0u32 }
+    let play_label = if anim.player.playing { s.i18n.text(.TimelinePause) } else { s.i18n.text(.TimelinePlay) }
+    let counter = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.TimelineMeta)
+            .uint("index", (rel + 1u32).to_u64())
+            .uint("count", anim.timeline.frame_count.to_u64())
+            .text("duration", format_duration_ms(s, anim.timeline.total_ms)),
+    )
+    let speed_text = s.i18n.render(
+        mudae_crop.i18n.TextRef.new(.TimelineSpeedPercent).uint("percent", anim.player.speed_percent.to_u64()),
+    )
+    let trim_w: f32 = 110.0
+    let count_w: f32 = 170.0
+    let frames_w: f32 = 104.0
+    let used: f32 = 24.0 + 36.0 + trim_w * 2.0 + count_w + 28.0 + 44.0 + 28.0 + frames_w + 8.0 * 8.0
+    let bar_w: f32 = std.num.clamp<f32>(meta_w - used, 80.0, 1600.0)
+    v.col("timeline", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Center, gap: 0.0 }) { mut v =>
+        v.row("timeline-main", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: TIMELINE_H }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            icon_button(mut v, "timeline-play", if anim.player.playing { .Pause } else { .Play }, play_label, 36.0, 32.0, .Soft, .TogglePlay)
+            v.button_box("timeline-trim-start", s.i18n.text(.TimelineTrimStart), .Fixed { pt: trim_w }, .Fixed { pt: 32.0 }, text_btn, .TrimStartHere)
+            v.canvas_static("timeline-bar", ui.Size { w: bar_w, h: 32.0 }, |mut c| {
+                paint_timeline(mut c, bar_w, 32.0, from, to, at)
+            })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                let span: f32 = ev.rect.w - 16.0
+                if !(span > 1.0) { return .None }
+                .Some(.TimelineDrag(ev.kind, (ev.x - ev.rect.x - 8.0) / span, 9.0 / span))
+            })
+            v.button_box("timeline-trim-end", s.i18n.text(.TimelineTrimEnd), .Fixed { pt: trim_w }, .Fixed { pt: 32.0 }, text_btn, .TrimEndHere)
+            v.text_box("timeline-counter", counter, .Fixed { pt: count_w }, .Hug, meta_style)
+            icon_button(mut v, "timeline-speed-down", .Minus, "-", 28.0, 32.0, .Ghost, .SpeedDown)
+            v.text_box("timeline-speed", speed_text, .Fixed { pt: 44.0 }, .Hug, meta_style)
+            icon_button(mut v, "timeline-speed-up", .Plus, "+", 28.0, 32.0, .Ghost, .SpeedUp)
+            label_button(mut v, "timeline-frames", .Grid, s.i18n.text(.FramesTitle), .Fixed { pt: frames_w }, 32.0, if s.grid.open { .Selected } else { .Soft }, .ToggleFramesGrid)
+        }
+        if anim.is_video {
+            let video_fps_text = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.VideoFpsValue).uint("fps", video_fps_display(anim.fps_milli)),
+            )
+            v.row("timeline-video-fps", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                v.text("timeline-video-fps-label", s.i18n.text(.VideoFpsLabel), meta_style)
+                icon_button(mut v, "timeline-video-fps-down", .Minus, "-", 28.0, 28.0, .Ghost, .VideoFpsDown)
+                v.text_box("timeline-video-fps-value", video_fps_text, .Fixed { pt: 56.0 }, .Hug, meta_style)
+                icon_button(mut v, "timeline-video-fps-up", .Plus, "+", 28.0, 28.0, .Ghost, .VideoFpsUp)
+            }
+        }
+    }
+}

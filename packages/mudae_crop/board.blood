@@ -11,6 +11,9 @@ namespace mudae_crop.board
 pub const TILE_W: f64 = 270.0
 pub const TILE_H: f64 = 420.0
 pub const GAP: f64 = 18.0
+/// O card mais largo que existe: um 21:9 com a área de um 9:14 inteiro
+/// passaria disto e dois deles já não caberiam lado a lado.
+pub const CARD_MAX_W: f64 = 480.0
 pub const PAD: f64 = 24.0
 
 /// Limites do zoom da prancheta (Ctrl+roda) e do enquadrar (Ctrl+0).
@@ -20,11 +23,11 @@ pub const FIT_MIN_ZOOM: f64 = 0.05
 
 /// Abaixo desta largura de janela a coluna esquerda vira ícones (spec §12).
 pub const NARROW_W: f32 = 1120.0
-pub const LEFT_W: f32 = 180.0
+pub const LEFT_W: f32 = 232.0
 pub const LEFT_ICONS_W: f32 = 48.0
 /// Coluna SAÍDA fixa à direita (issue #84): sempre visível, exportação
 /// e envio do bloco ativo fora da rolagem da prancheta.
-pub const RIGHT_W: f32 = 220.0
+pub const RIGHT_W: f32 = 252.0
 
 /// Origem com pelo menos isto de pixels ganha o selo de grande (P7).
 pub const LARGE_PIXELS: u64 = 8_000_000u64
@@ -46,42 +49,74 @@ pub fn BoardView.clamped_zoom(zoom: f64) -> f64 {
     std.num.clamp<f64>(zoom, MIN_ZOOM, MAX_ZOOM)
 }
 
-/// Largura de um bloco em pontos, já com o zoom da vista.
-pub fn tile_w(view: BoardView) -> f64 { TILE_W * view.zoom }
+/// O card de uma imagem de proporção `aspect` (largura/altura), a zoom 1:
+/// **a forma do card é a da saída**. Todos têm a mesma área do 9:14 — um
+/// 16:9 não vira uma tirinha ao lado dele — presos a `CARD_MAX_W × TILE_H`.
+pub fn card_size(aspect: f64) -> (f64, f64) {
+    if !(aspect > 0.0) || !std.f64.is_finite(aspect) { return (TILE_W, TILE_H) }
+    let w = std.f64.sqrt(TILE_W * TILE_H * aspect)
+    let h = w / aspect
+    let fit = std.num.min<f64>(std.num.min<f64>(CARD_MAX_W / w, TILE_H / h), 1.0)
+    (w * fit, h * fit)
+}
 
-/// Altura de um bloco em pontos, já com o zoom da vista.
-pub fn tile_h(view: BoardView) -> f64 { TILE_H * view.zoom }
+/// O card de um `Doc`. O recorte manda (é ele que será desenhado); antes
+/// de a origem chegar só existe a proporção.
+pub fn card_size_of(doc: mudae_crop.core.Doc) -> (f64, f64) {
+    let rect = doc.crop.rect
+    if rect.is_valid() && rect.w > 0.0 && rect.h > 0.0 { return card_size(rect.w / rect.h) }
+    card_size(doc.ratio.value())
+}
+
+/// `w × h` encolhido para caber em `box_w × box_h` sem mudar de forma.
+pub fn contain(w: f64, h: f64, box_w: f64, box_h: f64) -> (f64, f64) {
+    if !(w > 0.0) || !(h > 0.0) { return (box_w, box_h) }
+    let k = std.num.min<f64>(box_w / w, box_h / h)
+    (w * k, h * k)
+}
+
+priv fn width_at(widths: [f64], index: u64) -> f64 {
+    if index < widths.len() { widths[index] } else { TILE_W }
+}
+
+priv fn width_sum(widths: [f64], count: u64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..count { sum += width_at(widths, i) }
+    sum
+}
 
 /// Lado esquerdo do bloco `index` em pixels da janela: parte de `PAD`,
-/// soma o passo (bloco + vão) por índice e desconta a rolagem.
-pub fn tile_x(view: BoardView, index: u64) -> f64 {
-    PAD + index.to_f64() * (tile_w(view) + GAP) - view.scroll_x
+/// soma os blocos anteriores com os vãos e desconta a rolagem. `widths`
+/// são as larguras a zoom 1: cada card tem a sua.
+pub fn tile_x(view: BoardView, widths: [f64], index: u64) -> f64 {
+    PAD + width_sum(widths, index) * view.zoom + index.to_f64() * GAP - view.scroll_x
 }
 
 /// Topo do bloco em pixels da janela (uma fileira só, no topo da vista).
 pub fn tile_y(view: BoardView) -> f64 { PAD - view.scroll_y }
 
 /// Largura total do conteúdo (todos os blocos lado a lado), sem rolagem.
-pub fn content_w(count: u64, view: BoardView) -> f64 {
+pub fn content_w(widths: [f64], view: BoardView) -> f64 {
+    let count = widths.len()
     if count == 0u64 {
         return PAD * 2.0
     }
-    PAD * 2.0 + TILE_W * view.zoom * count.to_f64() + GAP * (count - 1u64).to_f64()
+    PAD * 2.0 + width_sum(widths, count) * view.zoom + GAP * (count - 1u64).to_f64()
 }
 
 /// O bloco aparece em tela? É a pergunta da virtualização de textura:
 /// só quem intersecta a vista pede slot dos 256 do `pkg/ui`.
-pub fn is_visible(view: BoardView, index: u64, viewport_w: f64, viewport_h: f64) -> bool {
-    let x = tile_x(view, index)
+pub fn is_visible(view: BoardView, widths: [f64], index: u64, viewport_w: f64, viewport_h: f64) -> bool {
+    let x = tile_x(view, widths, index)
     let y = tile_y(view)
-    x + tile_w(view) > 0.0 && x < viewport_w && y + tile_h(view) > 0.0 && y < viewport_h
+    x + width_at(widths, index) * view.zoom > 0.0 && x < viewport_w && y + TILE_H * view.zoom > 0.0 && y < viewport_h
 }
 
 /// Índices dos blocos visíveis, na ordem da prancheta.
-pub fn visible_indices(count: u64, view: BoardView, viewport_w: f64, viewport_h: f64) -> Vec<u64> {
+pub fn visible_indices(widths: [f64], view: BoardView, viewport_w: f64, viewport_h: f64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..count {
-        if is_visible(view, i, viewport_w, viewport_h) {
+    for i in 0..widths.len() {
+        if is_visible(view, widths, i, viewport_w, viewport_h) {
             out.push(i)
         }
     }
@@ -89,9 +124,9 @@ pub fn visible_indices(count: u64, view: BoardView, viewport_w: f64, viewport_h:
 }
 
 /// Prende a rolagem ao conteúdo: não rola além do fim nem antes do início.
-pub fn clamp_scroll(view: BoardView, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
-    let max_x = content_w(count, view) - viewport_w
-    let max_y = PAD * 2.0 + tile_h(view) - viewport_h
+pub fn clamp_scroll(view: BoardView, widths: [f64], viewport_w: f64, viewport_h: f64) -> BoardView {
+    let max_x = content_w(widths, view) - viewport_w
+    let max_y = PAD * 2.0 + TILE_H * view.zoom - viewport_h
     BoardView {
         zoom: view.zoom
         scroll_x: std.num.clamp<f64>(view.scroll_x, 0.0, if max_x > 0.0 { max_x } else { 0.0 })
@@ -100,10 +135,10 @@ pub fn clamp_scroll(view: BoardView, count: u64, viewport_w: f64, viewport_h: f6
 }
 
 /// Roda do mouse fora da imagem: rola a prancheta (P3).
-pub fn scroll_by(view: BoardView, dx: f64, dy: f64, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+pub fn scroll_by(view: BoardView, dx: f64, dy: f64, widths: [f64], viewport_w: f64, viewport_h: f64) -> BoardView {
     clamp_scroll(
         BoardView { zoom: view.zoom, scroll_x: view.scroll_x + dx, scroll_y: view.scroll_y + dy },
-        count,
+        widths,
         viewport_w,
         viewport_h,
     )
@@ -111,7 +146,7 @@ pub fn scroll_by(view: BoardView, dx: f64, dy: f64, count: u64, viewport_w: f64,
 
 /// Ctrl+roda: zoom na prancheta mantendo sob o cursor o mesmo ponto do
 /// conteúdo (P3).
-pub fn zoom_at(view: BoardView, factor: f64, cx: f64, cy: f64, count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+pub fn zoom_at(view: BoardView, factor: f64, cx: f64, cy: f64, widths: [f64], viewport_w: f64, viewport_h: f64) -> BoardView {
     let zoom = BoardView.clamped_zoom(view.zoom * factor)
     let ratio = if view.zoom > 0.0 { zoom / view.zoom } else { 1.0 }
     let moved = BoardView {
@@ -119,17 +154,18 @@ pub fn zoom_at(view: BoardView, factor: f64, cx: f64, cy: f64, count: u64, viewp
         scroll_x: (view.scroll_x + cx) * ratio - cx
         scroll_y: (view.scroll_y + cy) * ratio - cy
     }
-    clamp_scroll(moved, count, viewport_w, viewport_h)
+    clamp_scroll(moved, widths, viewport_w, viewport_h)
 }
 
 /// Ctrl+0: enquadra todos os blocos na vista — o maior zoom em que a
 /// fileira inteira cabe, sem rolagem.
-pub fn fit_view(count: u64, viewport_w: f64, viewport_h: f64) -> BoardView {
+pub fn fit_view(widths: [f64], viewport_w: f64, viewport_h: f64) -> BoardView {
+    let count = widths.len()
     if count == 0u64 || viewport_w <= 0.0 || viewport_h <= 0.0 {
         return BoardView.new()
     }
     let gaps = GAP * (count - 1u64).to_f64()
-    let by_w = (viewport_w - PAD * 2.0 - gaps) / (TILE_W * count.to_f64())
+    let by_w = (viewport_w - PAD * 2.0 - gaps) / width_sum(widths, count)
     let by_h = (viewport_h - PAD * 2.0) / TILE_H
     let zoom = std.num.clamp<f64>(std.num.min<f64>(by_w, by_h), FIT_MIN_ZOOM, 1.0)
     BoardView { zoom, scroll_x: 0.0, scroll_y: 0.0 }
@@ -298,25 +334,25 @@ priv fn pre_reorder_index(from: u64, to: u64, index: u64) -> u64 {
 /// O `x` animado do bloco que terminou em `index` depois de um reordenar
 /// `from -> to`, `elapsed_ms` após o passo: no início ele está onde estava
 /// antes do passo; no fim (ou com movimento reduzido), no slot final.
-pub fn slide_x_at(view: BoardView, from: u64, to: u64, index: u64, elapsed_ms: u64, reduced: bool) -> f64 {
+pub fn slide_x_at(view: BoardView, widths: [f64], from: u64, to: u64, index: u64, elapsed_ms: u64, reduced: bool) -> f64 {
     let before = pre_reorder_index(from, to, index)
-    tween_value(tile_x(view, before), tile_x(view, index), elapsed_ms, SLIDE_MS, reduced)
+    tween_value(tile_x(view, widths, before), tile_x(view, widths, index), elapsed_ms, SLIDE_MS, reduced)
 }
 
 /// O slot mais próximo do `x` em coordenadas de conteúdo (janela + rolagem)
 /// — o alvo que o arrastar insinua e onde o soltar deposita o bloco.
-pub fn target_index_for_x(view: BoardView, count: u64, x: f64) -> u64 {
-    if count == 0u64 {
-        return 0u64
+pub fn target_index_for_x(view: BoardView, widths: [f64], x: f64) -> u64 {
+    if !std.f64.is_finite(x) { return 0u64 }
+    let best: u64 = 0u64
+    let best_d: f64 = std.f64.MAX
+    for i in 0..widths.len() {
+        let d = (tile_x(view, widths, i) + view.scroll_x - x).abs()
+        if d < best_d {
+            best_d = d
+            best = i
+        }
     }
-    let step = tile_w(view) + GAP
-    if !(step > 0.0) || !std.f64.is_finite(x) {
-        return 0u64
-    }
-    let raw = std.f64.round((x - PAD) / step)
-    let last = (count - 1u64).to_f64()
-    let clamped = std.num.clamp<f64>(raw, 0.0, last)
-    clamped.to_u64()
+    best
 }
 
 /// A caixa do destaque (P6): a origem inteira encaixada em `fit_w × fit_h`

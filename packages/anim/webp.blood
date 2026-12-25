@@ -159,6 +159,10 @@ priv fn WebpProducer.producer_discard_to(mut p: WebpProducer, frame: u32) fails 
 }
 
 impl SequentialProducer for WebpProducer {
+    fn producer_cursor(p: Self) -> Option<u32> {
+        if p.opened && !p.done { .Some(p.cursor) } else { .None }
+    }
+
     fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
         let forward: bool = p.opened && p.cursor <= frame && !p.done
         if forward {

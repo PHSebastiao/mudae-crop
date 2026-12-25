@@ -10,22 +10,10 @@ priv fn check_is(result: Option<mudae_crop.core.LimitError>, want: mudae_crop.co
 }
 
 test "limits declare the spec ceilings and accept the exact boundary" {
-    assert mudae_crop.core.MAX_SOURCE_BYTES == 31_457_280u64
     assert mudae_crop.core.MAX_SOURCE_PIXELS == 100_000_000u64
     assert mudae_crop.core.MAX_SOURCE_MEGAPIXELS == 100u64
     assert mudae_crop.core.EXPORT_SIDE_LIMIT == 4096u32
     assert mudae_crop.core.EXPORT_SIDE_LIMIT == mudae_crop.core.MAX_EXPORT_SIDE
-
-    assert mudae_crop.core.check_source_bytes(0u64).is_none()
-    assert mudae_crop.core.check_source_bytes(30u64 * 1024u64 * 1024u64).is_none()
-    assert check_is(
-        mudae_crop.core.check_source_bytes(30u64 * 1024u64 * 1024u64 + 1u64),
-        .SourceTooLarge,
-    )
-    assert check_is(
-        mudae_crop.core.check_source_bytes(std.u64.MAX),
-        .SourceTooLarge,
-    )
 
     assert mudae_crop.core.check_export_side(1u32, 1u32).is_none()
     assert mudae_crop.core.check_export_side(4096u32, 4096u32).is_none()
@@ -42,23 +30,5 @@ test "limits declare the spec ceilings and accept the exact boundary" {
     assert check_is(
         mudae_crop.core.check_source_pixels(std.u32.MAX, std.u32.MAX),
         .SourceTooManyPixels,
-    )
-}
-
-test "check_source reports the first violated ceiling with its own code" {
-    assert mudae_crop.core.check_source(1024u64, 100u32, 100u32).is_none()
-    assert mudae_crop.core.check_source(30u64 * 1024u64 * 1024u64, 10000u32, 10000u32).is_none()
-    assert check_is(
-        mudae_crop.core.check_source(30u64 * 1024u64 * 1024u64 + 1u64, 10u32, 10u32),
-        .SourceTooLarge,
-    )
-    assert check_is(
-        mudae_crop.core.check_source(1024u64, 20000u32, 6000u32),
-        .SourceTooManyPixels,
-    )
-    // Acima dos dois, os bytes vêm primeiro.
-    assert check_is(
-        mudae_crop.core.check_source(30u64 * 1024u64 * 1024u64 + 1u64, 20000u32, 6000u32),
-        .SourceTooLarge,
     )
 }

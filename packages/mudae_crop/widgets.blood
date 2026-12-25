@@ -1,0 +1,648 @@
+/// Peças visuais do app (rodada 5 da #84): ícones vetoriais próprios, um
+/// único vocabulário de botões (cinco tons), interruptor, segmentado,
+/// slider e a luz ambiente do palco.
+///
+/// A regra que organiza tudo: **um** botão claro por tela (`Primary`, o que
+/// conclui o trabalho); seleção é violeta discreto (`Selected`, o token
+/// `focus` da spec §12); o resto recua (`Soft`/`Ghost`). A fonte do sistema
+/// não tem os glifos de ferramenta, então os ícones são traços de canvas
+/// numa grade de 16 pt — nunca caracteres que viram quadradinho.
+///
+/// Todo ícone acompanha um botão de verdade (`button_box`) com o nome
+/// completo no rótulo, só que em tinta transparente: o leitor de tela, o Tab
+/// e os testes continuam enxergando um botão com nome. A caixa que junta os
+/// dois tem a chave `<nome>-box`.
+namespace mudae_crop.app
+
+/// Os ícones do app. Cada um é desenhado por `paint_icon`.
+@derive(Copy, Eq)
+pub enum Icon {
+    Folder
+    Undo
+    Redo
+    Fit
+    Clock
+    Help
+    Tune
+    Crop
+    Rotate
+    Dropper
+    Minus
+    Plus
+    Expand
+    Reorder
+    Left
+    Right
+    Close
+    Check
+    Play
+    Pause
+    Grid
+    Lock
+    Unlock
+    Copy
+    Download
+    Send
+    Swap
+    Layers
+    Chevron
+    ScaleCover
+    ScaleContain
+    ScaleWidth
+    ScaleHeight
+}
+
+/// Os tons de botão: quanto cada um chama atenção.
+@derive(Copy, Eq)
+pub enum Tone {
+    Primary
+    Selected
+    Soft
+    Ghost
+    Off
+}
+
+priv fn icon_line(mut c: ui.canvas.Ctx, ox: f32, oy: f32, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(ox + x0, oy + y0), ui.canvas.Pt.new(ox + x1, oy + y1), st)
+}
+
+priv fn icon_arc(mut c: ui.canvas.Ctx, ox: f32, oy: f32, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.arc(mut c, ui.canvas.Pt.new(ox + cx, oy + cy), r, a0, a1, st)
+}
+
+priv fn icon_rect(mut c: ui.canvas.Ctx, ox: f32, oy: f32, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    icon_line(mut c, ox, oy, x0, y0, x1, y0, ink)
+    icon_line(mut c, ox, oy, x1, y0, x1, y1, ink)
+    icon_line(mut c, ox, oy, x1, y1, x0, y1, ink)
+    icon_line(mut c, ox, oy, x0, y1, x0, y0, ink)
+}
+
+/// Desenha um ícone de 16×16 com o canto em (`x`, `y`).
+pub fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, x: f32, y: f32, ink: ui.Color) {
+    match icon {
+        .Folder => {
+            icon_line(mut c, x, y, 2.0, 13.0, 2.0, 3.5, ink)
+            icon_line(mut c, x, y, 2.0, 3.5, 6.0, 3.5, ink)
+            icon_line(mut c, x, y, 6.0, 3.5, 7.5, 5.5, ink)
+            icon_line(mut c, x, y, 7.5, 5.5, 14.0, 5.5, ink)
+            icon_line(mut c, x, y, 14.0, 5.5, 14.0, 13.0, ink)
+            icon_line(mut c, x, y, 14.0, 13.0, 2.0, 13.0, ink)
+        },
+        .Undo => {
+            icon_line(mut c, x, y, 3.0, 6.0, 10.0, 6.0, ink)
+            icon_line(mut c, x, y, 3.0, 6.0, 6.0, 3.0, ink)
+            icon_line(mut c, x, y, 3.0, 6.0, 6.0, 9.0, ink)
+            icon_arc(mut c, x, y, 10.0, 9.5, 3.5, -1.5708, 1.5708, ink)
+            icon_line(mut c, x, y, 10.0, 13.0, 6.5, 13.0, ink)
+        },
+        .Redo => {
+            icon_line(mut c, x, y, 13.0, 6.0, 6.0, 6.0, ink)
+            icon_line(mut c, x, y, 13.0, 6.0, 10.0, 3.0, ink)
+            icon_line(mut c, x, y, 13.0, 6.0, 10.0, 9.0, ink)
+            icon_arc(mut c, x, y, 6.0, 9.5, 3.5, 1.5708, 4.7124, ink)
+            icon_line(mut c, x, y, 6.0, 13.0, 9.5, 13.0, ink)
+        },
+        .Fit => {
+            icon_line(mut c, x, y, 2.5, 5.5, 2.5, 2.5, ink)
+            icon_line(mut c, x, y, 2.5, 2.5, 5.5, 2.5, ink)
+            icon_line(mut c, x, y, 10.5, 2.5, 13.5, 2.5, ink)
+            icon_line(mut c, x, y, 13.5, 2.5, 13.5, 5.5, ink)
+            icon_line(mut c, x, y, 13.5, 10.5, 13.5, 13.5, ink)
+            icon_line(mut c, x, y, 13.5, 13.5, 10.5, 13.5, ink)
+            icon_line(mut c, x, y, 5.5, 13.5, 2.5, 13.5, ink)
+            icon_line(mut c, x, y, 2.5, 13.5, 2.5, 10.5, ink)
+        },
+        .Clock => {
+            icon_arc(mut c, x, y, 8.0, 8.0, 6.0, 0.0, 6.2832, ink)
+            icon_line(mut c, x, y, 8.0, 4.5, 8.0, 8.0, ink)
+            icon_line(mut c, x, y, 8.0, 8.0, 10.5, 9.5, ink)
+        },
+        .Help => {
+            icon_arc(mut c, x, y, 8.0, 5.8, 2.8, -3.0, 1.0, ink)
+            icon_line(mut c, x, y, 9.4, 8.2, 8.0, 9.6, ink)
+            icon_line(mut c, x, y, 8.0, 9.6, 8.0, 10.4, ink)
+            icon_line(mut c, x, y, 8.0, 13.2, 8.0, 13.3, ink)
+        },
+        .Tune => {
+            icon_line(mut c, x, y, 2.0, 5.0, 8.0, 5.0, ink)
+            icon_line(mut c, x, y, 12.0, 5.0, 14.0, 5.0, ink)
+            icon_arc(mut c, x, y, 10.0, 5.0, 2.0, 0.0, 6.2832, ink)
+            icon_line(mut c, x, y, 2.0, 11.0, 4.0, 11.0, ink)
+            icon_line(mut c, x, y, 8.0, 11.0, 14.0, 11.0, ink)
+            icon_arc(mut c, x, y, 6.0, 11.0, 2.0, 0.0, 6.2832, ink)
+        },
+        .Crop => {
+            icon_line(mut c, x, y, 4.5, 1.5, 4.5, 11.5, ink)
+            icon_line(mut c, x, y, 4.5, 11.5, 14.5, 11.5, ink)
+            icon_line(mut c, x, y, 1.5, 4.5, 11.5, 4.5, ink)
+            icon_line(mut c, x, y, 11.5, 4.5, 11.5, 14.5, ink)
+        },
+        .Rotate => {
+            icon_arc(mut c, x, y, 8.0, 8.5, 5.0, -0.9, 3.9, ink)
+            icon_line(mut c, x, y, 11.1, 4.6, 11.1, 1.6, ink)
+            icon_line(mut c, x, y, 11.1, 4.6, 8.1, 4.6, ink)
+        },
+        .Dropper => {
+            icon_line(mut c, x, y, 2.5, 13.5, 3.5, 10.5, ink)
+            icon_line(mut c, x, y, 3.5, 10.5, 8.5, 5.5, ink)
+            icon_line(mut c, x, y, 2.5, 13.5, 5.5, 12.5, ink)
+            icon_line(mut c, x, y, 5.5, 12.5, 10.5, 7.5, ink)
+            icon_line(mut c, x, y, 7.2, 4.2, 11.8, 8.8, ink)
+            icon_line(mut c, x, y, 10.0, 6.0, 12.6, 3.4, ink)
+        },
+        .Minus => icon_line(mut c, x, y, 3.5, 8.0, 12.5, 8.0, ink),
+        .Plus => {
+            icon_line(mut c, x, y, 3.5, 8.0, 12.5, 8.0, ink)
+            icon_line(mut c, x, y, 8.0, 3.5, 8.0, 12.5, ink)
+        },
+        .Expand => {
+            icon_line(mut c, x, y, 9.5, 2.5, 13.5, 2.5, ink)
+            icon_line(mut c, x, y, 13.5, 2.5, 13.5, 6.5, ink)
+            icon_line(mut c, x, y, 13.5, 2.5, 9.0, 7.0, ink)
+            icon_line(mut c, x, y, 6.5, 13.5, 2.5, 13.5, ink)
+            icon_line(mut c, x, y, 2.5, 13.5, 2.5, 9.5, ink)
+            icon_line(mut c, x, y, 2.5, 13.5, 7.0, 9.0, ink)
+        },
+        .Reorder => {
+            icon_line(mut c, x, y, 2.0, 5.0, 13.0, 5.0, ink)
+            icon_line(mut c, x, y, 13.0, 5.0, 10.5, 2.5, ink)
+            icon_line(mut c, x, y, 14.0, 11.0, 3.0, 11.0, ink)
+            icon_line(mut c, x, y, 3.0, 11.0, 5.5, 13.5, ink)
+        },
+        .Left => {
+            icon_line(mut c, x, y, 10.0, 3.5, 5.5, 8.0, ink)
+            icon_line(mut c, x, y, 5.5, 8.0, 10.0, 12.5, ink)
+        },
+        .Right => {
+            icon_line(mut c, x, y, 6.0, 3.5, 10.5, 8.0, ink)
+            icon_line(mut c, x, y, 10.5, 8.0, 6.0, 12.5, ink)
+        },
+        .Close => {
+            icon_line(mut c, x, y, 4.5, 4.5, 11.5, 11.5, ink)
+            icon_line(mut c, x, y, 11.5, 4.5, 4.5, 11.5, ink)
+        },
+        .Check => {
+            icon_line(mut c, x, y, 3.0, 8.5, 6.5, 12.0, ink)
+            icon_line(mut c, x, y, 6.5, 12.0, 13.0, 4.5, ink)
+        },
+        .Play => {
+            let a = ui.canvas.Pt.new(x + 5.0, y + 3.0)
+            let b = ui.canvas.Pt.new(x + 13.0, y + 8.0)
+            let d = ui.canvas.Pt.new(x + 5.0, y + 13.0)
+            ui.canvas.Ctx.tri_solid(mut c, a, b, d, ink, 0u32)
+        },
+        .Pause => {
+            stroke_line(mut c, x + 5.5, y + 3.5, x + 5.5, y + 12.5, 2.5, ink)
+            stroke_line(mut c, x + 10.5, y + 3.5, x + 10.5, y + 12.5, 2.5, ink)
+        },
+        .Grid => {
+            icon_rect(mut c, x, y, 2.5, 2.5, 6.5, 6.5, ink)
+            icon_rect(mut c, x, y, 9.5, 2.5, 13.5, 6.5, ink)
+            icon_rect(mut c, x, y, 2.5, 9.5, 6.5, 13.5, ink)
+            icon_rect(mut c, x, y, 9.5, 9.5, 13.5, 13.5, ink)
+        },
+        .Lock => {
+            icon_rect(mut c, x, y, 3.5, 7.5, 12.5, 13.5, ink)
+            icon_arc(mut c, x, y, 8.0, 5.5, 2.8, 3.1416, 6.2832, ink)
+            icon_line(mut c, x, y, 5.2, 5.5, 5.2, 7.5, ink)
+            icon_line(mut c, x, y, 10.8, 5.5, 10.8, 7.5, ink)
+        },
+        .Unlock => {
+            icon_rect(mut c, x, y, 3.5, 7.5, 12.5, 13.5, ink)
+            icon_arc(mut c, x, y, 8.0, 4.8, 2.8, 3.1416, 6.0, ink)
+            icon_line(mut c, x, y, 5.2, 4.8, 5.2, 7.5, ink)
+        },
+        .Copy => {
+            icon_rect(mut c, x, y, 5.5, 5.5, 13.5, 13.5, ink)
+            icon_line(mut c, x, y, 2.5, 10.5, 2.5, 2.5, ink)
+            icon_line(mut c, x, y, 2.5, 2.5, 10.5, 2.5, ink)
+        },
+        .Download => {
+            icon_line(mut c, x, y, 8.0, 2.5, 8.0, 10.0, ink)
+            icon_line(mut c, x, y, 4.8, 7.0, 8.0, 10.2, ink)
+            icon_line(mut c, x, y, 11.2, 7.0, 8.0, 10.2, ink)
+            icon_line(mut c, x, y, 3.0, 13.5, 13.0, 13.5, ink)
+        },
+        .Send => {
+            icon_line(mut c, x, y, 8.0, 10.5, 8.0, 2.8, ink)
+            icon_line(mut c, x, y, 4.8, 6.0, 8.0, 2.8, ink)
+            icon_line(mut c, x, y, 11.2, 6.0, 8.0, 2.8, ink)
+            icon_line(mut c, x, y, 3.0, 10.5, 3.0, 13.5, ink)
+            icon_line(mut c, x, y, 3.0, 13.5, 13.0, 13.5, ink)
+            icon_line(mut c, x, y, 13.0, 13.5, 13.0, 10.5, ink)
+        },
+        .Swap => {
+            icon_rect(mut c, x, y, 2.0, 2.0, 7.0, 10.0, ink)
+            icon_line(mut c, x, y, 9.5, 9.0, 14.0, 9.0, ink)
+            icon_line(mut c, x, y, 14.0, 9.0, 14.0, 14.0, ink)
+            icon_line(mut c, x, y, 14.0, 14.0, 5.5, 14.0, ink)
+            icon_line(mut c, x, y, 5.5, 14.0, 5.5, 12.5, ink)
+        },
+        .Layers => {
+            icon_line(mut c, x, y, 8.0, 2.0, 14.0, 5.5, ink)
+            icon_line(mut c, x, y, 14.0, 5.5, 8.0, 9.0, ink)
+            icon_line(mut c, x, y, 8.0, 9.0, 2.0, 5.5, ink)
+            icon_line(mut c, x, y, 2.0, 5.5, 8.0, 2.0, ink)
+            icon_line(mut c, x, y, 2.0, 10.0, 8.0, 13.5, ink)
+            icon_line(mut c, x, y, 8.0, 13.5, 14.0, 10.0, ink)
+        },
+        .Chevron => {
+            icon_line(mut c, x, y, 4.5, 6.5, 8.0, 10.0, ink)
+            icon_line(mut c, x, y, 8.0, 10.0, 11.5, 6.5, ink)
+        },
+        // Encaixe: a moldura (cantos) e a origem (retângulo) dentro ou fora.
+        .ScaleCover => {
+            icon_rect(mut c, x, y, 5.0, 3.0, 11.0, 13.0, ink)
+            fill_rect(mut c, x + 1.0, y + 5.0, 14.0, 6.0, ui.Color.with_alpha(ink, 0.35))
+        },
+        .ScaleContain => {
+            icon_rect(mut c, x, y, 3.5, 2.0, 12.5, 14.0, ink)
+            fill_rect(mut c, x + 4.5, y + 5.5, 7.0, 5.0, ui.Color.with_alpha(ink, 0.45))
+        },
+        .ScaleWidth => {
+            icon_line(mut c, x, y, 2.0, 3.0, 2.0, 13.0, ink)
+            icon_line(mut c, x, y, 14.0, 3.0, 14.0, 13.0, ink)
+            icon_line(mut c, x, y, 4.5, 8.0, 11.5, 8.0, ink)
+            icon_line(mut c, x, y, 4.5, 8.0, 6.5, 6.0, ink)
+            icon_line(mut c, x, y, 4.5, 8.0, 6.5, 10.0, ink)
+            icon_line(mut c, x, y, 11.5, 8.0, 9.5, 6.0, ink)
+            icon_line(mut c, x, y, 11.5, 8.0, 9.5, 10.0, ink)
+        },
+        .ScaleHeight => {
+            icon_line(mut c, x, y, 3.0, 2.0, 13.0, 2.0, ink)
+            icon_line(mut c, x, y, 3.0, 14.0, 13.0, 14.0, ink)
+            icon_line(mut c, x, y, 8.0, 4.5, 8.0, 11.5, ink)
+            icon_line(mut c, x, y, 8.0, 4.5, 6.0, 6.5, ink)
+            icon_line(mut c, x, y, 8.0, 4.5, 10.0, 6.5, ink)
+            icon_line(mut c, x, y, 8.0, 11.5, 6.0, 9.5, ink)
+            icon_line(mut c, x, y, 8.0, 11.5, 10.0, 9.5, ink)
+        },
+    }
+}
+
+/// A tinta de texto e ícone de cada tom.
+pub fn tone_ink(tone: Tone) -> ui.Color {
+    match tone {
+        .Primary => mudae_crop.theme.accent_ink(),
+        .Selected => mudae_crop.theme.text(),
+        .Soft => mudae_crop.theme.text(),
+        .Ghost => mudae_crop.theme.text_dim(),
+        .Off => mudae_crop.theme.line_control(),
+    }
+}
+
+/// Fundo de seleção: violeta de foco dissolvido no painel.
+pub fn selected_bg() -> ui.Color {
+    ui.Color.over_srgb(mudae_crop.theme.raised(), mudae_crop.theme.focus(), 0.20)
+}
+
+/// O estilo de botão do app inteiro. `hidden` deixa o rótulo transparente
+/// (o ícone desenha por cima, o nome fica para o leitor de tela).
+pub fn tone_style(mut v: ui.View<Msg>, tone: Tone, align: ui.TextAlign, pad_l: f32, pad_r: f32, hidden: bool) -> ui.StyleId {
+    let base = mudae_crop.theme.panel()
+    let raised = mudae_crop.theme.raised()
+    let white = mudae_crop.theme.text()
+    let (bg, hover, pressed) = match tone {
+        .Primary => {
+            let a = mudae_crop.theme.accent()
+            let k = mudae_crop.theme.accent_ink()
+            (a, ui.Color.over_srgb(a, k, 0.10), ui.Color.over_srgb(a, k, 0.20))
+        },
+        .Selected => {
+            let a = selected_bg()
+            (a, ui.Color.over_srgb(a, white, 0.05), ui.Color.over_srgb(a, white, 0.10))
+        },
+        .Soft => (raised, ui.Color.over_srgb(raised, white, 0.08), ui.Color.over_srgb(raised, white, 0.14)),
+        .Ghost => (ui.Color.clear(), ui.Color.over_srgb(base, white, 0.08), ui.Color.over_srgb(base, white, 0.14)),
+        .Off => (ui.Color.clear(), ui.Color.clear(), ui.Color.clear()),
+    }
+    let ink = if hidden { ui.Color.clear() } else { tone_ink(tone) }
+    let hot = if hidden || tone is .Off { ink } else if tone is .Primary { ink } else { white }
+    v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, align)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(ink)
+        hover_color: .Some(hot)
+        pressed_color: .Some(hot)
+        border_w: if tone is .Selected { 1.0 } else { 0.0 }
+        border: if tone is .Selected { .Some(ui.Color.over_srgb(raised, mudae_crop.theme.focus(), 0.55)) } else { .None }
+        radius: mudae_crop.theme.RADIUS_CONTROL
+        // Uma linha só, centrada pela altura das maiúsculas: sem isto o
+        // motor quebra o rótulo no topo de todo botão alto.
+        text_trim: .Cap
+        pad: ui.Insets { left: pad_l, top: 0.0, right: pad_r, bottom: 0.0 }
+        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    })
+}
+
+/// Texto solto: tamanho, tinta e alinhamento.
+pub fn text_style(mut v: ui.View<Msg>, size: f32, ink: ui.Color, align: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(size, ui.FACE_REGULAR, align)
+        color: .Some(ink)
+    })
+}
+
+/// Botão só de ícone, com o nome completo para teclado e leitor de tela.
+pub fn icon_button(mut v: ui.View<Msg>, key: str, icon: Icon, name: str, w: f32, h: f32, tone: Tone, move msg: Msg) {
+    let st = tone_style(mut v, tone, .Center, 0.0, 0.0, true)
+    let ink = tone_ink(tone)
+    v.stack("$key-box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box(key, name, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        if tone is .Off { v.describe(ui.DISABLED, "") }
+        v.canvas_static("$key-icon", ui.Size { w, h }, |mut c| {
+            paint_icon(mut c, icon, (w - 16.0) * 0.5, (h - 16.0) * 0.5, ink)
+        })
+        v.decorative()
+    }
+}
+
+/// Botão de ícone + texto. `w` `Hug` acompanha o texto; `Fill` ocupa a linha.
+pub fn label_button(mut v: ui.View<Msg>, key: str, icon: Icon, label: str, w: ui.Sizing, h: f32, tone: Tone, move msg: Msg) {
+    let st = tone_style(mut v, tone, .Left, 34.0, 12.0, false)
+    let ink = tone_ink(tone)
+    v.stack("$key-box", ui.Box { w, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+        if tone is .Off { v.describe(ui.DISABLED, "") }
+        v.canvas_static("$key-icon", ui.Size { w: 34.0, h }, |mut c| {
+            paint_icon(mut c, icon, 10.0, (h - 16.0) * 0.5, ink)
+        })
+        v.decorative()
+    }
+}
+
+/// Texto dentro de uma cápsula com fundo: teclas, selos e balões. O nó de
+/// texto não pinta fundo, então quem pinta é a caixa `<nome>-pill`.
+pub fn pill_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, ink: ui.Color, bg: ui.Color, line: ui.Color, pad_x: f32, pad_y: f32) {
+    let box_style = v.style(ui.Style { bg: .Some(bg), border_w: 1.0, border: .Some(line), radius: 6.0 })
+    let words = v.style(ui.Style { font: ui.Font.aligned(size, ui.FACE_MEDIUM, .Center), color: .Some(ink) })
+    v.row("$key-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(pad_x, pad_y), style: box_style }) { mut v =>
+        v.text(key, text, words)
+    }
+}
+
+/// Quebra o texto em linhas que cabem em `w` (o motor quebra sozinho, mas
+/// só alinha à esquerda) e desenha cada uma centrada.
+pub fn centered_lines(mut v: ui.View<Msg>, key: str, text: str, w: f32, font: ui.Font, ink: ui.Color) {
+    let words = v.style(ui.Style { font, color: .Some(ink) })
+    let lines: Vec<str> = []
+    let current: str = ""
+    for word in text.split(" ") {
+        let trial: str = if current.len() == 0u64 { "$word" } else { "$current $word" }
+        if current.len() > 0u64 && v.measure_text(trial, font) > w {
+            lines.push(current.clone())
+            current = "$word"
+        } else {
+            current = trial
+        }
+    }
+    if current.len() > 0u64 { lines.push(current) }
+    v.col("$key-lines", ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+        for i in 0..lines.len() {
+            v.text(if i == 0u64 { key } else { "$key-$i" }, lines[i].clone(), words)
+        }
+    }
+}
+
+/// Título de seção do painel, com um valor opcional à direita.
+pub fn section_head(mut v: ui.View<Msg>, key: str, title: str, value: str) {
+    let title_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text_faint())
+    })
+    let value_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Right)
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+        v.text("$key-title", title, title_style)
+        if value.len() > 0u64 { v.text("$key-value", value, value_style) }
+    }
+}
+
+/// Espaço vertical entre grupos.
+pub fn group_gap(mut v: ui.View<Msg>, key: str, h: f32) {
+    v.spacer(key, .Fill, .Fixed { pt: h })
+}
+
+/// Pílula arredondada (dois discos e um miolo) para trilhos e botões.
+pub fn paint_pill(mut c: ui.canvas.Ctx, x: f32, cy: f32, w: f32, h: f32, ink: ui.Color) {
+    let r = h * 0.5
+    if !(w > h) { return }
+    let st = ui.canvas.StrokeStyle { width: h, ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x + r, cy), ui.canvas.Pt.new(x + w - r, cy), st)
+}
+
+/// Disco cheio.
+pub fn paint_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(cx - 0.05, cy), ui.canvas.Pt.new(cx + 0.05, cy), st)
+}
+
+/// Linha com interruptor: a linha inteira é o alvo do clique. A caixa tem a
+/// chave `row_key` e o botão, `key`.
+pub fn switch_row(mut v: ui.View<Msg>, row_key: str, key: str, label: str, on: bool, live: bool, w: f32, move msg: Msg) {
+    let h: f32 = 30.0
+    let st = tone_style(mut v, if live { Tone.Ghost } else { Tone.Off }, .Left, 8.0, 44.0, false)
+    v.stack(row_key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        v.describe_switch(on)
+        v.canvas_static("$key-knob", ui.Size { w, h }, |mut c| {
+            let tw: f32 = 28.0
+            let th: f32 = 16.0
+            let x = w - tw - 8.0
+            let track = if !live {
+                mudae_crop.theme.line()
+            } else if on {
+                mudae_crop.theme.focus()
+            } else {
+                mudae_crop.theme.line_control()
+            }
+            paint_pill(mut c, x, h * 0.5, tw, th, track)
+            let knob = if on && live { mudae_crop.theme.accent_ink() } else { mudae_crop.theme.panel() }
+            paint_disc(mut c, if on { x + tw - 8.0 } else { x + 8.0 }, h * 0.5, 5.5, knob)
+        })
+        v.decorative()
+    }
+}
+
+/// Trilho de slider com a parte cheia e o botão. `frac` em 0..1.
+pub fn paint_slider(mut c: ui.canvas.Ctx, w: f32, h: f32, frac: f32, live: bool) {
+    let mid = h * 0.5
+    let knob_r: f32 = 6.0
+    let span = w - knob_r * 2.0
+    let kx = knob_r + span * std.num.clamp<f32>(frac, 0.0, 1.0)
+    paint_pill(mut c, 0.0, mid, w, 4.0, mudae_crop.theme.line_control().with_alpha(if live { 0.55 } else { 0.25 }))
+    if live {
+        if frac > 0.0 { paint_pill(mut c, 0.0, mid, kx + 2.0, 4.0, mudae_crop.theme.focus()) }
+        paint_disc(mut c, kx, mid, knob_r, mudae_crop.theme.accent())
+    }
+}
+
+/// A miniatura da proporção: um retângulo na forma do card.
+pub fn paint_ratio_shape(mut c: ui.canvas.Ctx, ratio: f64, cx: f32, cy: f32, side: f32, ink: ui.Color) {
+    let w: f32 = if ratio >= 1.0 { side } else { (side.to_f64() * ratio).to_f32() }
+    let h: f32 = if ratio >= 1.0 { (side.to_f64() / ratio).to_f32() } else { side }
+    let x0 = cx - w * 0.5
+    let y0 = cy - h * 0.5
+    icon_rect(mut c, x0, y0, 0.0, 0.0, w, h, ink)
+}
+
+/// Croma simples (0..1) de um sRGB empacotado, para separar cor de cinza.
+priv fn rgb_chroma(rgb: mudae_crop.core.Rgb) -> f64 {
+    let r = rgb.r.to_f64()
+    let g = rgb.g.to_f64()
+    let b = rgb.b.to_f64()
+    let hi = std.num.max<f64>(r, std.num.max<f64>(g, b))
+    let lo = std.num.min<f64>(r, std.num.min<f64>(g, b))
+    (hi - lo) / 255.0
+}
+
+/// As cores que acendem o palco: até quatro tons vivos da paleta do card
+/// ativo, na ordem da paleta. Imagem em preto e branco não acende nada.
+pub fn glow_colors(colors: [mudae_crop.pixels.PaletteColor]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for color in colors {
+        if out.len() < 4u64 && rgb_chroma(color.rgb) >= 0.28 {
+            out.push((color.rgb.r.to_u32() << 16u32) | (color.rgb.g.to_u32() << 8u32) | color.rgb.b.to_u32())
+        }
+    }
+    out
+}
+
+/// A luz ambiente: a paleta do card vaza para o palco como a luz de uma
+/// mesa de luz, forte atrás dele e nula na borda. São anéis de triângulos
+/// com cor por vértice; nada anima, então o repouso segue sem quadros.
+pub fn paint_glow(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, colors: [u32]) {
+    if colors.is_empty() { return }
+    let segs: u64 = 36u64
+    let n = colors.len()
+    let i: u64 = 0u64
+    while i < segs {
+        let a0: f32 = i.to_f32() / segs.to_f32()
+        let a1: f32 = (i + 1u64).to_f32() / segs.to_f32()
+        let ink0 = glow_ink(colors, n, a0)
+        let ink1 = glow_ink(colors, n, a1)
+        let t0: f32 = a0 * 6.2831853
+        let t1: f32 = a1 * 6.2831853
+        let mid0 = ui.canvas.Pt.new(cx + std.f32.cos(t0) * rx * 0.5, cy + std.f32.sin(t0) * ry * 0.5)
+        let mid1 = ui.canvas.Pt.new(cx + std.f32.cos(t1) * rx * 0.5, cy + std.f32.sin(t1) * ry * 0.5)
+        let out0 = ui.canvas.Pt.new(cx + std.f32.cos(t0) * rx, cy + std.f32.sin(t0) * ry)
+        let out1 = ui.canvas.Pt.new(cx + std.f32.cos(t1) * rx, cy + std.f32.sin(t1) * ry)
+        let core = ui.canvas.Pt.new(cx, cy)
+        let strong0 = ui.Color.from_rgb(ink0, 0.17)
+        let strong1 = ui.Color.from_rgb(ink1, 0.17)
+        let none = ui.Color.clear()
+        ui.canvas.Ctx.tri(mut c, core, mid0, mid1, strong0, strong0, strong1, 0u32)
+        ui.canvas.Ctx.tri(mut c, mid0, out0, out1, strong0, none, none, 0u32)
+        ui.canvas.Ctx.tri(mut c, mid0, out1, mid1, strong0, none, strong1, 0u32)
+        i += 1u64
+    }
+}
+
+/// A cor da luz no ângulo `t` (0..1): passeia pelas cores sem emenda.
+priv fn glow_ink(colors: [u32], n: u64, t: f32) -> u32 {
+    let pos: f32 = t * n.to_f32()
+    let base: u64 = pos.to_u64()
+    let frac: f32 = pos - base.to_f32()
+    let a = colors[base % n]
+    let b = colors[(base + 1u64) % n]
+    let r = mix_channel(a >> 16u32, b >> 16u32, frac)
+    let g = mix_channel(a >> 8u32, b >> 8u32, frac)
+    let bl = mix_channel(a, b, frac)
+    (r << 16u32) | (g << 8u32) | bl
+}
+
+priv fn mix_channel(a: u32, b: u32, t: f32) -> u32 {
+    let x = (a & 0xffu32).to_f32()
+    let y = (b & 0xffu32).to_f32()
+    std.num.clamp<f32>(x + (y - x) * t + 0.5, 0.0, 255.0).to_u32()
+}
+
+/// Os símbolos dos botões da janela, 10×10 com traço de 1 pt.
+/// 0 minimizar, 1 maximizar, 2 restaurar, 3 fechar.
+pub fn paint_caption(mut c: ui.canvas.Ctx, glyph: u8, x: f32, y: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_ROUND }
+    let pts: Vec<(f32, f32, f32, f32)> = match glyph {
+        0u8 => [(0.5, 5.5, 9.5, 5.5)],
+        1u8 => [(0.5, 0.5, 9.5, 0.5), (9.5, 0.5, 9.5, 9.5), (9.5, 9.5, 0.5, 9.5), (0.5, 9.5, 0.5, 0.5)],
+        2u8 => [
+            (0.5, 2.5, 7.5, 2.5), (7.5, 2.5, 7.5, 9.5), (7.5, 9.5, 0.5, 9.5), (0.5, 9.5, 0.5, 2.5),
+            (2.5, 0.5, 9.5, 0.5), (9.5, 0.5, 9.5, 7.5),
+        ],
+        _ => [(0.5, 0.5, 9.5, 9.5), (9.5, 0.5, 0.5, 9.5)],
+    }
+    for (x0, y0, x1, y1) in pts {
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x + x0, y + y0), ui.canvas.Pt.new(x + x1, y + y1), st)
+    }
+}
+
+/// Cor de um degradê de cinco paradas em `t` (0..1).
+priv fn ramp(stops: [(f32, u32); 5], t: f32) -> ui.Color {
+    let i: u64 = 1u64
+    while i < 5u64 {
+        let (at, rgb) = stops[i]
+        if t <= at || i == 4u64 {
+            let (from, first) = stops[i - 1u64]
+            let k = ui.clamp01((t - from) / (at - from))
+            return ui.Color.over_srgb(ui.Color.from_rgb(first, 1.0), ui.Color.from_rgb(rgb, 1.0), k)
+        }
+        i += 1u64
+    }
+    ui.Color.from_rgb(stops[0u64].1, 1.0)
+}
+
+/// O logo do app original (`assets/icon.svg` da master), em vetor para ficar
+/// nítido em qualquer escala: quadrado arredondado com degradê na diagonal,
+/// borda lilás e os dois esquadros de corte.
+pub fn paint_logo(mut c: ui.canvas.Ctx, x: f32, y: f32, size: f32) {
+    let fill: [(f32, u32); 5] = [(0.0, 0x7c61a9u32), (0.125, 0x5d4b7bu32), (0.25, 0x302640u32), (0.5, 0x1a1521u32), (1.0, 0x0e0c13u32)]
+    let edge: [(f32, u32); 5] = [(0.0, 0xcdabf8u32), (0.25, 0xb089f0u32), (0.45, 0x8064bbu32), (0.75, 0x4c3577u32), (1.0, 0x3d2b63u32)]
+    let r: f32 = 0.21
+    // Contorno: nove pontos por canto.
+    let ring: Vec<(f32, f32)> = []
+    for corner in 0..4 {
+        let cx: f32 = if corner == 0 || corner == 3 { 1.0 - r } else { r }
+        let cy: f32 = if corner < 2 { 1.0 - r } else { r }
+        for step in 0..9 {
+            let a: f32 = (corner.to_f32() + step.to_f32() / 8.0) * 1.5707964
+            ring.push((cx + r * std.f32.cos(a), cy + r * std.f32.sin(a)))
+        }
+    }
+    let n: u64 = ring.len()
+    let mid = ui.canvas.Pt.new(x + size * 0.5, y + size * 0.5)
+    let mid_ink = ramp(fill, 0.5)
+    for i in 0..n {
+        let (ax, ay) = ring[i]
+        let (bx, by) = ring[(i + 1u64) % n]
+        let pa = ui.canvas.Pt.new(x + ax * size, y + ay * size)
+        let pb = ui.canvas.Pt.new(x + bx * size, y + by * size)
+        let hax = 0.5 + (ax - 0.5) * 0.5
+        let hay = 0.5 + (ay - 0.5) * 0.5
+        let hbx = 0.5 + (bx - 0.5) * 0.5
+        let hby = 0.5 + (by - 0.5) * 0.5
+        let ha = ui.canvas.Pt.new(x + hax * size, y + hay * size)
+        let hb = ui.canvas.Pt.new(x + hbx * size, y + hby * size)
+        let ia = ramp(fill, (ax + ay) * 0.5)
+        let ib = ramp(fill, (bx + by) * 0.5)
+        let ja = ramp(fill, (hax + hay) * 0.5)
+        let jb = ramp(fill, (hbx + hby) * 0.5)
+        ui.canvas.Ctx.tri(mut c, pa, pb, hb, ia, ib, jb, 0u32)
+        ui.canvas.Ctx.tri(mut c, pa, hb, ha, ia, jb, ja, 0u32)
+        ui.canvas.Ctx.tri(mut c, ha, hb, mid, ja, jb, mid_ink, 0u32)
+    }
+    for i in 0..n {
+        let (ax, ay) = ring[i]
+        let (bx, by) = ring[(i + 1u64) % n]
+        let ink = ramp(edge, (ax + ay + bx + by) * 0.25)
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x + ax * size, y + ay * size), ui.canvas.Pt.new(x + bx * size, y + by * size), st)
+    }
+    let mark = ui.canvas.StrokeStyle { width: size * 38.0 / 600.0, ink: ui.Color.from_rgb(0xeae0fcu32, 1.0), caps: ui.CAP_ROUND }
+    let legs: [(f32, f32, f32, f32); 4] = [(178.0, 122.5, 178.0, 404.5), (178.0, 404.5, 494.5, 404.5), (422.0, 481.5, 422.0, 195.5), (422.0, 195.5, 102.5, 195.5)]
+    let k = size / 600.0
+    for (x0, y0, x1, y1) in legs {
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x + x0 * k, y + y0 * k), ui.canvas.Pt.new(x + x1 * k, y + y1 * k), mark)
+    }
+}

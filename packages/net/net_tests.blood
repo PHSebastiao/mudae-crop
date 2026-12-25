@@ -11,8 +11,8 @@ test "net declara os métodos HTTP do esqueleto" {
     assert skeleton_ready()
 }
 
-test "tetos da spec: 30 MB e 5 redirects" {
-    assert MAX_BYTES == 31_457_280u64
+test "trava de 1 GB e 5 redirects" {
+    assert MAX_BYTES == 1_073_741_824u64
     assert MAX_REDIRECTS == 5u64
 }
 

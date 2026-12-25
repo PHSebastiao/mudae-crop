@@ -23,7 +23,7 @@ priv fn done_outcome(generation: u64) -> mudae_crop.app.ImportOutcome {
 
 priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
     match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             mudae_crop.app.Tile {
@@ -62,6 +62,9 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 source_pixels: [],
                 adjust: false,
                 eyedropper: false,
+                live_pixels: [],
+                live_frame: std.u32.MAX,
+                live_paused: false,
                 gesture: .None,
                 pointer_x: 0.0,
                 pointer_y: 0.0,

@@ -210,7 +210,7 @@ priv fn ja(key: Key) -> str {
         .DownloadHttpStatus => "{host} に対してサーバーが {status} を返しました。",
         .DownloadNotImageType => "リンク先が画像または動画ではありません（{type}）。PNG、JPG、GIF、WebP、MP4、MOV、WebM への直接リンクを使ってください。",
         .DownloadNotImageHost => "リンク {host} から認識できる画像または動画が返りませんでした。ファイルへの直接リンクを使ってください。",
-        .DownloadTooLarge => "ダウンロードが 30 MB を超えています。小さいファイルを使うか、先に GIF を最適化してください。",
+        .DownloadTooLarge => "ダウンロードが 1 GB を超えています。小さいファイルを使うか、先に GIF を最適化してください。",
         .DownloadCancelled => "ダウンロードを中止しました。",
         .DownloadUnreachable => "{host} に接続できませんでした。接続またはリンクを確認してください。",
         .DownloadFailedHost => "{host} のリンクをダウンロードできませんでした。{detail}",
@@ -624,7 +624,6 @@ priv fn ja(key: Key) -> str {
         .TourBorderTitle => "枠線とパレット",
         .TourBorderBody => "枠線は画質補正のあと、最後に描かれます。パレットは画像そのものから取った色を提案します。",
         // --- limites e nomes (issue #41) ---
-        .LimitsSourceBytes => "ソースが 30 MB を超えています。小さいファイルを使ってください。",
         .LimitsExportSide => "書き出しが 1 辺 4096 px を超えています。サイズを小さくしてください。",
         .LimitsSourcePixels => "ソースが 100 メガピクセルを超えています。小さい画像を使ってください。",
         .LimitsNameNoFree => "このフォルダーに「{name}」で使える名前がありません。",
@@ -775,5 +774,18 @@ priv fn ja(key: Key) -> str {
         .UxGifSpeedLabel => "速度",
         .UxBadgeUploadFailed => "送信失敗",
         .UxWaifuGifNote => "waifu2x は GIF には適用されません",
+        .UxToolbarAdjust => "調整",
+        .UxActiveFailedHint => "選択中のブロックは失敗しました。準備済みのブロックを選択してください。",
+        .UxWaifuLabel => "waifu2x",
+        // --- original, balões e paleta na borda (rodada 5 da #84) ---
+        .UxRatioOriginal => "元の比率",
+        .UxTipHidden => "サイトでは宣伝せず、リンクで共有します。Image Chest の既定値です。",
+        .UxTipPublic => "誰でも見られます。Image Chest 上で見つかることがあります。",
+        .UxTipSecret => "Image Chest で最も公開範囲が狭い設定です。Mudae で使う前にリンクが開くか確認してください。",
+        .UxTipSensitive => "投稿をセンシティブ（NSFW）として設定します。",
+        .UxTipCredit => "投稿の説明欄に Mudae Crop へのリンクを入れます。",
+        .UxTipSamePost => "次のアップロードを新しい投稿ではなく、直前の投稿に追加します。",
+        .UxTipPalette => "クリックで枠線に使い、コードをコピー",
+        .UxBorderPicked => "枠線の色：{hex} · コピーしました",
     }
 }

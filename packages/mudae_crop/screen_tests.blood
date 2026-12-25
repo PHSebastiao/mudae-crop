@@ -1,0 +1,376 @@
+/// Testes das telas da rodada 5 da #84: slider de nitidez, linha do tempo
+/// arrastável, faixa de cores proporcional, luz ambiente, dock por modo,
+/// palco de um card só e o zoom do ponteiro. Tudo sem janela.
+namespace mudae_crop.screen_tests
+
+priv fn scr_ready(count: u64) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let i: u64 = 0u64
+    while i < count {
+        let gen = mudae_crop.app.begin_import_path(mut s, "/fotos/card-${i}.png")
+        assert mudae_crop.app.apply_import_outcome(mut s, scr_done(gen, .Png))
+        i += 1u64
+    }
+    s
+}
+
+priv fn scr_done(generation: u64, kind: mudae_crop.import.SourceKind) -> mudae_crop.app.ImportOutcome {
+    .Done {
+        generation,
+        kind,
+        src_w: 1000u32,
+        src_h: 1500u32,
+        preview_w: 4u32,
+        preview_h: 4u32,
+        pixels: Vec.filled(64u64, 9u8),
+        source_pixels: Vec.filled(64u64, 9u8),
+    }
+}
+
+priv fn scr_anim(mut s: mudae_crop.app.State, gen: u64, count: u32) {
+    let merged: Vec<mudae_crop.anim.MergedInfo> = []
+    for i in 0u32..count {
+        merged.push(mudae_crop.anim.MergedInfo { delay_ms: 100u32, source_start: i, source_count: 1u32 })
+    }
+    assert mudae_crop.app.apply_import_outcome(mut s, .AnimReady { generation: gen, merged, loop_count: .Some(0u32) })
+}
+
+priv fn scr_scene(s: mudae_crop.app.State, vw: f32, vh: f32) -> ui.Scene<mudae_crop.app.Msg> {
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, vw, vh)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    w
+}
+
+priv fn scr_send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn scr_rect(w: ui.Scene<mudae_crop.app.Msg>, id: ui.Id) -> ui.Rect {
+    match ui.Scene.rect_of(w, id) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        },
+    }
+}
+
+priv fn scr_drag(mut w: ui.Scene<mudae_crop.app.Msg>, mut s: mudae_crop.app.State, x0: f32, x1: f32, y: f32) {
+    w.input_with(mut s, .Move { x: x0, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Down { x: x0, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: (x0 + x1) * 0.5, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: x1, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: x1, y }, mudae_crop.app.draw, mudae_crop.app.on)
+}
+
+priv fn scr_doc(s: mudae_crop.app.State) -> mudae_crop.core.Doc {
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.doc.clone(),
+        .None => mudae_crop.core.Doc.default(),
+    }
+}
+
+priv fn scr_trim(s: mudae_crop.app.State) -> (u32, u32, u32) {
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => match tile.anim {
+            .Some(anim) => (anim.trim_start, anim.trim_end, anim.displayed_frame),
+            .None => (0u32, 0u32, 0u32),
+        },
+        .None => (0u32, 0u32, 0u32),
+    }
+}
+
+priv fn scr_stage() -> ui.Id { ui.key("root").child("root-body").child("stage-all").child("stage") }
+
+priv fn scr_tile(id: u64) -> ui.Id {
+    scr_stage().child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-$id")
+}
+
+test "slider da nitidez: arrastar até o fim dá 100 e o gesto é um passo só" {
+    let s = scr_ready(1u64)
+    let w = scr_scene(s, 1200.0, 800.0)
+    let steps = s.history.undo_len()
+    let bar = scr_rect(w, scr_stage().child("left-panel").child("left-sharp-row").child("left-sharp-slider"))
+    scr_drag(mut w, mut s, bar.x + 6.0, bar.x + bar.w + 40.0, bar.y + bar.h * 0.5)
+    assert scr_doc(s).sharpness == 100u8
+    assert s.history.undo_len() == steps + 1u64
+    scr_send(mut s, .UndoBoard)
+    assert scr_doc(s).sharpness == 0u8
+}
+
+test "linha do tempo: pegar a alça move o trecho, pegar o meio só leva a agulha" {
+    let s = scr_ready(1u64)
+    scr_anim(mut s, s.tiles[0u64].generation, 11u32)
+    // Alça do início até 30%.
+    scr_send(mut s, .TimelineDrag(.Start, 0.0, 0.02))
+    scr_send(mut s, .TimelineDrag(.Move, 0.3, 0.02))
+    scr_send(mut s, .TimelineDrag(.End, 0.3, 0.02))
+    assert mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+    let (a, b, at) = scr_trim(s)
+    assert a == 3u32 && b == 10u32 && at == 3u32
+    // Meio da trilha: o trecho não muda.
+    scr_send(mut s, .TimelineDrag(.Start, 0.6, 0.02))
+    assert mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+    let (a2, b2, at2) = scr_trim(s)
+    assert a2 == 3u32 && b2 == 10u32 && at2 == 6u32
+    scr_send(mut s, .TimelineDrag(.End, 0.6, 0.02))
+    let _ = mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+    // A alça do fim não passa da do início.
+    scr_send(mut s, .TimelineDrag(.Start, 1.0, 0.02))
+    scr_send(mut s, .TimelineDrag(.End, 0.0, 0.02))
+    assert mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+    let (a3, b3, _) = scr_trim(s)
+    assert a3 == 3u32 && b3 == 3u32
+    // Sem gesto em curso, nada pendente.
+    assert !mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+}
+
+test "linha do tempo: o arrasto chega pela tela" {
+    let s = scr_ready(1u64)
+    scr_anim(mut s, s.tiles[0u64].generation, 11u32)
+    let w = scr_scene(s, 1200.0, 800.0)
+    let bar = scr_rect(w, ui.key("root").child("root-body").child("timeline-fixed").child("timeline").child("timeline-main").child("timeline-bar"))
+    let span = bar.w - 16.0
+    scr_drag(mut w, mut s, bar.x + 8.0, bar.x + 8.0 + span * 0.5, bar.y + bar.h * 0.5)
+    assert mudae_crop.app.apply_timeline_request(mut s, 1000u64)
+    let (a, _, _) = scr_trim(s)
+    assert a == 5u32
+}
+
+test "faixa de cores: largura segue a participação, com piso clicável e soma exata" {
+    let shares: [f64; 4] = [0.0, 0.6, 0.3, 0.1]
+    let widths = mudae_crop.app.palette_widths(shares, 700.0, 3.0, 32.0)
+    assert widths.len() == 4u64
+    assert (widths[0u64] - 32.0).abs() < 0.01
+    assert widths[1u64] > widths[2u64] && widths[2u64] > widths[3u64] && widths[3u64] >= 32.0
+    let total: f32 = 9.0
+    for w in widths.view_of() { total += w }
+    assert (total - 700.0).abs() < 0.05
+    // Sem espaço para o piso, ninguém passa da faixa.
+    let tight = mudae_crop.app.palette_widths(shares, 69.0, 3.0, 32.0)
+    assert (tight[0u64] - 15.0).abs() < 0.01
+}
+
+test "luz ambiente: imagem sem cor não acende nada" {
+    let gray = mudae_crop.core.Rgb { r: 128u8, g: 128u8, b: 128u8 }
+    let red = mudae_crop.core.Rgb { r: 220u8, g: 30u8, b: 40u8 }
+    let role = mudae_crop.pixels.PaletteRole.White
+    let grays: [mudae_crop.pixels.PaletteColor; 1] = [mudae_crop.pixels.PaletteColor { rgb: gray, role, count: 10u64, share: 1.0 }]
+    let reds: [mudae_crop.pixels.PaletteColor; 1] = [mudae_crop.pixels.PaletteColor { rgb: red, role: mudae_crop.pixels.PaletteRole.Dominant, count: 10u64, share: 1.0 }]
+    assert mudae_crop.app.glow_colors(grays).is_empty()
+    assert !mudae_crop.app.glow_colors(reds).is_empty()
+}
+
+test "dock: cada modo mostra só o que serve nele" {
+    let s = scr_ready(2u64)
+    let w = scr_scene(s, 1200.0, 800.0)
+    assert ui.Scene.rect_of(w, mudae_crop.app.dock_button_id("tile-spotlight-btn")) is .Some(_)
+    assert ui.Scene.rect_of(w, mudae_crop.app.dock_button_id("tile-move-left-btn")) is .None
+    scr_send(mut s, .ToggleAdjust)
+    let adj = scr_scene(s, 1200.0, 800.0)
+    assert ui.Scene.rect_of(adj, mudae_crop.app.dock_button_id("tile-adjust-btn")) is .Some(_)
+    assert ui.Scene.rect_of(adj, mudae_crop.app.dock_button_id("tile-rotate-btn")) is .Some(_)
+    assert ui.Scene.rect_of(adj, mudae_crop.app.dock_button_id("tile-spotlight-btn")) is .None
+    scr_send(mut s, .ToggleAdjust)
+    scr_send(mut s, .ToggleReorderMode)
+    let reo = scr_scene(s, 1200.0, 800.0)
+    assert ui.Scene.rect_of(reo, mudae_crop.app.dock_button_id("tile-move-left-btn")) is .Some(_)
+    assert ui.Scene.rect_of(reo, mudae_crop.app.dock_button_id("tile-adjust-btn")) is .None
+}
+
+test "Ajustar com três cards: só o ativo, inteiro dentro do centro até na janela mínima" {
+    let sizes: [(f32, f32); 2] = [(1200.0, 800.0), (960.0, 640.0)]
+    for size in sizes {
+        let (vw, vh) = size
+        let s = scr_ready(3u64)
+        s.viewport_w = vw
+        s.viewport_h = vh
+        scr_send(mut s, .ToggleAdjust)
+        let w = scr_scene(s, vw, vh)
+        let center = scr_rect(w, scr_stage().child("stage-center").child("stage-stack"))
+        let stage = scr_rect(w, scr_tile(3u64).child("tile-adjust-stage"))
+        assert stage.x >= center.x && stage.x + stage.w <= center.x + center.w
+        assert stage.y >= center.y && stage.y + stage.h <= center.y + center.h
+        assert ui.Scene.rect_of(w, scr_tile(1u64)) is .None
+    }
+}
+
+test "Ajustar encolhido: a alça segue o ponteiro na janela mínima" {
+    let s = scr_ready(1u64)
+    s.viewport_w = 960.0
+    s.viewport_h = 640.0
+    scr_send(mut s, .ToggleAdjust)
+    assert mudae_crop.app.adjust_zoom(s) < 1.0
+    let w = scr_scene(s, 960.0, 640.0)
+    let stage = scr_rect(w, scr_tile(1u64).child("tile-adjust-stage"))
+    let before = scr_doc(s).crop.rect
+    // Canto SE do recorte na tela: a origem tem 1000×1500.
+    let k: f64 = stage.w.to_f64() / 1000.0
+    let x = stage.x + ((before.x + before.w) * k).to_f32()
+    let y = stage.y + ((before.y + before.h) * k).to_f32()
+    w.input_with(mut s, .Down { x: x - 2.0, y: y - 2.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: x - 62.0, y: y - 2.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: x - 62.0, y: y - 2.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    let after = scr_doc(s).crop.rect
+    assert after.w < before.w - 20.0
+}
+
+test "arrastar com três cards: o recorte anda exatamente o que o ponteiro andou" {
+    let s = scr_ready(3u64)
+    // Zoom no recorte para ter folga de arrasto.
+    scr_send(mut s, .ZoomIn)
+    scr_send(mut s, .ZoomIn)
+    scr_send(mut s, .ZoomIn)
+    let w = scr_scene(s, 1200.0, 800.0)
+    let stage = scr_rect(w, scr_tile(3u64).child("tile-stage-frame").child("tile-stage"))
+    assert stage.w < 270.0
+    let before = scr_doc(s).crop.rect
+    let x = stage.x + stage.w * 0.5
+    let y = stage.y + stage.h * 0.5
+    w.input_with(mut s, .Down { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Move { x: x + 10.0, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    w.input_with(mut s, .Up { x: x + 10.0, y }, mudae_crop.app.draw, mudae_crop.app.on)
+    let after = scr_doc(s).crop.rect
+    let expected: f64 = 10.0 * before.w / stage.w.to_f64()
+    assert ((before.x - after.x) - expected).abs() < 0.5
+}
+
+test "parada que termina depois não derruba o GIF ativo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let still = mudae_crop.app.begin_import_path(mut s, "/fotos/parada.png")
+    let gif = mudae_crop.app.begin_import_path(mut s, "/fotos/animado.gif")
+    assert mudae_crop.app.apply_import_outcome(mut s, scr_done(gif, .Gif))
+    scr_anim(mut s, gif, 4u32)
+    assert s.export_format is .Gif
+    assert mudae_crop.app.apply_import_outcome(mut s, scr_done(still, .Png))
+    assert s.export_format is .Gif
+}
+
+test "balão da barra de cima: nome e tecla do ícone sob o ponteiro" {
+    let s = scr_ready(1u64)
+    let w = scr_scene(s, 1200.0, 800.0)
+    let icon = scr_rect(w, mudae_crop.app.top_button_id("top-undo"))
+    w.input_with(mut s, .Move { x: icon.x + 10.0, y: icon.y + 10.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let tip = scr_rect(w, ui.key("root").child("top-tip-layer").child("top-tip-pill"))
+    assert (tip.x + tip.w - (icon.x + icon.w)).abs() < 1.0
+    assert tip.y >= icon.y + icon.h
+}
+
+test "grade de quadros aberta: os visíveis são pedidos antes da janela da reprodução" {
+    let s = scr_ready(1u64)
+    scr_anim(mut s, s.tiles[0u64].generation, 90u32)
+    mudae_crop.app.frames_grid_toggle(mut s)
+    assert s.grid.open
+    // Tocando, a agulha foge para longe do que a grade mostra.
+    let _ = mudae_crop.app.anim_advance(mut s, 0u64)
+    let _ = mudae_crop.app.anim_advance(mut s, 6000u64)
+    let (_, _, at) = scr_trim(s)
+    assert at >= 40u32
+    let n: u32 = 0u32
+    while n < 20u32 {
+        let next = mudae_crop.app.anim_next_request(mut s)
+        match next {
+            .Some(frame) => {
+                assert frame < 24u32
+                mudae_crop.app.anim_mark_pending(mut s, frame)
+                // Entrega na hora: a fila tem teto de pedidos em voo.
+                let generation = s.tiles[0u64].generation
+                assert mudae_crop.app.apply_import_outcome(mut s, .AnimFrame {
+                    generation, frame, rev: 0u64, full: false, preview_w: 4u32, preview_h: 4u32, pixels: Vec.filled(64u64, 1u8), raw: [],
+                })
+            },
+            .None => assert false,
+        }
+        n += 1u32
+    }
+}
+
+test "miniatura da grade cabe no teto de 128 triângulos do canvas" {
+    let cols: u64 = mudae_crop.frames_grid.THUMB_COLS.to_u64()
+    let rows: u64 = mudae_crop.frames_grid.THUMB_ROWS.to_u64()
+    // Fundo da célula (2) mais a malha.
+    assert 2u64 + (cols - 1u64) * (rows - 1u64) * 2u64 <= 128u64
+}
+
+test "lote com um arquivo ruim: o ativo passa para o pronto mais próximo, em qualquer ordem" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let a = mudae_crop.app.begin_import_path(mut s, "/fotos/a.png")
+    let b = mudae_crop.app.begin_import_path(mut s, "/fotos/b.png")
+    let bad = mudae_crop.app.begin_import_path(mut s, "/fotos/enorme.gif")
+    assert s.active == 2u64
+    // O ruim falha antes de alguém ficar pronto: não há para onde ir.
+    let failed = mudae_crop.app.ImportOutcome.Failed { generation: bad, error: .Corrupt, detail: "", link_error: .None }
+    assert mudae_crop.app.apply_import_outcome(mut s, move failed)
+    assert s.active == 2u64
+    assert mudae_crop.app.apply_import_outcome(mut s, scr_done(a, .Png))
+    assert s.active == 0u64
+    // Com um pronto ativo, os outros que terminam não roubam o lugar.
+    assert mudae_crop.app.apply_import_outcome(mut s, scr_done(b, .Png))
+    assert s.active == 0u64
+    assert s.tiles.len() == 3u64
+    assert mudae_crop.app.ready_count(s) == 2u64
+}
+
+test "barra integrada: os botões da janela só existem com a moldura do app e pedem ao sistema" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !s.window_chrome
+    assert s.window_cmd.is_none()
+    let _ = mudae_crop.app.on(mut s, .WindowCmd(.ToggleZoom), ui.Cmds.new())
+    assert s.window_cmd is .Some(.ToggleZoom)
+    let _ = mudae_crop.app.on(mut s, .WindowCmd(.Close), ui.Cmds.new())
+    assert s.window_cmd is .Some(.Close)
+}
+
+test "a marca acompanha a coluna de aparência e encolhe na janela estreita" {
+    assert mudae_crop.app.brand_width(1200.0) == mudae_crop.board.LEFT_W
+    assert mudae_crop.app.brand_width(960.0) < mudae_crop.board.LEFT_W
+}
+
+test "com um painel aberto a barra não arrasta a janela" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert !mudae_crop.app.overlay_open(s)
+    let _ = mudae_crop.app.on(mut s, .OpenSettings, ui.Cmds.new())
+    assert mudae_crop.app.overlay_open(s)
+}
+
+test "atalhos mostram um assunto por vez e abrem no que está em uso" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.on(mut s, .OpenShortcuts, ui.Cmds.new())
+    assert s.shortcuts_topic == 0u8
+    let _ = mudae_crop.app.on(mut s, .ShortcutsTopic(3u8), ui.Cmds.new())
+    assert s.shortcuts_topic == 3u8
+    let _ = mudae_crop.app.on(mut s, .CloseShortcuts, ui.Cmds.new())
+    let g = mudae_crop.app.begin_import_path(mut s, "/fotos/a.png")
+    assert mudae_crop.app.apply_import_outcome(mut s, scr_done(g, .Png))
+    let _ = mudae_crop.app.on(mut s, .OpenShortcuts, ui.Cmds.new())
+    assert s.shortcuts_topic == 1u8
+}
+
+test "Mesma publicação só aparece quando há a que se juntar" {
+    let s = scr_ready(1u64)
+    assert !mudae_crop.app.same_post_offered(s)
+    s.upload_session_post_id = "POST"
+    assert mudae_crop.app.same_post_offered(s)
+    assert mudae_crop.app.same_post_offered(scr_ready(2u64))
+}
+
+test "todo item com balão existe na tela com o id que o balão procura" {
+    let s = scr_ready(2u64)
+    let w = scr_scene(s, 1200.0, 800.0)
+    mudae_crop.app.sync_tip_rects(mut s, w)
+    assert s.tip_rects.len() >= mudae_crop.app.OUTPUT_TIPS
+    for i in 0..mudae_crop.app.OUTPUT_TIPS { assert s.tip_rects[i] is .Some(_) }
+}
+
+test "proporção original: a da imagem, girando junto com ela" {
+    let s = scr_ready(1u64)
+    s.tiles[0u64].src_w = 720u32
+    s.tiles[0u64].src_h = 864u32
+    assert mudae_crop.app.original_ratio(s) == .Some(.Custom { w: 5u32, h: 6u32 })
+    s.tiles[0u64].doc.crop.quarter_turns = 1u8
+    assert mudae_crop.app.original_ratio(s) == .Some(.Custom { w: 6u32, h: 5u32 })
+}

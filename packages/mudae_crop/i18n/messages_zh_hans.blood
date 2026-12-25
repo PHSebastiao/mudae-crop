@@ -210,7 +210,7 @@ priv fn zh_hans(key: Key) -> str {
         .DownloadHttpStatus => "服务器对 {host} 返回了 {status}。",
         .DownloadNotImageType => "该链接不是图片或视频（{type}）。请使用指向 PNG、JPG、GIF、WebP、MP4、MOV 或 WebM 的直接链接。",
         .DownloadNotImageHost => "链接 {host} 未返回可识别的图片或视频。请使用指向文件的直接链接。",
-        .DownloadTooLarge => "下载超过 30 MB。请使用更小的文件，或先优化 GIF。",
+        .DownloadTooLarge => "下载超过 1 GB。请使用更小的文件，或先优化 GIF。",
         .DownloadCancelled => "下载已取消。",
         .DownloadUnreachable => "无法连接到 {host}。请检查网络或链接。",
         .DownloadFailedHost => "无法下载来自 {host} 的链接。{detail}",
@@ -624,7 +624,6 @@ priv fn zh_hans(key: Key) -> str {
         .TourBorderTitle => "边框与调色板",
         .TourBorderBody => "边框最后绘制，位于增强之后。调色板会推荐从图片本身取出的颜色。",
         // --- limites e nomes (issue #41) ---
-        .LimitsSourceBytes => "源文件超过 30 MB。请使用更小的文件。",
         .LimitsExportSide => "导出尺寸有一边超过 4096 px。请减小尺寸。",
         .LimitsSourcePixels => "源文件超过 100 兆像素。请使用更小的图片。",
         .LimitsNameNoFree => "此文件夹中没有可用于 \"{name}\" 的名称。",
@@ -775,5 +774,18 @@ priv fn zh_hans(key: Key) -> str {
         .UxGifSpeedLabel => "速度",
         .UxBadgeUploadFailed => "发送失败",
         .UxWaifuGifNote => "waifu2x 不适用于 GIF",
+        .UxToolbarAdjust => "调整",
+        .UxActiveFailedHint => "当前块失败。请选择一个就绪的块。",
+        .UxWaifuLabel => "waifu2x",
+        // --- original, balões e paleta na borda (rodada 5 da #84) ---
+        .UxRatioOriginal => "原始比例",
+        .UxTipHidden => "通过链接分享，不在网站上推广。这是 Image Chest 的默认选项。",
+        .UxTipPublic => "对所有人开放：任何人都可能在 Image Chest 上看到。",
+        .UxTipSecret => "Image Chest 中最私密的选项。用于 Mudae 前请先确认链接可以打开。",
+        .UxTipSensitive => "将发布标记为敏感内容（NSFW）。",
+        .UxTipCredit => "在发布描述中加入 Mudae Crop 的链接。",
+        .UxTipSamePost => "下一次上传会加入上一次发布，而不是新建一个。",
+        .UxTipPalette => "点击用作边框颜色并复制代码",
+        .UxBorderPicked => "边框颜色：{hex} · 已复制",
     }
 }

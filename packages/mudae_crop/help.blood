@@ -240,6 +240,7 @@ pub fn token_status_text(s: State) -> str {
 
 /// Abre a lista de atalhos (`?`), fechando as Configurações.
 pub fn open_shortcuts(mut s: State) {
+    s.shortcuts_topic = shortcuts_topic_now(s)
     s.shortcuts_open = true
     s.settings_open = false
     s.history_open = false
@@ -391,14 +392,7 @@ priv fn help_panel_styles(mut v: ui.View<Msg>) -> (ui.StyleId, ui.StyleId, ui.St
         font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)
         color: .Some(mudae_crop.theme.text_faint())
     })
-    let btn_style = v.style(ui.Style {
-        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
-        bg: .Some(mudae_crop.theme.raised())
-        color: .Some(mudae_crop.theme.text())
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 6.0)
-        transition: .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
-    })
+    let btn_style = tone_style(mut v, .Soft, .Center, 12.0, 12.0, false)
     (section_style, body_style, meta_style, btn_style)
 }
 
@@ -408,87 +402,49 @@ priv fn help_panel_styles(mut v: ui.View<Msg>) -> (ui.StyleId, ui.StyleId, ui.St
 /// prévia), copiar, abrir, mostrar na pasta e limpar com confirmação.
 /// Sem janela nos testes: o desenho só lê o estado.
 pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
-    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
-    let panel_style = v.style(ui.Style {
-        bg: .Some(mudae_crop.theme.panel())
-    })
-    v.col("history-panel", ui.Box {
-        w: .Fill
-        h: .Hug
-        align: .Start
-        gap: 6.0
-        pad: ui.Insets.xy(12.0, 8.0)
-        style: panel_style
-    }) { mut v =>
-        v.row("history-head", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            justify: .SpaceBetween
-            gap: 8.0
-        }) { mut v =>
-            v.row("history-head-left", ui.Box {
-                w: .Hug
-                h: .Hug
-                align: .Center
-                gap: 8.0
-            }) { mut v =>
-                v.text("history-title", s.i18n.text(.ExportHistory), section_style)
-                v.text("history-hint", s.i18n.text(.ExportHistoryHint), meta_style)
-            }
-            v.button_box("history-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseHistory)
-        }
+    let (_, body_style, meta_style, btn_style) = help_panel_styles(mut v)
+    let inner: f32 = MODAL_W - 40.0
+    v.col("history-panel", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 8.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        overlay_head(mut v, "history-head", "history-title", "history-close", s.i18n.text(.ExportHistory), s.i18n.text(.CommonClose), .CloseHistory)
         let items: Vec<mudae_crop.core.OutputItem> = mudae_crop.core.OutputHistory.items(s.out_history.clone())
         if items.is_empty() {
-            v.text("history-empty", s.i18n.text(.ExportHistoryNone), body_style)
-            v.canvas_static("history-empty-spacer", ui.Size { w: 8.0, h: 110.0 }, |mut c| {
-                let _ = c
-            })
+            v.col("history-empty-box", ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.text("history-empty", s.i18n.text(.ExportHistoryNone), meta_style)
+            }
         } else {
-            let i: u64 = 0u64
-            while i < items.len() {
-                let item: mudae_crop.core.OutputItem = items[i].clone()
-                let tag: str = if item.kind is .Upload {
-                    s.i18n.text(.HistoryUploadTag).clone()
-                } else {
-                    s.i18n.text(.HistoryExportTag).clone()
+            let list_h: f32 = std.num.min<f32>(items.len().to_f32() * 52.0, 416.0)
+            v.scroll("history-list", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: list_h }, align: .Start, gap: 4.0 }) { mut v =>
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let item: mudae_crop.core.OutputItem = items[i].clone()
+                    let tag: str = if item.kind is .Upload { s.i18n.text(.HistoryUploadTag) } else { s.i18n.text(.HistoryExportTag) }
+                    let target: str = if item.link.len() > 0u64 { item.link.clone() } else { item.path.clone() }
+                    let preview: str = if item.thumb_path.len() > 0u64 { item.thumb_path.clone() } else { s.i18n.text(.HistoryNoPreview) }
+                    let has_link: Tone = if item.link.len() > 0u64 { .Ghost } else { .Off }
+                    let has_path: Tone = if item.path.len() > 0u64 { .Ghost } else { .Off }
+                    v.row("history-row-$i", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 48.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                        v.col("history-words-$i", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+                            v.text_box("history-label-$i", ellipsis_name("$tag · ${item.title}", 52u64), .Fill, .Hug, body_style)
+                            v.text_box("history-target-$i", ellipsis_name("$target · $preview", 60u64), .Fill, .Hug, meta_style)
+                        }
+                        icon_button(mut v, "history-copy-$i", .Copy, s.i18n.text(.HistoryCopyLink), 32.0, 32.0, has_link, .HistoryCopy(i))
+                        icon_button(mut v, "history-open-$i", .Expand, s.i18n.text(.HistoryOpenLink), 32.0, 32.0, has_link, .HistoryOpen(i))
+                        icon_button(mut v, "history-reveal-$i", .Folder, s.i18n.text(.HistoryReveal), 32.0, 32.0, has_path, .HistoryReveal(i))
+                    }
+                    i += 1u64
                 }
-                let target: str = if item.link.len() > 0u64 { item.link.clone() } else { item.path.clone() }
-                let preview: str = if item.thumb_path.len() > 0u64 {
-                    item.thumb_path.clone()
-                } else {
-                    s.i18n.text(.HistoryNoPreview).clone()
-                }
-                let label: str = "$tag · ${item.title} · $target · $preview".clone()
-                v.row("history-row-$i", ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    align: .Center
-                    gap: 8.0
-                }) { mut v =>
-                    v.text("history-label-$i", label.clone(), body_style)
-                    v.button_box("history-copy-$i", s.i18n.text(.HistoryCopyLink), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryCopy(i))
-                    v.button_box("history-open-$i", s.i18n.text(.HistoryOpenLink), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryOpen(i))
-                    v.button_box("history-reveal-$i", s.i18n.text(.HistoryReveal), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryReveal(i))
-                }
-                i += 1u64
             }
             if s.history_clear_confirm {
                 let ask: str = s.i18n.render(
                     mudae_crop.i18n.TextRef.new(.HistoryClearConfirm).uint("count", items.len()),
                 )
-                v.row("history-clear-row", ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    align: .Center
-                    gap: 8.0
-                }) { mut v =>
-                    v.text("history-clear-ask", ask.clone(), body_style)
-                    v.button_box("history-clear-yes", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearConfirm)
-                    v.button_box("history-clear-no", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearCancel)
+                v.row("history-clear-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text_box("history-clear-ask", ask, .Fill, .Hug, body_style)
+                    v.button_box("history-clear-no", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 32.0 }, btn_style, .HistoryClearCancel)
+                    v.button_box("history-clear-yes", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 32.0 }, btn_style, .HistoryClearConfirm)
                 }
             } else {
-                v.button_box("history-clear", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 28.0 }, btn_style, .HistoryClearAsk)
+                v.button_box("history-clear", s.i18n.text(.HistoryClear), .Hug, .Fixed { pt: 32.0 }, btn_style, .HistoryClearAsk)
             }
         }
     }
@@ -497,223 +453,162 @@ pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
 /// Painel de Configurações (Ctrl+`,`): idioma (os seis, ao vivo), movimento
 /// reduzido e o reabrir do tour. Fica abaixo do palco, como os painéis.
 pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
-    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
-    let panel_style = v.style(ui.Style {
-        bg: .Some(mudae_crop.theme.panel())
-    })
+    let (_, body_style, meta_style, btn_style) = help_panel_styles(mut v)
     let current = s.i18n.locale()
-    let on_word = s.i18n.text(.RailOn)
-    let off_word = s.i18n.text(.RailOff)
-    let motion_word = if s.reduced_motion { on_word } else { off_word }
-    let motion_label = s.i18n.text(.SettingsReducedMotionLabel)
-    v.col("settings-panel", ui.Box {
-        w: .Fill
-        h: .Hug
-        align: .Start
-        gap: 8.0
-        pad: ui.Insets.xy(12.0, 8.0)
-        style: panel_style
-    }) { mut v =>
-        v.row("settings-head", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            justify: .SpaceBetween
-            gap: 8.0
-        }) { mut v =>
-            v.text("settings-title", s.i18n.text(.SettingsTitle), section_style)
-            v.button_box("settings-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseSettings)
-        }
-        v.text("settings-language-title", s.i18n.text(.SettingsSectionLanguage), section_style)
-        v.row("settings-languages", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            gap: 8.0
-            pad: ui.Insets.xy(0.0, 4.0)
-        }) { mut v =>
+    let inner: f32 = MODAL_W - 40.0
+    let track = segment_track(mut v)
+    let token_field_style = field_box_style(mut v)
+    v.col("settings-panel", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 6.0, pad: ui.Insets.xy(20.0, 14.0) }) { mut v =>
+        overlay_head(mut v, "settings-head", "settings-title", "settings-close", s.i18n.text(.SettingsTitle), s.i18n.text(.CommonClose), .CloseSettings)
+        // Idioma: três por linha, cada um com o próprio nome.
+        section_head(mut v, "settings-language-title", s.i18n.text(.SettingsSectionLanguage), "")
+        v.col("settings-languages", ui.Box { w: .Fixed { pt: inner }, h: .Hug, align: .Start, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
             let locales = mudae_crop.i18n.Locale.all()
-            let i: u64 = 0u64
-            while i < locales.len() {
-                let loc = locales[i]
-                let name = mudae_crop.i18n.Locale.endonym(loc)
-                let label = if loc == current { "● $name" } else { name }
-                v.button_box("settings-lang-$i", label, .Hug, .Fixed { pt: 28.0 }, btn_style, .SetLanguage(loc))
-                i += 1u64
+            let row: u64 = 0u64
+            while row * 3u64 < locales.len() {
+                v.row("settings-languages-$row", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0 }) { mut v =>
+                    let col: u64 = 0u64
+                    while col < 3u64 && row * 3u64 + col < locales.len() {
+                        let i: u64 = row * 3u64 + col
+                        let loc = locales[i]
+                        segment(mut v, "settings-lang-$i", mudae_crop.i18n.Locale.endonym(loc), loc == current, true, .SetLanguage(loc))
+                        col += 1u64
+                    }
+                }
+                row += 1u64
             }
         }
-        v.text("settings-motion-title", s.i18n.text(.SettingsReducedMotionLabel), section_style)
-        let motion_button = "$motion_label · $motion_word"
-        v.button_box("settings-motion-toggle", motion_button, .Hug, .Fixed { pt: 28.0 }, btn_style, .ReducedMotionToggle)
+        // Ao importar (O8): somar à prancheta ou começar outra.
+        section_head(mut v, "settings-import-title", s.i18n.text(.SettingsImportMode), "")
+        v.row("settings-import", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+            segment(mut v, "settings-import-append", s.i18n.text(.SettingsImportAppend), s.import_mode is .Append, true, .SetImportMode(mudae_crop.core.ImportMode.Append))
+            segment(mut v, "settings-import-replace", s.i18n.text(.SettingsImportReplace), s.import_mode is .Replace, true, .SetImportMode(mudae_crop.core.ImportMode.Replace))
+        }
+        group_gap(mut v, "settings-gap-1", 2.0)
+        switch_row(mut v, "settings-motion-row", "settings-motion-toggle", s.i18n.text(.SettingsReducedMotionLabel), s.reduced_motion, true, inner, .ReducedMotionToggle)
         v.text_box("settings-motion-hint", s.i18n.text(.SettingsReducedMotionHint), .Fill, .Hug, meta_style)
+        group_gap(mut v, "settings-gap-2", 2.0)
         // Token do Image Chest (issue #84): colar, salvar e limpar pelo
         // cofre do sistema; o campo nunca mostra o valor salvo.
-        v.text("settings-token-title", s.i18n.text(.SettingsSectionImageChest), section_style)
-        let token_field_style = v.style(ui.Style {
-            font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
-            bg: .Some(mudae_crop.theme.raised())
-            color: .Some(mudae_crop.theme.text())
-            radius: 6.0
-            pad: ui.Insets.xy(10.0, 6.0)
-        })
+        section_head(mut v, "settings-token-title", s.i18n.text(.SettingsSectionImageChest), "")
         v.field(
             "settings-token",
             s.i18n.text(.SettingsTokenLabel),
             s.token_text.clone(),
-            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: token_field_style },
+            ui.FieldSpec { w: .Fixed { pt: inner }, h: .Fixed { pt: 32.0 }, style: token_field_style },
             |move text: str| -> Msg { .TokenChanged(text) },
         )
         v.text_box("settings-token-placeholder", s.i18n.text(.SettingsTokenPlaceholder), .Fill, .Hug, meta_style)
-        v.row("settings-token-actions", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            gap: 8.0
-        }) { mut v =>
-            v.button_box("settings-token-save", s.i18n.text(.UxTokenSave), .Hug, .Fixed { pt: 28.0 }, btn_style, .TokenSave)
-            let token_clear_style = if s.token_present {
-                btn_style
-            } else {
-                v.style(ui.Style {
-                    font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
-                    bg: .Some(mudae_crop.theme.raised())
-                    hover_bg: .Some(mudae_crop.theme.raised())
-                    pressed_bg: .Some(mudae_crop.theme.raised())
-                    color: .Some(mudae_crop.theme.text_faint())
-                    hover_color: .Some(mudae_crop.theme.text_faint())
-                    pressed_color: .Some(mudae_crop.theme.text_faint())
-                    radius: 8.0
-                    pad: ui.Insets.xy(10.0, 6.0)
-                })
-            }
-            v.button_box("settings-token-clear", s.i18n.text(.SettingsClearToken), .Hug, .Fixed { pt: 28.0 }, token_clear_style, .TokenClear)
-            v.text("settings-token-status", token_status_text(s), body_style)
+        v.row("settings-token-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("settings-token-save", s.i18n.text(.UxTokenSave), .Hug, .Fixed { pt: 32.0 }, btn_style, .TokenSave)
+            let clear_style = if s.token_present { btn_style } else { tone_style(mut v, .Off, .Center, 12.0, 12.0, false) }
+            v.button_box("settings-token-clear", s.i18n.text(.SettingsClearToken), .Hug, .Fixed { pt: 32.0 }, clear_style, .TokenClear)
+            if !s.token_present { v.describe(ui.DISABLED, "") }
+            v.text_box("settings-token-status", token_status_text(s), .Fill, .Hug, body_style)
         }
         if s.token_plain_warning {
             v.text_box("settings-token-plain-warning", s.i18n.text(.SecretsPlainFileWarning), .Fill, .Hug, meta_style)
         }
-        v.button_box("settings-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
-        v.text("settings-updates-title", s.i18n.text(.SettingsUpdates), section_style)
-        v.text("settings-update-status", update_status_text(s), body_style)
-        v.row("settings-update-actions", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            gap: 8.0
-        }) { mut v =>
-            let check_label = s.i18n.text(.SettingsCheckUpdateTitle)
-            v.button_box("settings-check-update", check_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .CheckUpdate)
+        group_gap(mut v, "settings-gap-3", 2.0)
+        section_head(mut v, "settings-updates-title", s.i18n.text(.SettingsUpdates), "")
+        v.text_box("settings-update-status", update_status_text(s), .Fill, .Hug, body_style)
+        v.row("settings-update-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("settings-check-update", s.i18n.text(.SettingsCheckUpdateTitle), .Hug, .Fixed { pt: 32.0 }, btn_style, .CheckUpdate)
             match s.update_status {
-                .Available { version } => {
-                    let _ = version
-                    let open_label = s.i18n.text(.UpdateOpenReleasePage)
-                    v.button_box("settings-open-release", open_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenReleasePage)
-                    let skip_label = s.i18n.text(.UpdateSkipVersion)
-                    v.button_box("settings-skip-update", skip_label.clone(), .Hug, .Fixed { pt: 28.0 }, btn_style, .SkipUpdateVersion)
+                .Available { .. } => {
+                    v.button_box("settings-open-release", s.i18n.text(.UpdateOpenReleasePage), .Hug, .Fixed { pt: 32.0 }, btn_style, .OpenReleasePage)
+                    v.button_box("settings-skip-update", s.i18n.text(.UpdateSkipVersion), .Hug, .Fixed { pt: 32.0 }, btn_style, .SkipUpdateVersion)
                 },
                 .Idle | .Checking | .Current | .Failed => {}
             }
         }
         v.text_box("settings-update-hint", s.i18n.text(.SettingsUpdateHint), .Fill, .Hug, meta_style)
+        group_gap(mut v, "settings-gap-4", 2.0)
+        v.button_box("settings-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 32.0 }, btn_style, .OpenTour)
     }
 }
 
-priv fn shortcut_row(mut v: ui.View<Msg>, name: str, key_word: str, label_word: str, meta_style: ui.StyleId, body_style: ui.StyleId) {
-    v.row("shortcut-$name", ui.Box {
-        w: .Fill
-        h: .Hug
-        align: .Center
-        gap: 12.0
-    }) { mut v =>
-        let kbd_style = v.style(ui.Style {
-            font: ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_MEDIUM, .Center)
-            bg: .Some(mudae_crop.theme.raised())
-            color: .Some(mudae_crop.theme.text())
-            radius: 4.0
-            pad: ui.Insets.xy(6.0, 2.0)
-        })
-        let _ = meta_style
-        v.text("shortcut-${name}-key", key_word, kbd_style)
-        v.text("shortcut-${name}-label", label_word, body_style)
+priv fn shortcut_row(mut v: ui.View<Msg>, name: str, key_word: str, label_word: str, body_style: ui.StyleId) {
+    v.row("shortcut-$name", ui.Box { w: .Fill, h: .Fixed { pt: SHORTCUT_ROW_H }, align: .Center, gap: 12.0 }) { mut v =>
+        v.text_box("shortcut-${name}-label", label_word, .Fill, .Hug, body_style)
+        key_cap(mut v, "shortcut-${name}-key", key_word)
     }
 }
 
-/// Duas linhas de atalho lado a lado: o painel em duas colunas cabe na
-/// altura mínima da janela também a 150% (issue #67), sem rolar.
-priv fn shortcut_pair_row(
-    mut v: ui.View<Msg>,
-    name_a: str,
-    key_a: str,
-    label_a: str,
-    name_b: str,
-    key_b: str,
-    label_b: str,
-    meta_style: ui.StyleId,
-    body_style: ui.StyleId,
-) {
-    v.row("shortcut-pair-$name_a-$name_b", ui.Box {
-        w: .Fill
-        h: .Hug
-        align: .Center
-        gap: 12.0
-    }) { mut v =>
-        shortcut_row(mut v, name_a, key_a, label_a, meta_style, body_style)
-        shortcut_row(mut v, name_b, key_b, label_b, meta_style, body_style)
+const SHORTCUT_ROW_H: f32 = 34.0
+const SHORTCUT_NAV_W: f32 = 184.0
+/// O assunto mais longo tem oito linhas: altura fixa, o cartão não pula ao
+/// trocar de assunto.
+const SHORTCUT_LIST_H: f32 = 272.0
+
+/// O assunto em que a lista abre: o que a pessoa está fazendo agora.
+/// 0 arquivo, 1 prancheta, 2 moldura e animação, 3 mouse.
+pub fn shortcuts_topic_now(s: State) -> u8 {
+    match active_tile(s) {
+        .Some(tile) => if tile.adjust || tile.anim.is_some() { 2u8 } else { 1u8 },
+        .None => 0u8,
     }
 }
 
-/// Lista de atalhos (`?`): só o que está ligado hoje (issue #65) — arquivo e
-/// envio, prancheta e histórico, moldura e animação, mouse e gestos.
+priv fn shortcut_topic(mut v: ui.View<Msg>, key: str, label: str, topic: u8, now: u8) {
+    let on = topic == now
+    let st = tone_style(mut v, if on { Tone.Selected } else { Tone.Ghost }, .Left, 12.0, 8.0, false)
+    v.button_box(key, label, .Fill, .Fixed { pt: 34.0 }, st, .ShortcutsTopic(topic))
+    if on { v.describe(ui.SELECTED, "") }
+}
+
+/// Lista de atalhos (`?`), um assunto por vez. Fica de fora o que a tela já
+/// diz na hora de usar (as teclas do Ajustar aparecem sobre o palco) e o
+/// óbvio (clicar ativa); os de animação só entram com um card animado.
 pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
-    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
-    let panel_style = v.style(ui.Style {
-        bg: .Some(mudae_crop.theme.panel())
-    })
-    v.col("shortcuts-panel", ui.Box {
-        w: .Fill
-        h: .Hug
-        align: .Start
-        gap: 6.0
-        pad: ui.Insets.xy(12.0, 16.0)
-        style: panel_style
-    }) { mut v =>
-        v.row("shortcuts-head", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            justify: .SpaceBetween
-            gap: 8.0
-        }) { mut v =>
-            v.text("shortcuts-title", s.i18n.text(.ShortcutsTitle), section_style)
-            v.row("shortcuts-head-actions", ui.Box {
-                w: .Hug
-                h: .Hug
-                align: .Center
-                gap: 8.0
-            }) { mut v =>
-                v.button_box("shortcuts-replay-tour", s.i18n.text(.SettingsReplayTour), .Hug, .Fixed { pt: 28.0 }, btn_style, .OpenTour)
-                v.button_box("shortcuts-close", s.i18n.text(.CommonClose), .Hug, .Fixed { pt: 28.0 }, btn_style, .CloseShortcuts)
+    let (_, body_style, _, _) = help_panel_styles(mut v)
+    let now = s.shortcuts_topic
+    let animated: bool = match active_tile(s) {
+        .Some(tile) => tile.anim.is_some(),
+        .None => false,
+    }
+    v.col("shortcuts-panel", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 12.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        overlay_head(mut v, "shortcuts-head", "shortcuts-title", "shortcuts-close", s.i18n.text(.ShortcutsTitle), s.i18n.text(.CommonClose), .CloseShortcuts)
+        v.row("shortcuts-body", ui.Box { w: .Fill, h: .Fixed { pt: SHORTCUT_LIST_H }, align: .Start, gap: 24.0 }) { mut v =>
+            v.col("shortcuts-nav", ui.Box { w: .Fixed { pt: SHORTCUT_NAV_W }, h: .Hug, align: .Start, gap: 4.0 }) { mut v =>
+                shortcut_topic(mut v, "shortcuts-topic-file", s.i18n.text(.ShortcutsFileSection), 0u8, now)
+                shortcut_topic(mut v, "shortcuts-topic-board", s.i18n.text(.ShortcutsBoardSection), 1u8, now)
+                shortcut_topic(mut v, "shortcuts-topic-frame", s.i18n.text(.ShortcutsFrameSection), 2u8, now)
+                shortcut_topic(mut v, "shortcuts-topic-mouse", s.i18n.text(.ShortcutsMouseSection), 3u8, now)
+            }
+            v.col("shortcuts-list", ui.Box { w: .Fill, h: .Hug, align: .Start }) { mut v =>
+                if now == 0u8 {
+                    shortcut_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), body_style)
+                    shortcut_row(mut v, "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), body_style)
+                    shortcut_row(mut v, "export", s.i18n.text(.ShortcutsExportKey), s.i18n.text(.ShortcutsExportTile), body_style)
+                    shortcut_row(mut v, "upload", s.i18n.text(.ShortcutsUploadKey), s.i18n.text(.ShortcutsUpload), body_style)
+                    shortcut_row(mut v, "settings", s.i18n.text(.ShortcutsSettingsKey), s.i18n.text(.ShortcutsSettings), body_style)
+                } else if now == 1u8 {
+                    shortcut_row(mut v, "undo", s.i18n.text(.ShortcutsUndoKey), s.i18n.text(.ShortcutsUndo), body_style)
+                    shortcut_row(mut v, "redo", s.i18n.text(.ShortcutsRedoKey), s.i18n.text(.ShortcutsRedo), body_style)
+                    shortcut_row(mut v, "fit", s.i18n.text(.ShortcutsFitKey), s.i18n.text(.ShortcutsFit), body_style)
+                    shortcut_row(mut v, "tabs", s.i18n.text(.ShortcutsTabsKey), s.i18n.text(.ShortcutsTabs), body_style)
+                    shortcut_row(mut v, "remove", s.i18n.text(.ShortcutsRemoveKey), s.i18n.text(.ShortcutsRemove), body_style)
+                    shortcut_row(mut v, "reorder", s.i18n.text(.ShortcutsReorderKey), s.i18n.text(.ShortcutsReorder), body_style)
+                } else if now == 2u8 {
+                    if animated {
+                        shortcut_row(mut v, "play", s.i18n.text(.ShortcutsPlayPauseKey), s.i18n.text(.ShortcutsPlayPause), body_style)
+                        shortcut_row(mut v, "grid-keys", s.i18n.text(.ShortcutsGridKey), s.i18n.text(.ShortcutsGrid), body_style)
+                    }
+                    shortcut_row(mut v, "adjust", s.i18n.text(.ShortcutsAdjustFrameKey), s.i18n.text(.ShortcutsAdjustFrame), body_style)
+                    shortcut_row(mut v, "zoom", s.i18n.text(.ShortcutsZoomKey), s.i18n.text(.ShortcutsZoom), body_style)
+                    shortcut_row(mut v, "rotate", s.i18n.text(.ShortcutsRotateKey), s.i18n.text(.ShortcutsRotate), body_style)
+                    shortcut_row(mut v, "border", s.i18n.text(.ShortcutsBorderKey), s.i18n.text(.ShortcutsBorder), body_style)
+                    shortcut_row(mut v, "nudge", s.i18n.text(.ShortcutsNudgeKey), s.i18n.text(.ShortcutsNudge), body_style)
+                    shortcut_row(mut v, "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), body_style)
+                } else {
+                    shortcut_row(mut v, "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), body_style)
+                    shortcut_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), body_style)
+                    shortcut_row(mut v, "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), body_style)
+                    shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), body_style)
+                }
             }
         }
-        v.text("shortcuts-file-title", s.i18n.text(.ShortcutsFileSection), section_style)
-        shortcut_pair_row(mut v, "open", s.i18n.text(.ShortcutsOpenKey), s.i18n.text(.ShortcutsOpen), "paste", s.i18n.text(.ShortcutsPasteKey), s.i18n.text(.ShortcutsPaste), meta_style, body_style)
-        shortcut_pair_row(mut v, "export", s.i18n.text(.ShortcutsExportKey), s.i18n.text(.ShortcutsExportTile), "upload", s.i18n.text(.ShortcutsUploadKey), s.i18n.text(.ShortcutsUpload), meta_style, body_style)
-        shortcut_pair_row(mut v, "settings", s.i18n.text(.ShortcutsSettingsKey), s.i18n.text(.ShortcutsSettings), "help", s.i18n.text(.ShortcutsHelpKey), s.i18n.text(.ShortcutsHelp), meta_style, body_style)
-        v.text("shortcuts-board-title", s.i18n.text(.ShortcutsBoardSection), section_style)
-        shortcut_pair_row(mut v, "undo", s.i18n.text(.ShortcutsUndoKey), s.i18n.text(.ShortcutsUndo), "redo", s.i18n.text(.ShortcutsRedoKey), s.i18n.text(.ShortcutsRedo), meta_style, body_style)
-        shortcut_pair_row(mut v, "fit", s.i18n.text(.ShortcutsFitKey), s.i18n.text(.ShortcutsFit), "tabs", s.i18n.text(.ShortcutsTabsKey), s.i18n.text(.ShortcutsTabs), meta_style, body_style)
-        shortcut_pair_row(mut v, "remove", s.i18n.text(.ShortcutsRemoveKey), s.i18n.text(.ShortcutsRemove), "reorder", s.i18n.text(.ShortcutsReorderKey), s.i18n.text(.ShortcutsReorder), meta_style, body_style)
-        v.text("shortcuts-frame-title", s.i18n.text(.ShortcutsFrameSection), section_style)
-        shortcut_pair_row(mut v, "adjust", s.i18n.text(.ShortcutsAdjustFrameKey), s.i18n.text(.ShortcutsAdjustFrame), "play", s.i18n.text(.ShortcutsPlayPauseKey), s.i18n.text(.ShortcutsPlayPause), meta_style, body_style)
-        shortcut_pair_row(mut v, "nudge", s.i18n.text(.ShortcutsNudgeKey), s.i18n.text(.ShortcutsNudge), "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), meta_style, body_style)
-        shortcut_pair_row(mut v, "zoom", s.i18n.text(.ShortcutsZoomKey), s.i18n.text(.ShortcutsZoom), "rotate", s.i18n.text(.ShortcutsRotateKey), s.i18n.text(.ShortcutsRotate), meta_style, body_style)
-        shortcut_pair_row(mut v, "border", s.i18n.text(.ShortcutsBorderKey), s.i18n.text(.ShortcutsBorder), "resize", s.i18n.text(.ShortcutsResizeKey), s.i18n.text(.ShortcutsResize), meta_style, body_style)
-        shortcut_pair_row(mut v, "grid-keys", s.i18n.text(.ShortcutsGridKey), s.i18n.text(.ShortcutsGrid), "escape", s.i18n.text(.ShortcutsEscapeKey), s.i18n.text(.ShortcutsEscape), meta_style, body_style)
-        v.text("shortcuts-mouse-title", s.i18n.text(.ShortcutsMouseSection), section_style)
-        shortcut_pair_row(mut v, "click", s.i18n.text(.ShortcutsClickKey), s.i18n.text(.ShortcutsClick), "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), meta_style, body_style)
-        shortcut_pair_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), meta_style, body_style)
-        shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), meta_style, body_style)
-        v.text("shortcuts-hint", s.i18n.text(.ShortcutsHint), meta_style)
     }
 }
 
@@ -721,61 +616,39 @@ pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
 /// Concluir no último) e Pular. Com alvo na tela, o cartão fica no fim da
 /// tela apontando o passo; sem alvo, é o cartão centrado da boas-vinda.
 pub fn draw_tour_card(s: State, mut v: ui.View<Msg>) {
-    let (section_style, body_style, meta_style, btn_style) = help_panel_styles(mut v)
-    let panel_style = v.style(ui.Style {
-        bg: .Some(mudae_crop.theme.panel())
-        radius: 8.0
-        pad: ui.Insets.xy(12.0, 10.0)
+    let (_, body_style, meta_style, _) = help_panel_styles(mut v)
+    let title_style = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text())
     })
-    let centered = tour_target(s) is .None
+    let card_style = overlay_card_style(mut v)
+    let skip_style = tone_style(mut v, .Ghost, .Center, 12.0, 12.0, false)
+    let back_style = tone_style(mut v, if s.tour_step == 0u64 { .Off } else { .Soft }, .Center, 12.0, 12.0, false)
+    let next_style = tone_style(mut v, .Selected, .Center, 16.0, 16.0, false)
     let progress = s.i18n.render(
         mudae_crop.i18n.TextRef.new(.TourProgress)
             .uint("step", s.tour_step + 1u64)
             .uint("total", TOUR_STEPS),
     )
-    let next_label = if s.tour_step + 1u64 >= TOUR_STEPS {
-        s.i18n.text(.TourFinish)
-    } else {
-        s.i18n.text(.TourNext)
-    }
-    v.col("tour-card", ui.Box {
-        w: if centered { .Fixed { pt: 520.0 } } else { .Fill }
-        h: .Hug
-        align: .Start
-        gap: 8.0
-        pad: ui.Insets.xy(12.0, 10.0)
-        style: panel_style
-    }) { mut v =>
+    let next_label = if s.tour_step + 1u64 >= TOUR_STEPS { s.i18n.text(.TourFinish) } else { s.i18n.text(.TourNext) }
+    let step_frac: f32 = (s.tour_step + 1u64).to_f32() / TOUR_STEPS.to_f32()
+    let bar_w: f32 = 380.0
+    v.col("tour-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, align: .Start, gap: 8.0, pad: ui.Insets.xy(20.0, 16.0), style: card_style }) { mut v =>
         v.text("tour-progress", progress, meta_style)
-        v.text("tour-title", tour_title(s), section_style)
+        v.canvas_static("tour-bar", ui.Size { w: bar_w, h: 6.0 }, |mut c| {
+            paint_pill(mut c, 0.0, 3.0, bar_w, 4.0, mudae_crop.theme.raised())
+            paint_pill(mut c, 0.0, 3.0, bar_w * step_frac, 4.0, mudae_crop.theme.focus())
+        })
+        v.decorative()
+        v.text_box("tour-title", tour_title(s), .Fill, .Hug, title_style)
         v.text_box("tour-body", tour_body(s), .Fill, .Hug, body_style)
-        v.row("tour-actions", ui.Box {
-            w: .Fill
-            h: .Hug
-            align: .Center
-            gap: 8.0
-        }) { mut v =>
-            v.button_box("tour-skip", s.i18n.text(.TourSkip), .Hug, .Fixed { pt: 28.0 }, btn_style, .TourSkip)
-            // Voltar desabilitado no primeiro passo (issue #84): tinta
-            // apagada e sem hover; o handler também guarda o passo 0.
-            let tour_back_style = if s.tour_step == 0u64 {
-                v.style(ui.Style {
-                    font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
-                    bg: .Some(mudae_crop.theme.raised())
-                    hover_bg: .Some(mudae_crop.theme.raised())
-                    pressed_bg: .Some(mudae_crop.theme.raised())
-                    color: .Some(mudae_crop.theme.text_faint())
-                    hover_color: .Some(mudae_crop.theme.text_faint())
-                    pressed_color: .Some(mudae_crop.theme.text_faint())
-                    opacity: 0.55
-                    radius: 8.0
-                    pad: ui.Insets.xy(10.0, 6.0)
-                })
-            } else {
-                btn_style
-            }
-            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 28.0 }, tour_back_style, .TourBack)
-            v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 28.0 }, btn_style, .TourNext)
+        v.row("tour-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("tour-skip", s.i18n.text(.TourSkip), .Hug, .Fixed { pt: 32.0 }, skip_style, .TourSkip)
+            v.spacer("tour-gap", .Fill, .Fixed { pt: 1.0 })
+            // Voltar apagado no primeiro passo; o handler também guarda.
+            v.button_box("tour-back", s.i18n.text(.TourBack), .Hug, .Fixed { pt: 32.0 }, back_style, .TourBack)
+            if s.tour_step == 0u64 { v.describe(ui.DISABLED, "") }
+            v.button_box("tour-next", next_label, .Hug, .Fixed { pt: 32.0 }, next_style, .TourNext)
         }
     }
 }

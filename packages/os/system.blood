@@ -1,0 +1,90 @@
+/// `Clip.System` e `Shelf.System`: as camadas que o app usa. No Windows vão
+/// à API do sistema; no Linux entregam às camadas `Live`, que chamam os
+/// programas da sessão gráfica. Antes delas o Windows caía no caminho do
+/// Linux e copiar, colar, abrir link e mostrar na pasta falhavam calados.
+namespace mudae_crop.os
+
+const CLIP_TEXT: i32 = 1
+const CLIP_FILES: i32 = 2
+const CLIP_PNG: i32 = 3
+const CLIP_BMP: i32 = 4
+
+/// Lê um tipo de conteúdo. `None` quando o clipboard não o tem agora.
+priv fn win_clip_read(kind: i32) -> Option<Vec<u8>> needs { Native } fails { ClipError } {
+    let none: Vec<u8> = []
+    let size: i64 = Native.clip_read(kind, mut none)
+    if size == -4 { return .None }
+    if size < 0 { fail .Failed { message: "clipboard code $size" } }
+    if size == 0 { return .Some([]) }
+    let out: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    // Entre as duas leituras outro programa pode ter trocado o conteúdo.
+    let got: i64 = Native.clip_read(kind, mut out)
+    if got <= 0 || got > size { return .None }
+    out.truncate(got.to_u64())
+    .Some(out)
+}
+
+pub layer Clip.System: Clip needs { Native, Runner, std.sys.Env } {
+    fn read_image() -> Option<Vec<u8>> fails { ClipError } {
+        if is_linux() { return provide { Clip.Live } { Clip.read_image()? } }
+        let png = win_clip_read(CLIP_PNG)?
+        if png is .Some(_) { return png }
+        win_clip_read(CLIP_BMP)?
+    }
+
+    fn read_files() -> Vec<str> fails { ClipError } {
+        if is_linux() { return provide { Clip.Live } { Clip.read_files()? } }
+        let out: Vec<str> = []
+        match win_clip_read(CLIP_FILES)? {
+            .Some(raw) => {
+                let text = utf8_text(raw) ?? { return out }
+                for line in text.split("\n") {
+                    if line.len() > 0u64 { out.push("$line") }
+                }
+            },
+            .None => {}
+        }
+        out
+    }
+
+    fn read_text() -> Option<str> fails { ClipError } {
+        if is_linux() { return provide { Clip.Live } { Clip.read_text()? } }
+        match win_clip_read(CLIP_TEXT)? {
+            .Some(raw) => utf8_text(raw),
+            .None => .None,
+        }
+    }
+
+    fn write_text(text: str) -> () fails { ClipError } {
+        if is_linux() {
+            provide { Clip.Live } { Clip.write_text(text)? }
+            return
+        }
+        let rc: i64 = Native.clip_write_text(std.bytes.of_str(text).view_of())
+        if rc != 0 { fail .Failed { message: "clipboard code $rc" } }
+    }
+}
+
+pub layer Shelf.System: Shelf needs { Native, Runner, std.sys.Env, std.sys.Fs } {
+    fn reveal(path: str) -> () fails { ShelfError } {
+        if is_linux() {
+            provide { Shelf.Live } { Shelf.reveal(path)? }
+            return
+        }
+        let rc: i32 = Native.shell_reveal(std.bytes.of_str(path).view_of())
+        if rc != 0 { fail .Failed { message: "explorer code $rc" } }
+    }
+
+    fn open_link(uri: str) -> () fails { ShelfError } {
+        if is_linux() {
+            provide { Shelf.Live } { Shelf.open_link(uri)? }
+            return
+        }
+        let rc: i32 = Native.shell_open_link(std.bytes.of_str(uri).view_of())
+        if rc != 0 { fail .Failed { message: "browser code $rc" } }
+    }
+
+    fn list_names(folder: str) -> Vec<str> fails { ShelfError } {
+        provide { Shelf.Live } { Shelf.list_names(folder)? }
+    }
+}

@@ -1,0 +1,401 @@
+/// A composição da janela (rodada 5 da #84): barra de cima, as três
+/// colunas, linha do tempo e faixa de cores, com os overlays por cima.
+/// Prancheta vazia mostra só o convite: os painéis entram com a imagem.
+namespace mudae_crop.app
+
+const TOP_ICON_W: f32 = 34.0
+const TOP_ICON_GAP: f32 = 2.0
+/// Botões da janela na barra integrada e o respiro antes deles, que arrasta
+/// a janela. As medidas se repetem em `os/native/mudae_crop_chrome.c`.
+const CAPTION_W: f32 = 46.0
+const CAPTION_GAP: f32 = 28.0
+const MODAL_W: f32 = 600.0
+
+/// A marca à esquerda, que também é a alça da janela: alinhada à coluna de
+/// aparência, ou só do tamanho dela quando a janela é estreita.
+pub fn brand_width(viewport_w: f32) -> f32 {
+    if viewport_w < mudae_crop.board.NARROW_W { 148.0 } else { mudae_crop.board.LEFT_W }
+}
+
+/// O recuo da direita da barra: os botões da janela, quando são nossos.
+priv fn topbar_right(s: State) -> f32 {
+    if s.window_chrome { CAPTION_W * 3.0 + CAPTION_GAP } else { 12.0 }
+}
+
+/// Um painel cobre a barra de cima?
+pub fn overlay_open(s: State) -> bool {
+    (s.applyall_open && s.tiles.len() >= 2u64) || s.settings_open || s.shortcuts_open || s.history_open || s.grid.open
+}
+
+/// O espaço acima dos cartões modais: com a barra integrada eles nascem
+/// abaixo dela, para nunca passar por trás dos botões da janela.
+priv fn overlay_top(s: State) -> f32 {
+    if s.window_chrome { TOPBAR_BAR_H } else { 8.0 }
+}
+
+/// Os botões da janela, por cima de tudo: fechar tem de funcionar mesmo com
+/// um painel aberto.
+priv fn draw_caption(s: State, mut v: ui.View<Msg>) {
+    if !s.window_chrome { return }
+    v.row("caption-layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End }) { mut v =>
+        caption_button(mut v, "caption-min", s.i18n.text(.WindowMinimize), 0u8, .WindowCmd(.Minimize))
+        if s.window_zoomed {
+            caption_button(mut v, "caption-max", s.i18n.text(.WindowRestore), 2u8, .WindowCmd(.ToggleZoom))
+        } else {
+            caption_button(mut v, "caption-max", s.i18n.text(.WindowMaximize), 1u8, .WindowCmd(.ToggleZoom))
+        }
+        caption_button(mut v, "caption-close", s.i18n.text(.WindowClose), 3u8, .WindowCmd(.Close))
+    }
+}
+
+/// `glyph`: 0 minimizar, 1 maximizar, 2 restaurar, 3 fechar.
+priv fn caption_button(mut v: ui.View<Msg>, key: str, name: str, glyph: u8, move msg: Msg) {
+    let base = mudae_crop.theme.panel()
+    let white = mudae_crop.theme.text()
+    let (hover, pressed) = if glyph == 3u8 {
+        (ui.Color.from_rgb(0xc42b1cu32, 1.0), ui.Color.from_rgb(0x9f2417u32, 1.0))
+    } else {
+        (ui.Color.over_srgb(base, white, 0.08), ui.Color.over_srgb(base, white, 0.14))
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(ui.Color.clear())
+    })
+    v.stack("$key-box", ui.Box { w: .Fixed { pt: CAPTION_W }, h: .Fixed { pt: TOPBAR_BAR_H } }) { mut v =>
+        v.button_box(key, name, .Fixed { pt: CAPTION_W }, .Fixed { pt: TOPBAR_BAR_H }, st, move msg)
+        v.canvas_static("$key-icon", ui.Size { w: CAPTION_W, h: TOPBAR_BAR_H }, |mut c| {
+            paint_caption(mut c, glyph, (CAPTION_W - 10.0) * 0.5, (TOPBAR_BAR_H - 10.0) * 0.5, white)
+        })
+        v.decorative()
+    }
+}
+
+/// O id de um ícone da barra de cima, para o balão saber em qual o ponteiro
+/// está.
+pub fn top_button_id(name: str) -> ui.Id {
+    ui.key("root").child("root-body").child("topbar").child("$name-box").child(name)
+}
+
+/// Texto do balão e a distância do botão até a borda direita da janela.
+priv fn top_tip(s: State, mut v: ui.View<Msg>) -> (str, f32) {
+    let hot = v.hovered()
+    if hot.is_none() { return ("", 0.0) }
+    let names: [str; 6] = ["top-settings", "top-shortcuts", "top-history", "top-fit", "top-redo", "top-undo"]
+    let slot: u64 = 0u64
+    while slot < names.len() {
+        if hot == top_button_id(names[slot]) {
+            let text = match slot {
+                0u64 => "${s.i18n.text(.SettingsTitle)} · ${s.i18n.text(.ShortcutsSettingsKey)}",
+                1u64 => "${s.i18n.text(.ShortcutsTitle)} · ${s.i18n.text(.ShortcutsHelpKey)}",
+                2u64 => s.i18n.text(.ExportHistory),
+                3u64 => "${s.i18n.text(.BoardFitLabel)} · ${s.i18n.text(.ShortcutsFitKey)}",
+                4u64 => "${s.i18n.text(.BoardRedoLabel)} · ${s.i18n.text(.ShortcutsRedoKey)}",
+                _ => "${s.i18n.text(.BoardUndoLabel)} · ${s.i18n.text(.ShortcutsUndoKey)}",
+            }
+            let sep: f32 = if slot >= 3u64 { 9.0 + TOP_ICON_GAP } else { 0.0 }
+            return (text, topbar_right(s) + slot.to_f32() * (TOP_ICON_W + TOP_ICON_GAP) + sep)
+        }
+        slot += 1u64
+    }
+    ("", 0.0)
+}
+
+/// O balão com nome e tecla, logo abaixo do ícone sob o ponteiro.
+priv fn draw_top_tip(s: State, mut v: ui.View<Msg>) {
+    // O painel aberto já responde o que o balão diria.
+    if overlay_open(s) { return }
+    let (text, right) = top_tip(s, mut v)
+    if text.len() == 0u64 { return }
+    v.col("top-tip-layer", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start, pad: ui.Insets { left: 0.0, top: TOPBAR_BAR_H - 2.0, right, bottom: 0.0 } }) { mut v =>
+        pill_text(mut v, "top-tip", text, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text(), mudae_crop.theme.raised(), mudae_crop.theme.line_control().with_alpha(0.6), 9.0, 4.0)
+    }
+}
+
+/// A barra de cima: trazer uma imagem à esquerda, a sessão à direita.
+priv fn draw_topbar(s: State, mut v: ui.View<Msg>) {
+    let field_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        bg: .Some(mudae_crop.theme.bg_deep())
+        color: .Some(mudae_crop.theme.text())
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.line_control().with_alpha(0.55))
+        radius: mudae_crop.theme.RADIUS_CONTROL
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let bar_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
+    let brand_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let board_tool: Tone = if s.tiles.is_empty() { .Off } else { .Ghost }
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_BAR_H }, align: .Center, gap: TOP_ICON_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: topbar_right(s), bottom: 0.0 }, style: bar_style }) { mut v =>
+        // O gap da linha entra na conta para o campo nascer com o palco.
+        v.row("brand", ui.Box { w: .Fixed { pt: brand_width(v.width()) - TOP_ICON_GAP }, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.canvas_static("brand-mark", ui.Size { w: 26.0, h: 26.0 }, |mut c| { paint_logo(mut c, 0.0, 0.0, 26.0) })
+            v.decorative()
+            v.text("brand-name", "mudae crop", brand_style)
+        }
+        v.field(
+            "path",
+            s.i18n.text(.AppLinkLabel),
+            s.path_text.clone(),
+            ui.FieldSpec { w: .Fill, h: .Fixed { pt: TOPBAR_H }, style: field_style },
+            |move text: str| -> Msg { .PathChanged(text) },
+        )
+        // Enter no campo de caminho submete como Abrir (issue #84).
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitPath)
+        v.spacer("topbar-gap-1", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        // Campo vazio: Abrir escolhe um arquivo; com texto, abre o que está
+        // escrito.
+        label_button(mut v, "open-path", .Folder, s.i18n.text(.AppOpen), .Hug, TOPBAR_H, .Soft, if s.path_text.trim().len() == 0u64 { .Open } else { .SubmitPath })
+        v.spacer("topbar-gap-2", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+        icon_button(mut v, "top-undo", .Undo, s.i18n.text(.BoardUndoLabel), TOP_ICON_W, TOPBAR_H, if s.history.can_undo() { .Ghost } else { .Off }, .UndoBoard)
+        icon_button(mut v, "top-redo", .Redo, s.i18n.text(.BoardRedoLabel), TOP_ICON_W, TOPBAR_H, if s.history.can_redo() { .Ghost } else { .Off }, .RedoBoard)
+        icon_button(mut v, "top-fit", .Fit, s.i18n.text(.BoardFitLabel), TOP_ICON_W, TOPBAR_H, board_tool, .FitBoard)
+        dock_sep(mut v, "topbar-sep")
+        icon_button(mut v, "top-history", .Clock, s.i18n.text(.ExportHistory), TOP_ICON_W, TOPBAR_H, .Ghost, .OpenHistory)
+        icon_button(mut v, "top-shortcuts", .Help, s.i18n.text(.ShortcutsTitle), TOP_ICON_W, TOPBAR_H, .Ghost, .OpenShortcuts)
+        icon_button(mut v, "top-settings", .Tune, s.i18n.text(.SettingsTitle), TOP_ICON_W, TOPBAR_H, .Ghost, .OpenSettings)
+    }
+}
+
+/// Toast transitório sobre o palco (issue #84), no canto de cima; erro
+/// ganha a tinta de perigo. Não bloqueia o palco.
+priv fn draw_toast(s: State, mut v: ui.View<Msg>) {
+    if !toast_live(s) { return }
+    let ink = if s.toast_error { mudae_crop.theme.danger() } else { mudae_crop.theme.text() }
+    let words = text_style(mut v, mudae_crop.theme.FONT_BODY, ink, .Left)
+    let card_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.raised())
+        border_w: 1.0
+        border: .Some(if s.toast_error { mudae_crop.theme.danger().with_alpha(0.6) } else { mudae_crop.theme.line_control().with_alpha(0.6) })
+        radius: 10.0
+        shadow_blur: 18.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.4
+    })
+    let long: bool = v.measure_text(s.toast_text, ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)) > 300.0
+    v.row("toast", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+        v.row("toast-card", ui.Box { w: if long { .Fixed { pt: 360.0 } } else { .Hug }, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 8.0, bottom: 8.0 }, style: card_style }) { mut v =>
+            if long {
+                v.text_box("toast-text", s.toast_text.clone(), .Fill, .Hug, words)
+            } else {
+                v.text("toast-text", s.toast_text.clone(), words)
+            }
+            icon_button(mut v, "toast-dismiss", .Close, s.i18n.text(.CommonClose), 28.0, 28.0, .Ghost, .ToastDismiss)
+        }
+    }
+}
+
+/// O scrim dos overlays: um canvas preto a 55% sobre a janela toda.
+priv fn draw_scrim_paint(s: State, mut v: ui.View<Msg>) {
+    let w: f32 = if s.viewport_w > 0.0 { s.viewport_w } else { 1200.0 }
+    let h: f32 = if s.viewport_h > 0.0 { s.viewport_h } else { 800.0 }
+    v.canvas_static("overlay-scrim-paint", ui.Size { w, h }, |mut c| {
+        fill_rect(mut c, 0.0, 0.0, w, h, ui.Color.from_rgb(0x000000u32, 0.55))
+    })
+}
+
+/// Cartão de overlay com cantos, borda e sombra.
+priv fn overlay_card_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.panel())
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.line_control().with_alpha(0.6))
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.5
+    })
+}
+
+/// Cabeçalho dos overlays: título grande e o × no canto.
+priv fn overlay_head(mut v: ui.View<Msg>, key: str, title_key: str, close_key: str, title: str, close_name: str, move msg: Msg) {
+    let title_style = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text())
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box(title_key, title, .Fill, .Hug, title_style)
+        icon_button(mut v, close_key, .Close, close_name, 32.0, 32.0, .Ghost, move msg)
+    }
+}
+
+/// Área modal (issue #84): escurecimento e o cartão de um painel por vez —
+/// Configurações, Atalhos, Histórico ou Aplicar a todos. Esc fecha.
+priv fn draw_modal_area(s: State, mut v: ui.View<Msg>) {
+    let applyall_now: bool = s.applyall_open && s.tiles.len() >= 2u64
+    if !applyall_now && !s.settings_open && !s.shortcuts_open && !s.history_open { return }
+    let scrim_style = v.style(ui.Style { blocks_input: true })
+    let card_style = overlay_card_style(mut v)
+    v.stack("modal-scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_style }) { mut v =>
+        draw_scrim_paint(s, mut v)
+        v.col("modal-center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 24.0, top: overlay_top(s), right: 24.0, bottom: 8.0 } }) { mut v =>
+            v.col("modal-card", ui.Box { w: .Fixed { pt: MODAL_W }, h: .Hug, align: .Start, style: card_style }) { mut v =>
+                if applyall_now {
+                    draw_applyall_dialog(s, mut v)
+                } else if s.settings_open {
+                    draw_settings_panel(s, mut v)
+                } else if s.shortcuts_open {
+                    draw_shortcuts_panel(s, mut v)
+                } else if s.history_open {
+                    draw_history_panel(s, mut v)
+                }
+            }
+            v.describe_dialog()
+        }
+    }
+}
+
+/// Grade de quadros em overlay sobre a janela (rodada 2 da #84).
+priv fn draw_frames_overlay(s: State, mut v: ui.View<Msg>) {
+    if !s.grid.open { return }
+    match active_tile(s) {
+        .Some(tile) => {
+            match tile.anim {
+                .Some(anim) => {
+                    let edits: Vec<mudae_crop.core.FrameEdit> = tile.doc.frame_edits.clone()
+                    let scrim_style = v.style(ui.Style { blocks_input: true })
+                    let card_style = overlay_card_style(mut v)
+                    v.stack("frames-overlay", ui.Box { w: .Fill, h: .Fill, style: scrim_style }) { mut v =>
+                        draw_scrim_paint(s, mut v)
+                        v.col("frames-center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
+                            v.col("frames-card", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 8.0), style: card_style }) { mut v =>
+                                let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+                                let total_now = frames_grid_total_of(anim)
+                                let (range_first, range_count) = mudae_crop.frames_grid.visible_range(total_now, s.grid.scroll_row)
+                                let range_str: str = "${range_first + 1u32}–${range_first + range_count.to_u32()} · ${total_now}"
+                                let title_style = v.style(ui.Style {
+                                    font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
+                                    color: .Some(mudae_crop.theme.text())
+                                })
+                                v.row("frames-head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                                    v.row("frames-head-words", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                                        v.text("frames-title", s.i18n.text(.FramesTitle), title_style)
+                                        v.text("frames-range", range_str, meta_style)
+                                    }
+                                    icon_button(mut v, "frames-close", .Close, s.i18n.text(.CommonClose), 32.0, 32.0, .Ghost, .ToggleFramesGrid)
+                                }
+                                draw_frames_grid(s, anim, edits, tile.preview_w, tile.preview_h, mut v)
+                            }
+                        }
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Tour em overlay no rodapé: com a prancheta vazia o cartão vai para a
+/// direita, para o Abrir do convite nunca ficar atrás dele.
+priv fn draw_tour_overlay(s: State, mut v: ui.View<Msg>) {
+    if !s.tour_open { return }
+    let align_h: ui.Align = if s.tiles.is_empty() { .End } else { .Center }
+    v.col("tour-overlay", ui.Box { w: .Fill, h: .Fill, align: align_h, justify: .End, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+        draw_tour_card(s, mut v)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    // Arraste por cima (issue #59, spec §12): contorno violeta na janela
+    // inteira (a raiz preenche a janela) enquanto o OLE anunciar itens.
+    let drag_now: bool = s.drag_count > 0u64
+    let root_style = v.style(ui.Style {
+        bg: .Some(mudae_crop.theme.bg_deep())
+        border_w: if drag_now { 3.0 } else { 0.0 }
+        border: if drag_now { .Some(mudae_crop.theme.focus()) } else { .None }
+    })
+    let drop_style = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(mudae_crop.theme.bg(), mudae_crop.theme.focus(), 0.18))
+    })
+    let drop_text_style = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let narrow: bool = v.width() < mudae_crop.board.NARROW_W
+    let empty: bool = s.tiles.is_empty()
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("root-body", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, gap: 0.0, style: root_style }) { mut v =>
+            v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Open)
+            v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Paste)
+            v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .ExportPng)
+            v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .ExportAll)
+            v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .UploadSend)
+            v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .UploadAll)
+            v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
+            v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .UndoBoard)
+            v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .RedoBoard)
+            v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .RedoBoard)
+            v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, .FitBoard)
+            v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .NextTile)
+            v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .PrevTile)
+            v.key(ui.KeyIn.Delete, ui.Mods {}, .RemoveActiveTile)
+            v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
+            v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods {}, .OpenShortcuts)
+            v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .OpenShortcuts)
+            // Esc global (issue #55): o foco pode ter ficado no palco que o
+            // destaque substituiu; sem nada aberto a tecla não faz nada.
+            v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseTopOverlay)
+            v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .MoveActiveTileLeft)
+            v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .MoveActiveTileRight)
+            draw_topbar(s, mut v)
+            v.stack("stage-all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("stage", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+                    if !empty {
+                        if narrow { draw_left_icons(s, mut v) }
+                        if !narrow || s.left_open { draw_left_content(s, mut v) }
+                    }
+                    v.col("stage-center", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+                        if !empty { draw_stage_hint(s, mut v) }
+                        v.stack("stage-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            if empty {
+                                v.col("board", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    draw_empty(s, mut v)
+                                }
+                            } else {
+                                draw_stage_glow(s, mut v)
+                                draw_board(s, mut v)
+                            }
+                            draw_toast(s, mut v)
+                        }
+                        if !empty { draw_dock(s, mut v) }
+                    }
+                    if !empty { draw_output_column(s, mut v) }
+                }
+            }
+            // Linha do tempo fixa (issue #84), enquanto o card ativo é
+            // animado.
+            match active_tile(s) {
+                .Some(tile) => {
+                    match tile.anim {
+                        .Some(anim) => {
+                            let line_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.bg()) })
+                            v.row("timeline-fixed", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, style: line_style }) { mut v =>
+                                draw_timeline(s, anim, s.viewport_w, mut v)
+                            }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+            if drag_now {
+                v.row("drop-overlay", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, gap: 0.0, style: drop_style }) { mut v =>
+                    v.text("drop-count", s.i18n.render(mudae_crop.i18n.TextRef.new(.DropFilesCount).uint("count", s.drag_count)), drop_text_style)
+                }
+            }
+            if !empty { draw_panels(s, mut v) }
+        }
+        draw_top_tip(s, mut v)
+        draw_item_tip(s, mut v)
+        draw_modal_area(s, mut v)
+        draw_frames_overlay(s, mut v)
+        draw_tour_overlay(s, mut v)
+        draw_caption(s, mut v)
+    }
+}

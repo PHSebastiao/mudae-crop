@@ -302,43 +302,44 @@ test "grade: move_selection prende nas pontas e estende com Shift" {
 // --- alvos de clique ---
 
 test "alvos de clique de pelo menos 28x28 nas telas principais" {
-    let s = a11y_ready(.PtBr, 1u64)
+    let s = a11y_ready(.PtBr, 2u64)
     let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
     w.prefer(.Instant)
     a11y_step(mut w, s)
     let topbar = ui.key("root").child("root-body").child("topbar")
     a11y_assert_target_28(w, topbar.child("path"))
-    a11y_assert_target_28(w, topbar.child("open-path"))
-    a11y_assert_target_28(w, topbar.child("top-undo"))
-    a11y_assert_target_28(w, topbar.child("top-redo"))
-    a11y_assert_target_28(w, topbar.child("top-fit"))
-    a11y_assert_target_28(w, topbar.child("top-shortcuts"))
-    a11y_assert_target_28(w, topbar.child("top-settings"))
+    a11y_assert_target_28(w, topbar.child("open-path-box").child("open-path"))
+    a11y_assert_target_28(w, topbar.child("top-undo-box").child("top-undo"))
+    a11y_assert_target_28(w, topbar.child("top-redo-box").child("top-redo"))
+    a11y_assert_target_28(w, topbar.child("top-fit-box").child("top-fit"))
+    a11y_assert_target_28(w, topbar.child("top-shortcuts-box").child("top-shortcuts"))
+    a11y_assert_target_28(w, topbar.child("top-settings-box").child("top-settings"))
     let left = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
-    a11y_assert_target_28(w, left.child("left-adjust-btn"))
-    a11y_assert_target_28(w, left.child("left-rotate-btn"))
-    a11y_assert_target_28(w, left.child("left-eyedropper-btn"))
-    a11y_assert_target_28(w, left.child("left-fit-btn"))
-    a11y_assert_target_28(w, left.child("left-undo-btn"))
-    a11y_assert_target_28(w, left.child("left-redo-btn"))
-    a11y_assert_target_28(w, left.child("left-remove-btn"))
-    a11y_assert_target_28(w, left.child("left-applyall-btn"))
-    let tile = a11y_tile_child(s, 0u64, "tile-actions")
-    let tile2 = a11y_tile_child(s, 0u64, "tile-actions-2")
-    a11y_assert_target_28(w, tile.child("tile-adjust-btn"))
-    a11y_assert_target_28(w, tile2.child("tile-rotate-btn"))
-    a11y_assert_target_28(w, tile2.child("tile-eyedropper-btn"))
-    a11y_assert_target_28(w, tile2.child("tile-zoom-out"))
-    a11y_assert_target_28(w, tile2.child("tile-zoom-in"))
-    a11y_assert_target_28(w, tile.child("tile-remove-btn"))
-    let panels = ui.key("root").child("root-body").child("panels").child("border-bar")
-    a11y_assert_target_28(w, panels.child("border-width-down"))
-    a11y_assert_target_28(w, panels.child("border-width-up"))
-    a11y_assert_target_28(w, panels.child("border-width"))
-    a11y_assert_target_28(w, ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-recalc"))
+    a11y_assert_target_28(w, left.child("left-ratio-row").child("left-ratio-btn-box").child("left-ratio-btn"))
+    a11y_assert_target_28(w, left.child("left-ratio-row").child("left-invert-ratio-btn-box").child("left-invert-ratio-btn"))
+    a11y_assert_target_28(w, left.child("left-scale-row-ab").child("left-scale-fit-box").child("left-scale-fit"))
+    a11y_assert_target_28(w, left.child("left-scale-row-ab").child("left-scale-pad-box").child("left-scale-pad"))
+    a11y_assert_target_28(w, left.child("left-scale-row-cd").child("left-scale-fullwidth-box").child("left-scale-fullwidth"))
+    a11y_assert_target_28(w, left.child("left-scale-row-cd").child("left-scale-fullheight-box").child("left-scale-fullheight"))
+    a11y_assert_target_28(w, left.child("left-sharp-row").child("left-sharp-down-box").child("left-sharp-down"))
+    a11y_assert_target_28(w, left.child("left-sharp-row").child("left-sharp-up-box").child("left-sharp-up"))
+    a11y_assert_target_28(w, left.child("border-row").child("border-width-down-box").child("border-width-down"))
+    a11y_assert_target_28(w, left.child("border-row").child("border-width-up-box").child("border-width-up"))
+    a11y_assert_target_28(w, left.child("left-sharp-row").child("left-sharp-slider"))
+    a11y_assert_target_28(w, left.child("border-row").child("border-width"))
+    a11y_assert_target_28(w, left.child("border-row").child("border-swatch"))
+    a11y_assert_target_28(w, left.child("pad-row").child("pad-swatch"))
+    a11y_assert_target_28(w, left.child("left-applyall-btn-box").child("left-applyall-btn"))
+    // As ferramentas do card moram no dock, uma vez só.
+    let dock_names: [str; 7] = ["tile-adjust-btn", "tile-rotate-btn", "tile-eyedropper-btn", "tile-zoom-out", "tile-zoom-in", "tile-spotlight-btn", "stage-reorder-btn"]
+    for name in dock_names {
+        a11y_assert_target_28(w, mudae_crop.app.dock_button_id(name))
+    }
+    a11y_assert_target_28(w, a11y_tile_child(s, 1u64, "tile-name-row").child("tile-remove-btn-box").child("tile-remove-btn"))
+    a11y_assert_target_28(w, ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-recalc-box").child("palette-recalc"))
     let export_row = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions").child("tile-export-row")
-    a11y_assert_target_28(w, export_row.child("tile-export-btn"))
-    a11y_assert_target_28(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions").child("tile-export-all-row").child("tile-export-all-btn"))
+    a11y_assert_target_28(w, export_row.child("tile-export-btn-box").child("tile-export-btn"))
+    a11y_assert_target_28(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions").child("tile-export-all-row").child("tile-export-all-btn-box").child("tile-export-all-btn"))
 }
 
 // --- números que não tremem ---
@@ -413,15 +414,15 @@ test "100% e 150%: tela vazia dentro da janela em ru e ja" {
             a11y_step(mut w, s)
             let topbar = ui.key("root").child("root-body").child("topbar")
             a11y_assert_inside(w, topbar.child("path"), vw, vh)
-            a11y_assert_inside(w, topbar.child("open-path"), vw, vh)
-            a11y_assert_inside(w, topbar.child("top-undo"), vw, vh)
-            a11y_assert_inside(w, topbar.child("top-redo"), vw, vh)
-            a11y_assert_inside(w, topbar.child("top-fit"), vw, vh)
-            a11y_assert_inside(w, topbar.child("top-shortcuts"), vw, vh)
-            a11y_assert_inside(w, topbar.child("top-settings"), vw, vh)
+            a11y_assert_inside(w, topbar.child("open-path-box").child("open-path"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-undo-box").child("top-undo"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-redo-box").child("top-redo"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-fit-box").child("top-fit"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-shortcuts-box").child("top-shortcuts"), vw, vh)
+            a11y_assert_inside(w, topbar.child("top-settings-box").child("top-settings"), vw, vh)
             a11y_assert_inside(
                 w,
-                ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("open"),
+                ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("empty").child("empty-card").child("empty-copy").child("open-box").child("open"),
                 vw,
                 vh,
             )
@@ -446,12 +447,12 @@ test "100% e 150%: configurações dentro da janela em ru e ja" {
             a11y_step(mut w, s)
             let settings = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel")
             a11y_assert_inside(w, settings, vw, vh)
-            a11y_assert_inside(w, settings.child("settings-head").child("settings-close"), vw, vh)
-            a11y_assert_inside(w, settings.child("settings-motion-toggle"), vw, vh)
+            a11y_assert_inside(w, settings.child("settings-head").child("settings-close-box").child("settings-close"), vw, vh)
+            a11y_assert_inside(w, settings.child("settings-motion-row").child("settings-motion-toggle"), vw, vh)
             a11y_assert_inside(w, settings.child("settings-replay-tour"), vw, vh)
             let lang_i: u64 = 0u64
             while lang_i < 6u64 {
-                a11y_assert_inside(w, settings.child("settings-languages").child("settings-lang-${lang_i}"), vw, vh)
+                a11y_assert_inside(w, settings.child("settings-languages").child("settings-languages-${lang_i / 3u64}").child("settings-lang-${lang_i}"), vw, vh)
                 lang_i += 1u64
             }
             si += 1u64
@@ -475,9 +476,8 @@ test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
             a11y_step(mut w, s)
             let shortcuts = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel")
             a11y_assert_inside(w, shortcuts, vw, vh)
-            a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-head-actions").child("shortcuts-close"), vw, vh)
-            a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-head-actions").child("shortcuts-replay-tour"), vw, vh)
-            a11y_assert_inside(w, shortcuts.child("shortcuts-hint"), vw, vh)
+            a11y_assert_inside(w, shortcuts.child("shortcuts-head").child("shortcuts-close-box").child("shortcuts-close"), vw, vh)
+            a11y_assert_inside(w, shortcuts.child("shortcuts-body").child("shortcuts-nav").child("shortcuts-topic-mouse"), vw, vh)
 
             let s2 = mudae_crop.app.State.new(locales[li])
             s2.tour_open = true
@@ -495,7 +495,7 @@ test "100% e 150%: atalhos e tour dentro da janela em ru e ja" {
     }
 }
 
-test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam" {
+test "ru e ja: rótulos dos botões de largura fixa não cortam" {
     let locales: [mudae_crop.i18n.Locale; 2] = [.Ru, .Ja]
     let li: u64 = 0u64
     while li < 2u64 {
@@ -505,8 +505,6 @@ test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam"
         let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
         w.prefer(.Instant)
         a11y_step(mut w, s)
-        let on_word = s.i18n.text(.RailOn)
-        let off_word = s.i18n.text(.RailOff)
         let dialog = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog")
         let words: [mudae_crop.i18n.Key; 5] = [
             .ApplyAllFrame,
@@ -518,8 +516,6 @@ test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam"
         let ki: u64 = 0u64
         while ki < 5u64 {
             let word = s.i18n.text(words[ki])
-            // O botão nasce no padrão do diálogo: só o tamanho desligado.
-            let label = if ki == 4u64 { "${word} · ${off_word}" } else { "${word} · ${on_word}" }
             let id_name = match ki {
                 0u64 => "applyall-frame",
                 1u64 => "applyall-fill",
@@ -527,12 +523,12 @@ test "ru e ja: rótulos dos botões de largura fixa (painel de 180) não cortam"
                 3u64 => "applyall-sharpness",
                 _ => "applyall-size",
             }
-            a11y_assert_label_fits(w, dialog.child(id_name), label)
+            a11y_assert_label_fits(w, dialog.child("$id_name-row").child(id_name), word)
             ki += 1u64
         }
         a11y_assert_label_fits(
             w,
-            ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel").child("left-applyall-btn"),
+            ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel").child("left-applyall-btn-box").child("left-applyall-btn"),
             s.i18n.text(.ApplyAllTitle),
         )
         li += 1u64

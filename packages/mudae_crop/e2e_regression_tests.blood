@@ -110,10 +110,10 @@ test "R1: destaque em 3 blocos tem a mesma geometria do bloco único e fica dent
     let w3 = e2e_scene(three, E2E_W, E2E_H)
     let tile = e2e_rect(w3, e2e_tile_key(3u64))
     let stage = e2e_rect(w3, e2e_tile_key(3u64).child("tile-spotlight-stage"))
-    // Com a SAÍDA fixa (issue #84) o centro estreita: o palco encaixa no
-    // resto da fileira (nunca maior que o do bloco único) em vez de
-    // estourar a janela ou cobrir os vizinhos.
-    assert stage.w <= single.w + 0.5 && stage.h <= single.h + 0.5
+    // O destaque é de um card só: com três na prancheta ele tem o mesmo
+    // tamanho que teria sozinho (os outros saem de cena).
+    assert e2e_approx(stage.w, single.w) && e2e_approx(stage.h, single.h)
+    assert ui.Scene.rect_of(w3, e2e_tile_key(1u64)) is .None
     // Centralizada no bloco e inteira dentro da janela (não estoura nem desloca).
     assert e2e_approx(stage.x + stage.w * 0.5, tile.x + tile.w * 0.5)
     assert e2e_rect_inside(stage, E2E_W, E2E_H)
@@ -156,12 +156,15 @@ test "R1: destaque desenha uma única prévia no bloco e não deixa o palco norm
     let preview = e2e_rect(w, spot.child("tile-spotlight-preview"))
     let stage = e2e_rect(w, spot)
     assert e2e_approx(preview.w, stage.w) && e2e_approx(preview.h, stage.h)
-    // O bloco em destaque não declara o palco normal; o outro sim.
-    assert ui.Scene.rect_of(w, e2e_tile_key(1u64).child("tile-stage")) is .None
-    assert ui.Scene.rect_of(w, e2e_tile_key(2u64).child("tile-stage-frame").child("tile-dim-stack").child("tile-stage")) is .Some(_)
-    assert ui.Scene.rect_of(w, e2e_tile_key(2u64).child("tile-stage-frame").child("tile-dim-stack").child("tile-dim")) is .Some(_)
-    // Exatamente uma imagem por bloco visível (a do destaque + a do outro).
-    assert w.slab.v.decl.images.len() == 2u64
+    // O bloco em destaque não declara o palco normal e o vizinho sai de
+    // cena: exatamente uma imagem na tela.
+    assert ui.Scene.rect_of(w, e2e_tile_key(1u64).child("tile-stage-frame").child("tile-stage")) is .None
+    assert ui.Scene.rect_of(w, e2e_tile_key(2u64)) is .None
+    assert w.slab.v.decl.images.len() == 1u64
+    // De volta à prancheta, os dois reaparecem.
+    e2e_send(mut s, .CloseSpotlight)
+    let back = e2e_scene(s, E2E_W, E2E_H)
+    assert ui.Scene.rect_of(back, e2e_tile_key(2u64).child("tile-stage-frame").child("tile-stage")) is .Some(_)
 }
 
 test "R1: Esc e Enquadrar tudo saem do destaque em prancheta multi-bloco" {
@@ -363,8 +366,9 @@ test "R4: 1200×750 com Configurações e Atalhos abertos: faixa não flutua e p
     let panels = e2e_rect(w, ui.key("root").child("root-body").child("panels"))
     let settings = e2e_rect(w, ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("settings-panel"))
     assert board.y + board.h <= panels.y + 0.5
-    // Modal (issue #84): o cartão vive dentro da área do palco.
-    assert settings.y >= board.y - 0.5 && settings.y + settings.h <= board.y + board.h + 0.5
+    // Modal (issue #84): o cartão vive entre a barra de cima e a faixa.
+    let area = e2e_rect(w, ui.key("root").child("root-body").child("stage-all"))
+    assert settings.y >= area.y - 0.5 && settings.y + settings.h <= area.y + area.h + 0.5
     assert e2e_rect_inside(panels, E2E_W, E2E_H)
     assert e2e_rect_inside(settings, E2E_W, E2E_H)
 
@@ -375,7 +379,7 @@ test "R4: 1200×750 com Configurações e Atalhos abertos: faixa não flutua e p
     let panels2 = e2e_rect(w2, ui.key("root").child("root-body").child("panels"))
     let shortcuts = e2e_rect(w2, ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("shortcuts-panel"))
     assert board2.y + board2.h <= panels2.y + 0.5
-    assert shortcuts.y >= board2.y - 0.5 && shortcuts.y + shortcuts.h <= board2.y + board2.h + 0.5
+    assert shortcuts.y >= area.y - 0.5 && shortcuts.y + shortcuts.h <= area.y + area.h + 0.5
     assert e2e_rect_inside(panels2, E2E_W, E2E_H)
     assert e2e_rect_inside(shortcuts, E2E_W, E2E_H)
 }
@@ -389,39 +393,28 @@ test "R4: toolbar do bloco ativo não trunca em 1200×750 com 3 blocos em qualqu
         let w = e2e_scene(s, E2E_W, E2E_H)
         let tkey = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-${active_id}")
         let tile = e2e_rect(w, tkey)
-        let actions = e2e_rect(w, tkey.child("tile-actions"))
-        // A coluna rola na vertical; horizontalmente tem de caber na janela.
         assert tile.x >= -0.5 && tile.x + tile.w <= E2E_W + 0.5
-        assert actions.x >= -0.5 && actions.x + actions.w <= E2E_W + 0.5
-        let names1: [str; 5] = [
+        // O dock é fixo: não depende de qual card está ativo e nunca sai
+        // do centro da janela.
+        let dock = e2e_rect(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-dock-area").child("stage-dock"))
+        let center = e2e_rect(w, ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center"))
+        assert dock.x >= center.x - 0.5 && dock.x + dock.w <= center.x + center.w + 0.5
+        assert e2e_approx(dock.x + dock.w * 0.5, center.x + center.w * 0.5)
+        let names: [str; 7] = [
             "tile-adjust-btn",
-            "tile-move-left-btn",
-            "tile-move-right-btn",
-            "tile-spotlight-btn",
-            "tile-remove-btn",
-        ]
-        let k: u64 = 0u64
-        while k < 5u64 {
-            let r = e2e_rect(w, tkey.child("tile-actions").child(names1[k]))
-            assert r.x >= -0.5 && r.x + r.w <= E2E_W + 0.5
-            assert r.x >= actions.x - 0.5 && r.x + r.w <= actions.x + actions.w + 0.5
-            k += 1u64
-        }
-        let actions2 = e2e_rect(w, tkey.child("tile-actions-2"))
-        assert actions2.x >= -0.5 && actions2.x + actions2.w <= E2E_W + 0.5
-        let names2: [str; 4] = [
-            "tile-rotate-btn",
-            "tile-eyedropper-btn",
             "tile-zoom-out",
             "tile-zoom-in",
+            "tile-rotate-btn",
+            "tile-eyedropper-btn",
+            "tile-spotlight-btn",
+            "stage-reorder-btn",
         ]
-        let k2: u64 = 0u64
-        while k2 < 4u64 {
-            let r = e2e_rect(w, tkey.child("tile-actions-2").child(names2[k2]))
-            assert r.x >= -0.5 && r.x + r.w <= E2E_W + 0.5
-            assert r.x >= actions2.x - 0.5 && r.x + r.w <= actions2.x + actions2.w + 0.5
-            k2 += 1u64
+        for name in names {
+            let r = e2e_rect(w, mudae_crop.app.dock_button_id(name))
+            assert r.x >= dock.x - 0.5 && r.x + r.w <= dock.x + dock.w + 0.5
         }
+        let remove = e2e_rect(w, tkey.child("tile-name-row").child("tile-remove-btn-box").child("tile-remove-btn"))
+        assert remove.x >= tile.x - 0.5 && remove.x + remove.w <= tile.x + tile.w + 0.5
         idx += 1u64
     }
 }
@@ -443,7 +436,7 @@ test "R5: Esc fecha atalhos/configurações/tour e destaque mesmo com foco no pa
     assert !s.shortcuts_open
 
     // Painel aberto pelo clique de mouse no botão da barra: Esc fecha.
-    let btn = e2e_rect(w, ui.key("root").child("root-body").child("topbar").child("top-shortcuts"))
+    let btn = e2e_rect(w, ui.key("root").child("root-body").child("topbar").child("top-shortcuts-box").child("top-shortcuts"))
     e2e_click(mut w, mut s, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5)
     assert s.shortcuts_open
     e2e_key(mut w, mut s, .Escape, ui.Mods {})
@@ -641,8 +634,8 @@ test "E2E2 F2: importação alinha req/applied para o primeiro gesto subir textu
 test "E2E2 F2: Enter no botão Rotate focado gira um passo só e Ctrl+Z desfaz esse passo" {
     let s = e2e_ready(2u64)
     let w = e2e_scene(s, E2E_W, E2E_H)
-    // Tab até o foco cair no botão de girar (painel esquerdo, mesma msg).
-    let target = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel").child("left-rotate-btn")
+    // Tab até o foco cair no botão de girar (no dock).
+    let target = mudae_crop.app.dock_button_id("tile-rotate-btn")
     let tries: u64 = 0u64
     while tries < 400u64 {
         e2e_key(mut w, mut s, .Tab, ui.Mods {})

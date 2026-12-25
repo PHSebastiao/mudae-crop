@@ -183,11 +183,12 @@ test "sem bloco e com erro a barra fica discreta, sem campos" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     let text = decl_text(w)?
-    assert text.contains("Com uma imagem pronta, borda e paleta ficam aqui")
+    // Prancheta vazia: nem painel nem faixa, só o convite.
+    assert !text.contains("Com uma imagem pronta, borda e paleta ficam aqui")
     let panels_id = ui.key("root").child("root-body").child("panels")
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("palette-unavailable")) is .Some(_)
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .None
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("palette-row")) is .None
+    let left_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
+    assert ui.Scene.rect_of(w, panels_id) is .None
+    assert ui.Scene.rect_of(w, left_id) is .None
 
     let s2 = mudae_crop.app.State.new(.PtBr)
     let gen = mudae_crop.app.begin_import_path(mut s2, "/fotos/quebrado.png")
@@ -200,7 +201,9 @@ test "sem bloco e com erro a barra fica discreta, sem campos" {
     w2.prefer(.Instant)
     let sh2 = ui.FakeShell {}
     let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
-    assert ui.Scene.rect_of(w2, panels_id.child("border-bar").child("border-hex")) is .None
+    assert ui.Scene.rect_of(w2, panels_id.child("border-bar").child("palette-unavailable")) is .Some(_)
+    assert ui.Scene.rect_of(w2, panels_id.child("border-bar").child("palette-row")) is .None
+    assert ui.Scene.rect_of(w2, left_id.child("border-row").child("border-hex")) is .None
 }
 
 test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
@@ -232,9 +235,10 @@ test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
     assert text.contains("#FFFFFF · —")
     assert text.contains("#FF0000 · 75 %")
     let panels_id = ui.key("root").child("root-body").child("panels")
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-hex")) is .Some(_)
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("pad-hex")) is .Some(_)
-    assert ui.Scene.rect_of(w, panels_id.child("border-bar").child("border-width")) is .Some(_)
+    let left_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
+    assert ui.Scene.rect_of(w, left_id.child("border-row").child("border-hex")) is .Some(_)
+    assert ui.Scene.rect_of(w, left_id.child("pad-row").child("pad-hex")) is .Some(_)
+    assert ui.Scene.rect_of(w, left_id.child("border-row").child("border-width")) is .Some(_)
     let swatch_id = panels_id.child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
     assert ui.Scene.rect_of(w, swatch_id) is .Some(_)
 }
@@ -319,11 +323,17 @@ test "clique na cor pede a cópia do HEX e a Clip recebe o texto" {
     w.input_with(mut s, .Up { x, y }, mudae_crop.app.draw, mudae_crop.app.on)
     assert s.copy_pending
     assert s.copy_pending_hex == "#FF0000"
+    // A cor também vai para a borda, num passo que o Ctrl+Z desfaz.
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert mudae_crop.crop.hex_of(tile.doc.border.color) == "#FF0000" && tile.doc.border.width > 0u32,
+        .None => assert false,
+    }
 
     provide { MockClipCopyHex } {
         assert mudae_crop.app.execute_pending_copy(mut s)
         assert !s.copy_pending
         assert s.copied_hex == "#FF0000"
+        assert s.toast_text.contains("#FF0000") && !s.toast_error
     }
 }
 

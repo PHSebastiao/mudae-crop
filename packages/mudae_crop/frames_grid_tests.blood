@@ -63,6 +63,7 @@ priv fn fg_anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
                                 displayed_frame: 0u32,
                                 cache: mudae_crop.anim.FrameCache.default(),
                                 pending: [],
+                                view: mudae_crop.app.AnimView.new(),
                                 worker_started: false,
                                 anchored: false,
                                 is_video: false,
@@ -95,6 +96,7 @@ priv fn fg_anim_of(mut s: mudae_crop.app.State) -> mudae_crop.app.AnimTile {
                 displayed_frame: 0u32,
                 cache: mudae_crop.anim.FrameCache.default(),
                 pending: [],
+                view: mudae_crop.app.AnimView.new(),
                 worker_started: false,
                 anchored: false,
                 is_video: false,
@@ -193,7 +195,7 @@ test "remover quadro vira FrameEdit e sai da reprodução; retomar volta" {
     fg_click(mut s, 1u32, false)
     mudae_crop.app.frames_grid_apply_action(mut s, 1u8, 0u64)
     let tile = match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             return
@@ -249,7 +251,7 @@ test "duração por quadro editável em degraus de 10 ms, presa no corredor" {
     assert fg_anim_of(mut s).merged[0u64].delay_ms == 90u32
     // As trocas repetidas não acumulam edições: vale a última.
     let tile = match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             return

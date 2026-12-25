@@ -29,7 +29,7 @@ priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
 
 priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
     match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             mudae_crop.app.Tile {
@@ -68,6 +68,9 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 source_pixels: [],
                 adjust: false,
                 eyedropper: false,
+                live_pixels: [],
+                live_frame: std.u32.MAX,
+                live_paused: false,
                 gesture: .None,
                 pointer_x: 0.0,
                 pointer_y: 0.0,
@@ -263,7 +266,7 @@ test "bloco pronto desenha tamanhos, estimativa e botão Exportar" {
     assert text.contains("Exportar PNG")
     assert text.contains("12 KiB")
     let export_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions")
-    assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-btn")) is .Some(_)
+    assert ui.Scene.rect_of(w, export_id.child("tile-export-row").child("tile-export-btn-box").child("tile-export-btn")) is .Some(_)
 }
 
 test "Ctrl+S e Ctrl+Enter são registrados na raiz junto de Ctrl+O e Ctrl+V" {

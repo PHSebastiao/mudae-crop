@@ -7,7 +7,6 @@ namespace mudae_crop.i18n
 
 pub fn limit_key(error: mudae_crop.core.LimitError) -> Key {
     match error {
-        .SourceTooLarge => .LimitsSourceBytes,
         .ExportSideTooLarge => .LimitsExportSide,
         .SourceTooManyPixels => .LimitsSourcePixels,
     }

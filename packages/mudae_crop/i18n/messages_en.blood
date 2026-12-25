@@ -210,7 +210,7 @@ priv fn en(key: Key) -> str {
         .DownloadHttpStatus => "The server answered {status} for {host}.",
         .DownloadNotImageType => "The link does not point to an image or video ({type}). Use a direct link to PNG, JPG, GIF, WebP, MP4, MOV or WebM.",
         .DownloadNotImageHost => "The link {host} did not return a recognised image or video. Use a direct link to the file.",
-        .DownloadTooLarge => "The download is over 30 MB. Use a smaller file or optimize the GIF first.",
+        .DownloadTooLarge => "The download is over 1 GB. Use a smaller file or optimize the GIF first.",
         .DownloadCancelled => "Download cancelled.",
         .DownloadUnreachable => "Could not reach {host}. Check the connection or the link.",
         .DownloadFailedHost => "Could not download the link from {host}. {detail}",
@@ -624,7 +624,6 @@ priv fn en(key: Key) -> str {
         .TourBorderTitle => "Border and Palette",
         .TourBorderBody => "The Border is drawn last, after the enhancement. The Palette suggests colors taken from the image itself.",
         // --- limites e nomes (issue #41) ---
-        .LimitsSourceBytes => "The Source is over 30 MB. Use a smaller file.",
         .LimitsExportSide => "The Export is over 4096 px per side. Reduce the size.",
         .LimitsSourcePixels => "The Source is over 100 megapixels. Use a smaller image.",
         .LimitsNameNoFree => "There is no free name for \"{name}\" in this folder.",
@@ -775,5 +774,18 @@ priv fn en(key: Key) -> str {
         .UxGifSpeedLabel => "Speed",
         .UxBadgeUploadFailed => "upload failed",
         .UxWaifuGifNote => "waifu2x does not apply to GIF",
+        .UxToolbarAdjust => "Adjust",
+        .UxActiveFailedHint => "Active block failed. Select a ready block.",
+        .UxWaifuLabel => "waifu2x",
+        // --- original, balões e paleta na borda (rodada 5 da #84) ---
+        .UxRatioOriginal => "Original",
+        .UxTipHidden => "For sharing by link, without promoting it on the site. This is the Image Chest default.",
+        .UxTipPublic => "Open to everyone: anyone may come across it on Image Chest.",
+        .UxTipSecret => "The most private Image Chest option. Check that the link opens before using it in Mudae.",
+        .UxTipSensitive => "Marks the post as sensitive content (NSFW).",
+        .UxTipCredit => "Adds a link to Mudae Crop in the post description.",
+        .UxTipSamePost => "The next upload goes into your last post instead of creating a new one.",
+        .UxTipPalette => "Click to use it on the border and copy the code",
+        .UxBorderPicked => "Border color: {hex} · copied",
     }
 }

@@ -8,7 +8,6 @@ namespace mudae_crop.i18n
 
 pub fn import_key(error: mudae_crop.import.ImportError) -> Key {
     match error {
-        .SourceTooLarge => .LimitsSourceBytes,
         .SourceTooManyPixels => .LimitsSourcePixels,
         .UnsupportedKind => .ImportUnsupported,
         .VideoKind => .ImportVideoKind,

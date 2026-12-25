@@ -16,6 +16,9 @@ priv fn done_outcome(generation: u64, src_w: u32, src_h: u32) -> mudae_crop.app.
     }
 }
 
+/// `n` cards 9:14.
+priv fn even(n: u64) -> Vec<f64> { Vec.filled(n, mudae_crop.board.TILE_W) }
+
 priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
     let s = mudae_crop.app.State.new(.PtBr)
     let i: u64 = 0u64
@@ -30,22 +33,22 @@ priv fn ready_state_with(count: u64) -> mudae_crop.app.State {
 test "vista: enquadrar mostra todos, rolar esconde o começo, zoom aproxima" {
     let view = mudae_crop.board.BoardView.new()
     // A 1200 de largura cabem três blocos a zoom 1 (270+24 de passo).
-    let vis = mudae_crop.board.visible_indices(3u64, view, 1000.0, 800.0)
+    let vis = mudae_crop.board.visible_indices(even(3u64).view_of(), view, 1000.0, 800.0)
     assert vis.len() == 3u64
     // Ctrl+0: a fileira inteira cabe numa vista estreita.
-    let fit = mudae_crop.board.fit_view(6u64, 500.0, 700.0)
-    assert mudae_crop.board.visible_indices(6u64, fit, 500.0, 700.0).len() == 6u64
+    let fit = mudae_crop.board.fit_view(even(6u64).view_of(), 500.0, 700.0)
+    assert mudae_crop.board.visible_indices(even(6u64).view_of(), fit, 500.0, 700.0).len() == 6u64
     assert fit.scroll_x == 0.0 && fit.scroll_y == 0.0
     assert fit.zoom < 1.0
     // Rolagem funda: o primeiro bloco sai da tela.
-    let scrolled = mudae_crop.board.scroll_by(view, 1200.0, 0.0, 6u64, 500.0, 700.0)
-    assert !mudae_crop.board.is_visible(scrolled, 0u64, 500.0, 700.0)
+    let scrolled = mudae_crop.board.scroll_by(view, 1200.0, 0.0, even(6u64).view_of(), 500.0, 700.0)
+    assert !mudae_crop.board.is_visible(scrolled, even(6u64).view_of(), 0u64, 500.0, 700.0)
     // Zoom no cursor: a posição da rolagem acompanha o fator.
-    let zoomed = mudae_crop.board.zoom_at(view, 2.0, 100.0, 100.0, 6u64, 500.0, 700.0)
+    let zoomed = mudae_crop.board.zoom_at(view, 2.0, 100.0, 100.0, even(6u64).view_of(), 500.0, 700.0)
     assert zoomed.zoom == 2.0
     assert zoomed.scroll_x == 100.0
     // Zoom preso nos limites.
-    let maxed = mudae_crop.board.zoom_at(view, 100.0, 0.0, 0.0, 6u64, 500.0, 700.0)
+    let maxed = mudae_crop.board.zoom_at(view, 100.0, 0.0, 0.0, even(6u64).view_of(), 500.0, 700.0)
     assert maxed.zoom == mudae_crop.board.MAX_ZOOM
 }
 
@@ -136,7 +139,7 @@ test "virtualização: só o visível segura textura; fora da vista ela é liber
     // Rolou até o fim: o primeiro sai da vista e a decisão de liberação
     // consulta a vista corrente.
     let (vw, vh) = mudae_crop.app.board_viewport_pt(s, s.viewport_w, s.viewport_h)
-    s.board_view = mudae_crop.board.scroll_by(s.board_view, 2000.0, 0.0, 3u64, vw.to_f64(), vh.to_f64())
+    s.board_view = mudae_crop.board.scroll_by(s.board_view, 2000.0, 0.0, even(3u64).view_of(), vw.to_f64(), vh.to_f64())
     assert !mudae_crop.app.tile_texture_visible(s, 0u64)
     let ids: Vec<ui.ImageId> = []
     let ids = mudae_crop.app.release_tile_textures(mut s, 0u64, ids)
@@ -280,4 +283,46 @@ test "desfazer remoção durante a importação rearma o despacho" {
         .None => assert false,
     }
     assert s.queue.is_current(gen)
+}
+
+test "a forma do card é a da proporção, dentro dos limites" {
+    let (mw, mh) = mudae_crop.board.card_size(9.0 / 14.0)
+    assert (mw - 270.0).abs() < 0.01 && (mh - 420.0).abs() < 0.01
+    for aspect in [1.0f64, 16.0 / 9.0, 9.0 / 16.0, 21.0 / 9.0, 9.0 / 21.0, 4.0 / 5.0, 12.0, 0.1] {
+        let (w, h) = mudae_crop.board.card_size(aspect)
+        assert (w / h - aspect).abs() < 0.0001 * aspect
+        assert w <= mudae_crop.board.CARD_MAX_W + 0.01 && h <= mudae_crop.board.TILE_H + 0.01
+    }
+}
+
+test "trocar a proporção muda o card na tela, e o quadro antigo não estica" {
+    let s = ready_state_with(1u64)
+    mudae_crop.app.set_active_ratio(mut s, .Square)
+    let slot = match mudae_crop.app.active_tile(s) { .Some(t) => mudae_crop.app.next_tex_slot(t), .None => 0u64 }
+    assert mudae_crop.app.mark_texture_uploaded(mut s, slot, ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }))
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let stage_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("stage-center").child("stage-stack").child("board").child("board-row").child("tile-1").child("tile-stage-frame").child("tile-stage")
+    let .Some(stage) = ui.Scene.rect_of(w, stage_id) else { assert false; return }
+    assert (stage.w - stage.h).abs() < 0.5
+    assert stage.w > 300.0
+    // A prévia ainda é a 270×420 de antes: aparece nessa forma, centrada.
+    let .Some(old) = ui.Scene.rect_of(w, stage_id.child("tile-preview-box").child("tile-preview")) else { assert false; return }
+    assert (old.w / old.h - 9.0 / 14.0).abs() < 0.01
+    assert (old.x + old.w * 0.5 - stage.x - stage.w * 0.5).abs() < 1.0
+}
+
+test "proporções misturadas: cada card no seu lugar, sem sobrepor" {
+    let s = ready_state_with(3u64)
+    s.tiles[1u64].doc = mudae_crop.core.Doc.default()
+    s.tiles[1u64].doc.ratio = .R16x9
+    let widths = mudae_crop.app.board_widths(s)
+    let view = mudae_crop.board.BoardView.new()
+    for i in 1u64..3u64 {
+        let end = mudae_crop.board.tile_x(view, widths.view_of(), i - 1u64) + widths[i - 1u64]
+        assert (mudae_crop.board.tile_x(view, widths.view_of(), i) - end - mudae_crop.board.GAP).abs() < 0.01
+        assert mudae_crop.board.target_index_for_x(view, widths.view_of(), mudae_crop.board.tile_x(view, widths.view_of(), i)) == i
+    }
 }

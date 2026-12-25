@@ -1,0 +1,47 @@
+/// `Chrome`: a barra de título integrada. No Windows a faixa nativa sai e a
+/// barra do app assume (arrastar, minimizar, maximizar, fechar); no Linux o
+/// compositor continua dono da moldura e `attach` responde `false`.
+namespace mudae_crop.os
+
+/// O que os três botões da janela pedem ao sistema.
+@derive(Copy, Eq, Show)
+pub enum ChromeCommand {
+    Minimize
+    ToggleZoom
+    Close
+}
+
+/// Tudo na thread da janela, depois de ela existir.
+pub service Chrome {
+    /// `true` quando a barra do app passou a ser a da janela.
+    fn attach() -> bool
+    fn detach() -> ()
+    /// Largura da marca à esquerda (arrasta a janela) e se há um painel
+    /// aberto por cima da barra (aí só os botões da janela respondem).
+    fn zones(left_pt: i32, modal: bool) -> ()
+    fn command(cmd: ChromeCommand) -> ()
+    fn zoomed() -> bool
+}
+
+pub layer Chrome.Live: Chrome needs { Native } {
+    fn attach() -> bool { Native.chrome_attach() == 0 }
+
+    fn detach() -> () {
+        let _ = Native.chrome_detach()
+    }
+
+    fn zones(left_pt: i32, modal: bool) -> () {
+        let _ = Native.chrome_zones(left_pt, if modal { 1 } else { 0 })
+    }
+
+    fn command(cmd: ChromeCommand) -> () {
+        let code: i32 = match cmd {
+            .Minimize => 1,
+            .ToggleZoom => 2,
+            .Close => 3,
+        }
+        let _ = Native.chrome_command(code)
+    }
+
+    fn zoomed() -> bool { Native.chrome_zoomed() == 1 }
+}

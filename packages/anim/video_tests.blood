@@ -85,10 +85,6 @@ test "o índice do trecho nasce sem decodificar: contagem, atraso e redução" {
     assert reduced.frame_count == 20u32
     assert reduced.delay_ms == 100u32
     assert reduced.fps_milli == 10000u32
-    // A redução é visível na estimativa: um terço dos quadros.
-    let frame_bytes: u64 = 450u64 * 700u64 * 4u64
-    assert video_estimated_bytes(full.frame_count, frame_bytes) == 60u64 * frame_bytes
-    assert video_estimated_bytes(reduced.frame_count, frame_bytes) == 20u64 * frame_bytes
     // Origem a 60 trava nos 50 do GIF na contagem também.
     let capped = index_video(450u32, 700u32, 2000u64, 60000u32, 0u32)
     assert capped.fps_milli == 50000u32

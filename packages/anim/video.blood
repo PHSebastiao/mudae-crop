@@ -116,14 +116,6 @@ pub fn video_frame_start_ms(frame: u32, fps_milli: u32) -> u64 {
     frame.to_u64() * 1000000u64 / fps_milli.to_u64()
 }
 
-/// Estimativa grosseira do tamanho da animação (spec §7, critério da
-/// redução): bytes de UM quadro de saída vezes os quadros do trecho.
-/// É teto de leitura, não o GIF final — mas é o que faz a redução de
-/// taxa aparecer na estimativa: metade dos quadros, metade do valor.
-pub fn video_estimated_bytes(frame_count: u32, single_frame_bytes: u64) -> u64 {
-    frame_count.to_u64() * single_frame_bytes
-}
-
 /// O índice de um trecho de vídeo, no mesmo formato do índice do GIF:
 /// quadros ainda não unidos (unir iguais exigiria decodificar tudo, o
 /// que a spec proíbe de antemão; a reprodução não perde nada com isso).

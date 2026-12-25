@@ -647,7 +647,6 @@ pub enum Key {
     TourBorderTitle,
     TourBorderBody,
     // --- limites e nomes (issue #41) ---
-    LimitsSourceBytes,
     LimitsExportSide,
     LimitsSourcePixels,
     LimitsNameNoFree,
@@ -779,6 +778,19 @@ pub enum Key {
     UxGifSpeedLabel,
     UxBadgeUploadFailed,
     UxWaifuGifNote,
+    UxToolbarAdjust,
+    UxActiveFailedHint,
+    UxWaifuLabel,
+    // --- original, balões e paleta na borda (rodada 5 da #84) ---
+    UxRatioOriginal,
+    UxTipHidden,
+    UxTipPublic,
+    UxTipSecret,
+    UxTipSensitive,
+    UxTipCredit,
+    UxTipSamePost,
+    UxTipPalette,
+    UxBorderPicked,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1406,7 +1418,6 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.TourBorderTitle)
     keys.push(Key.TourBorderBody)
     // --- limites e nomes (issue #41) ---
-    keys.push(Key.LimitsSourceBytes)
     keys.push(Key.LimitsExportSide)
     keys.push(Key.LimitsSourcePixels)
     keys.push(Key.LimitsNameNoFree)
@@ -1557,5 +1568,18 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UxGifSpeedLabel)
     keys.push(Key.UxBadgeUploadFailed)
     keys.push(Key.UxWaifuGifNote)
+    keys.push(Key.UxToolbarAdjust)
+    keys.push(Key.UxActiveFailedHint)
+    keys.push(Key.UxWaifuLabel)
+    // --- original, balões e paleta na borda (rodada 5 da #84) ---
+    keys.push(Key.UxRatioOriginal)
+    keys.push(Key.UxTipHidden)
+    keys.push(Key.UxTipPublic)
+    keys.push(Key.UxTipSecret)
+    keys.push(Key.UxTipSensitive)
+    keys.push(Key.UxTipCredit)
+    keys.push(Key.UxTipSamePost)
+    keys.push(Key.UxTipPalette)
+    keys.push(Key.UxBorderPicked)
     keys
 }

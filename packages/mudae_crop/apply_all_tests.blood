@@ -85,7 +85,7 @@ test "o diálogo aparece no painel esquerdo quando aberto e some fechado" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     let dialog = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog")
     assert ui.Scene.rect_of(w, dialog) is .None
-    let button = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel").child("left-applyall-btn")
+    let button = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel").child("left-applyall-btn-box").child("left-applyall-btn")
     assert ui.Scene.rect_of(w, button) is .Some(_)
     mudae_crop.app.open_applyall_dialog(mut s)
     let w2 = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
@@ -93,7 +93,7 @@ test "o diálogo aparece no painel esquerdo quando aberto e some fechado" {
     let sh2 = ui.FakeShell {}
     let _ = w2.step_with(s, mut sh2, ui.OutlineText {}, mudae_crop.app.draw)
     assert ui.Scene.rect_of(w2, dialog) is .Some(_)
-    let frame_btn = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog").child("applyall-frame")
+    let frame_btn = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog").child("applyall-frame-row").child("applyall-frame")
     assert ui.Scene.rect_of(w2, frame_btn) is .Some(_)
     let confirm = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("applyall-dialog").child("applyall-actions").child("applyall-confirm")
     assert ui.Scene.rect_of(w2, confirm) is .Some(_)

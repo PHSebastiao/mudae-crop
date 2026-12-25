@@ -78,12 +78,20 @@ pub fn merge_frames(move raw: Vec<RawFrame>) -> Vec<Frame> {
 pub trait SequentialProducer {
     fn producer_seek(mut p: Self, frame: u32) fails { image.Error }
     fn producer_advance(mut p: Self) -> Option<RawFrame> fails { image.Error }
+    /// O próximo quadro que sai sem reposicionar; `None` se fechado ou no fim.
+    fn producer_cursor(p: Self) -> Option<u32>
 }
 
 /// Decodifica o quadro de origem `target` usando o ponto de retomada dele:
-/// posiciona no ponto e avança só o trecho que falta.
+/// posiciona no ponto e avança só o trecho que falta. Se o produtor já está
+/// entre o ponto e o alvo, segue de onde parou: voltar ao ponto reabria o
+/// arquivo e decodificava tudo de novo a cada quadro da reprodução.
 pub fn decode_at<P: SequentialProducer>(mut p: P, target: u32) -> Option<RawFrame> fails { image.Error } {
-    let from = resume_point(target)
+    let resume = resume_point(target)
+    let from: u32 = match p.producer_cursor() {
+        .Some(at) => if at > resume && at <= target { at } else { resume },
+        .None => resume,
+    }
     p.producer_seek(from)?
     let at: u32 = from
     let current: Option<RawFrame> = .None
@@ -153,17 +161,10 @@ pub fn FrameCache.clone_pixels(cache: FrameCache, frame: u32) -> Option<Vec<u8>>
 }
 
 priv fn cache_drop_at(mut cache: FrameCache, index: u64) {
-    let removed: CacheEntry = std.mem.replace(mut cache.entries[index], CacheEntry { frame: 0u32, pixels: [] })
-    cache.bytes_used -= removed.pixels.len()
-    let kept: Vec<CacheEntry> = []
-    let j: u64 = 0u64
-    while j < cache.entries.len() {
-        if j != index {
-            kept.push(cache.entries[j].clone())
-        }
-        j += 1u64
+    match cache.entries.try_remove(index) {
+        .Some(removed) => { cache.bytes_used -= removed.pixels.len() },
+        .None => {}
     }
-    cache.entries = kept
 }
 
 /// Insere (ou substitui) os pixels de um quadro, acertando a contagem.

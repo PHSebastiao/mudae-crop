@@ -29,10 +29,12 @@ pub const GRID_CELL_H: f32 = 76.0
 pub const GRID_SWATCH_W: f32 = 60.0
 pub const GRID_SWATCH_H: f32 = 44.0
 
-/// Blocos do mosaico da miniatura real (o quadro no cache desenhado em
-/// `THUMB_COLS × THUMB_ROWS` retângulos).
-pub const THUMB_COLS: u32 = 6u32
-pub const THUMB_ROWS: u32 = 4u32
+/// Amostras da miniatura real: os vértices de uma malha com a cor
+/// interpolada entre eles. A malha gasta (7−1)×(11−1)×2 = 120 triângulos;
+/// o canvas do `pkg/ui` corta em 128 — 12×8 retângulos pediam 192 e o pé de
+/// toda miniatura sumia.
+pub const THUMB_COLS: u32 = 7u32
+pub const THUMB_ROWS: u32 = 11u32
 
 /// Estado da grade: aberta ou não, a linha do topo visível, o quadro
 /// âncora do Shift+clique e o intervalo selecionado (fechado dos dois

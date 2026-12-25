@@ -35,6 +35,9 @@ priv fn anim_ready(generation: u64) -> mudae_crop.app.ImportOutcome {
 
 priv fn anim_frame(generation: u64, frame: u32, tag: u8) -> mudae_crop.app.ImportOutcome {
     .AnimFrame {
+        rev: 0u64,
+        full: false,
+        raw: [],
         generation,
         frame,
         preview_w: 4u32,
@@ -65,6 +68,7 @@ priv fn placeholder_anim() -> mudae_crop.app.AnimTile {
         displayed_frame: 0u32,
         cache: mudae_crop.anim.FrameCache.default(),
         pending: [],
+        view: mudae_crop.app.AnimView.new(),
         worker_started: false,
         anchored: false,
         is_video: false,
@@ -128,7 +132,7 @@ test "o relógio pula quadros: atrasou 250 ms e a tela já está no quadro 2" {
     let anim = anim_of(mut s)
     assert anim.displayed_frame == 2u32
     let tile = match mudae_crop.app.active_tile(s) {
-        .Some(tile) => tile,
+        .Some(tile) => tile.to_owned(),
         .None => {
             assert false
             return
@@ -348,7 +352,7 @@ priv fn estimate_one_frame(gen: u64, seq: u64) -> mudae_crop.app.ExportOutcome {
     }
 }
 
-test "estimativa do vídeo segue os quadros da taxa corrente" {
+test "estimativa do vídeo é a do PNG de um quadro, em qualquer taxa" {
     let s = ready_video_state()
     let gen = s.queue.generation
     arm_estimate(mut s, 1u64)
@@ -360,10 +364,8 @@ test "estimativa do vídeo segue os quadros da taxa corrente" {
             return
         },
     }
-    // 60 quadros a 30 fps: a estimativa é a do quadro vezes 60.
-    assert tile.est_bytes == 60000u64
-    assert tile.est_kind == 2u8
-    // Reduzindo para 25 fps, a mesma estimativa de quadro cai para 50.
+    assert tile.est_bytes == 1000u64
+    assert tile.est_kind == 1u8
     mudae_crop.app.anim_step_video_fps(mut s, true, 0u64)
     arm_estimate(mut s, 2u64)
     assert mudae_crop.app.apply_export_outcome(mut s, estimate_one_frame(gen, 2u64))
@@ -374,7 +376,7 @@ test "estimativa do vídeo segue os quadros da taxa corrente" {
             return
         },
     }
-    assert reduced.est_bytes == 50000u64
+    assert reduced.est_bytes == 1000u64
 }
 
 test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 2)" {
@@ -403,4 +405,122 @@ test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 
     // Reativar o bloco GIF promove a sessao de novo (issue #84 rodada 3).
     mudae_crop.app.activate_tile(mut s, 0u64)
     assert s.export_format is .Gif
+}
+
+priv fn view_frame(s: mudae_crop.app.State, frame: u32, rev: u64, full: bool, tag: u8) -> mudae_crop.app.ImportOutcome {
+    let generation: u64 = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => tile.generation,
+        .None => 0u64,
+    }
+    .AnimFrame { generation, frame, rev, full, preview_w: 4u32, preview_h: 4u32, pixels: Vec.filled(64u64, tag), raw: [] }
+}
+
+test "no Ajustar a animação continua: o quadro novo chega à origem inteira" {
+    let s = ready_anim_state()
+    mudae_crop.app.sync_anim_view(mut s)
+    let _ = mudae_crop.app.anim_advance(mut s, 1000u64)
+    mudae_crop.app.toggle_adjust(mut s)
+    mudae_crop.app.sync_anim_view(mut s)
+    let view = anim_of(mut s).view
+    assert view.full
+    // O relógio anda e o quadro 1 sobe para o palco do Ajustar.
+    let _ = mudae_crop.app.anim_advance(mut s, 1100u64)
+    assert anim_of(mut s).displayed_frame == 1u32
+    let outcome = view_frame(s, 1u32, view.rev, true, 7u8)
+    assert mudae_crop.app.apply_import_outcome(mut s, move outcome)
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => {
+            assert tile.adj_pixels[0u64] == 7u8
+            assert tile.adj_tex_seq != tile.adj_applied_seq
+            // O re-render parado (primeiro quadro) não volta por cima.
+            assert !tile.adj_dirty
+        },
+        .None => assert false,
+    }
+}
+
+test "mover a moldura no Ajustar não joga fora os quadros prontos" {
+    let s = ready_anim_state()
+    mudae_crop.app.toggle_adjust(mut s)
+    mudae_crop.app.sync_anim_view(mut s)
+    let rev = anim_of(mut s).view.rev
+    mudae_crop.app.set_active_scale_mode(mut s, .Pad)
+    mudae_crop.app.sync_anim_view(mut s)
+    assert anim_of(mut s).view.rev == rev
+}
+
+test "recorte novo troca a revisão; quadro atrasado não entra no cache" {
+    let s = ready_anim_state()
+    mudae_crop.app.sync_anim_view(mut s)
+    let rev = anim_of(mut s).view.rev
+    mudae_crop.app.set_active_ratio(mut s, .Square)
+    mudae_crop.app.sync_anim_view(mut s)
+    assert anim_of(mut s).view.rev > rev
+    let late = view_frame(s, 0u32, rev, false, 9u8)
+    assert mudae_crop.app.apply_import_outcome(mut s, move late)
+    assert !anim_of(mut s).cache.contains(0u32)
+}
+
+test "a fila de quadros tem teto, mesmo trocando o recorte sem parar" {
+    let s = ready_anim_state()
+    let sent: u32 = 0u32
+    for i in 0..10 {
+        mudae_crop.app.set_active_ratio(mut s, if i % 2 == 0 { .Square } else { .Mudae })
+        mudae_crop.app.sync_anim_view(mut s)
+        for _ in 0..5 {
+            match mudae_crop.app.anim_next_request(mut s) {
+                .Some(frame) => {
+                    mudae_crop.app.anim_mark_pending(mut s, frame)
+                    sent += 1u32
+                },
+                .None => {}
+            }
+        }
+    }
+    assert sent == mudae_crop.app.ANIM_IN_FLIGHT
+}
+
+test "conta-gotas no GIF pausa, lê o quadro da tela e volta a tocar" {
+    let s = ready_anim_state()
+    let _ = mudae_crop.app.anim_advance(mut s, 1000u64)
+    let _ = mudae_crop.app.anim_advance(mut s, 1100u64)
+    let _ = mudae_crop.app.on(mut s, .EyedropperToggle, ui.Cmds.new())
+    mudae_crop.app.sync_dropper(mut s, 1100u64)
+    mudae_crop.app.sync_anim_view(mut s)
+    assert !anim_of(mut s).player.playing
+    // Pede de novo o quadro da tela, agora com a origem junto.
+    assert mudae_crop.app.anim_next_request(mut s) is .Some(1u32)
+    let gen: u64 = match mudae_crop.app.active_tile(s) {
+        .Some(tile) => {
+            assert mudae_crop.app.dropper_wants(tile, 1u32)
+            // Sem a origem do quadro não há cor (nunca a do primeiro).
+            assert mudae_crop.app.dropper_pixels(tile).len() == 0u64
+            tile.generation
+        },
+        .None => 0u64,
+    }
+    let rev = anim_of(mut s).view.rev
+    assert mudae_crop.app.apply_import_outcome(mut s, .AnimFrame {
+        generation: gen, frame: 1u32, rev, full: false, preview_w: 4u32, preview_h: 4u32,
+        pixels: Vec.filled(64u64, 5u8), raw: Vec.filled(64u64, 42u8),
+    })
+    match mudae_crop.app.active_tile(s) {
+        .Some(tile) => assert mudae_crop.app.dropper_pixels(tile)[0u64] == 42u8,
+        .None => assert false,
+    }
+    let _ = mudae_crop.app.on(mut s, .EyedropperToggle, ui.Cmds.new())
+    mudae_crop.app.sync_dropper(mut s, 9000u64)
+    assert anim_of(mut s).player.playing
+    // O tempo parado não conta: continua do mesmo quadro.
+    let _ = mudae_crop.app.anim_advance(mut s, 9000u64)
+    assert anim_of(mut s).displayed_frame == 1u32
+}
+
+test "quadro adiantado não redesenha a janela; com a grade aberta, sim" {
+    let s = ready_anim_state()
+    mudae_crop.app.sync_anim_view(mut s)
+    let ahead = view_frame(s, 2u32, anim_of(mut s).view.rev, false, 5u8)
+    assert !mudae_crop.app.outcome_redraws(s, ahead)
+    s.grid.open = true
+    assert mudae_crop.app.outcome_redraws(s, ahead)
 }

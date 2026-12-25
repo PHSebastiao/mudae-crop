@@ -260,6 +260,10 @@ priv fn ApngProducer.producer_discard_to(mut p: ApngProducer, frame: u32) fails 
 }
 
 impl SequentialProducer for ApngProducer {
+    fn producer_cursor(p: Self) -> Option<u32> {
+        if p.opened { .Some(p.cursor) } else { .None }
+    }
+
     fn producer_seek(mut p: Self, frame: u32) fails { image.Error } {
         if !p.opened {
             p.producer_open()?

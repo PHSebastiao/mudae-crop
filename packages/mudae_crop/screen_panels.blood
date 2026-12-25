@@ -1,0 +1,976 @@
+/// As duas colunas e a faixa de cores (rodada 5 da #84). Esquerda: a
+/// **aparência** do card (proporção, encaixe, nitidez, borda, preenchimento).
+/// Direita: a **saída** (formato, tamanho, waifu2x, envio) com o único botão
+/// claro da tela. Embaixo: a paleta, com cada cor do tamanho que ocupa.
+namespace mudae_crop.app
+
+/// Uma opção de um segmentado: os botões dividem a linha por igual.
+priv fn segment(mut v: ui.View<Msg>, key: str, label: str, on: bool, live: bool, move msg: Msg) {
+    let st = tone_style(mut v, if on { Tone.Selected } else if live { Tone.Ghost } else { Tone.Off }, .Center, 2.0, 2.0, false)
+    v.button_box(key, label, .Fill, .Fill, st, move msg)
+    if on { v.describe(ui.SELECTED, "") } else if !live { v.describe(ui.DISABLED, "") }
+}
+
+/// O trilho rebaixado que junta as opções de um segmentado.
+priv fn segment_track(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(mudae_crop.theme.bg_deep()), radius: 10.0 })
+}
+
+priv fn field_box_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, .Left)
+        bg: .Some(mudae_crop.theme.bg_deep())
+        color: .Some(mudae_crop.theme.text())
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.line_control().with_alpha(0.55))
+        radius: mudae_crop.theme.RADIUS_FIELD
+        pad: ui.Insets.xy(8.0, 5.0)
+    })
+}
+
+/// Amostra de cor clicável (copia o HEX), com um fio para a cor escura não
+/// sumir no painel.
+priv fn color_chip(mut v: ui.View<Msg>, key: str, name: str, ink: ui.Color, w: f32, h: f32, move msg: Msg) {
+    let chip_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_SECTION, ui.FACE_REGULAR, .Center)
+        bg: .Some(ink)
+        hover_bg: .Some(ink)
+        pressed_bg: .Some(ink)
+        color: .Some(ui.Color.clear())
+        hover_color: .Some(ui.Color.clear())
+        pressed_color: .Some(ui.Color.clear())
+        border_w: 1.0
+        border: .Some(mudae_crop.theme.text().with_alpha(0.22))
+        hover_border: .Some(mudae_crop.theme.text())
+        radius: 6.0
+        pad: ui.Insets.xy(0.0, 0.0)
+    })
+    v.button_box(key, name, .Fixed { pt: w }, .Fixed { pt: h }, chip_style, move msg)
+}
+
+priv fn rgb_ink(rgb: mudae_crop.core.Rgb) -> ui.Color {
+    ui.Color.from_rgb((rgb.r.to_u32() << 16u32) | (rgb.g.to_u32() << 8u32) | rgb.b.to_u32(), 1.0)
+}
+
+/// O slider da nitidez: arrastar mostra o valor na hora; o histórico guarda
+/// o gesto inteiro como um passo só.
+pub fn drag_active_sharpness(mut s: State, value: u8, done: bool) {
+    let taken: Option<Tile> = take_active_for_edit(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let next: u8 = if value > 100u8 { 100u8 } else { value }
+            if tile_ready(tile) && (done || tile.doc.sharpness != next) {
+                let id = tile.id
+                tile.doc.sharpness = next
+                let after = tile.doc.clone()
+                if done { invalidate_anim_cache(mut tile) }
+                tile_after_gesture(mut tile, done)
+                put_active(mut s, move tile)
+                record_doc_edit(mut s, id, after, .Some(mudae_crop.core.Gesture.Slider))
+            } else {
+                put_active(mut s, move tile)
+            }
+        },
+        .None => {}
+    }
+}
+
+/// A coluna da aparência. Sem card pronto os controles ficam apagados — e
+/// com a prancheta vazia a coluna nem existe (`draw`).
+priv fn draw_left_content(s: State, mut v: ui.View<Msg>) {
+    let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let doc: mudae_crop.core.Doc = match active_tile(s) {
+        .Some(tile) => tile.doc.clone(),
+        .None => mudae_crop.core.Doc.default(),
+    }
+    let live: bool = panels_live(s)
+    let inner: f32 = mudae_crop.board.LEFT_W - 24.0
+    let left_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("left-panel")
+    v.scroll("left-panel", ui.Box { w: .Fixed { pt: mudae_crop.board.LEFT_W }, h: .Fill, align: .Start, gap: 6.0, pad: ui.Insets.xy(12.0, 14.0), style: panel_style }) { mut v =>
+        // Proporção: a forma do card desenhada, o menu e o deitar/levantar.
+        section_head(mut v, "left-ratio-head", s.i18n.text(.UxRatioTitle), "")
+        v.row("left-ratio-row", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0 }) { mut v =>
+            let ratio_w: f32 = inner - 40.0
+            let ratio_tone: Tone = if !live { .Off } else { .Soft }
+            let ratio_style = tone_style(mut v, ratio_tone, .Left, 38.0, 28.0, false)
+            let ratio_ink = tone_ink(ratio_tone)
+            let ratio_value: f64 = doc.ratio.value()
+            // "473:568" não diz nada a ninguém; "Original" diz.
+            let ratio_name: str = if doc.ratio is .Custom { .. } && original_ratio(s) == .Some(doc.ratio) {
+                s.i18n.text(.UxRatioOriginal)
+            } else {
+                doc.ratio.label()
+            }
+            v.stack("left-ratio-btn-box", ui.Box { w: .Fixed { pt: ratio_w }, h: .Fixed { pt: 34.0 } }) { mut v =>
+                v.button_box("left-ratio-btn", ratio_name, .Fixed { pt: ratio_w }, .Fixed { pt: 34.0 }, ratio_style, .ToggleRatioMenu)
+                v.describe(if !live { ui.DISABLED } else if s.ratio_menu_open { ui.EXPANDED } else { 0u8 }, "")
+                v.canvas_static("left-ratio-shape", ui.Size { w: ratio_w, h: 34.0 }, |mut c| {
+                    paint_ratio_shape(mut c, ratio_value, 20.0, 17.0, 18.0, ratio_ink)
+                    paint_icon(mut c, .Chevron, ratio_w - 26.0, 9.0, ratio_ink)
+                })
+                v.decorative()
+            }
+            icon_button(mut v, "left-invert-ratio-btn", .Swap, s.i18n.text(.UxInvertRatio), 34.0, 34.0, ratio_tone, .InvertRatio)
+        }
+        if s.ratio_menu_open && live {
+            draw_ratio_menu(s, doc.ratio, inner, mut v)
+        }
+        group_gap(mut v, "left-gap-1", 6.0)
+
+        // Encaixe: quatro modos com desenho; a linha embaixo explica o que
+        // está sob o ponteiro, ou o escolhido.
+        section_head(mut v, "left-scale-title", s.i18n.text(.RailScale), "")
+        let mode_now = doc.crop.mode
+        let half: f32 = (inner - 6.0) * 0.5
+        let hot = v.hovered()
+        let ab = left_id.child("left-scale-row-ab")
+        let cd = left_id.child("left-scale-row-cd")
+        let hint_key: mudae_crop.i18n.Key = if hot == ab.child("left-scale-fit-box").child("left-scale-fit") {
+            .RailModeFitHint
+        } else if hot == ab.child("left-scale-pad-box").child("left-scale-pad") {
+            .RailModePadHint
+        } else if hot == cd.child("left-scale-fullwidth-box").child("left-scale-fullwidth") {
+            .RailModeFullWidthHint
+        } else if hot == cd.child("left-scale-fullheight-box").child("left-scale-fullheight") {
+            .RailModeFullHeightHint
+        } else {
+            match mode_now {
+                .Fit => .RailModeFitHint,
+                .Pad => .RailModePadHint,
+                .FullWidth => .RailModeFullWidthHint,
+                .FullHeight => .RailModeFullHeightHint,
+            }
+        }
+        v.row("left-scale-row-ab", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            label_button(mut v, "left-scale-fit", .ScaleCover, s.i18n.text(.RailModeFit), .Fixed { pt: half }, 32.0, if !live { .Off } else if mode_now is .Fit { .Selected } else { .Soft }, .SetScaleMode(mudae_crop.core.ScaleMode.Fit))
+            label_button(mut v, "left-scale-pad", .ScaleContain, s.i18n.text(.RailModePad), .Fixed { pt: half }, 32.0, if !live { .Off } else if mode_now is .Pad { .Selected } else { .Soft }, .SetScaleMode(mudae_crop.core.ScaleMode.Pad))
+        }
+        v.row("left-scale-row-cd", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            label_button(mut v, "left-scale-fullwidth", .ScaleWidth, s.i18n.text(.RailModeFullWidth), .Fixed { pt: half }, 32.0, if !live { .Off } else if mode_now is .FullWidth { .Selected } else { .Soft }, .SetScaleMode(mudae_crop.core.ScaleMode.FullWidth))
+            label_button(mut v, "left-scale-fullheight", .ScaleHeight, s.i18n.text(.RailModeFullHeight), .Fixed { pt: half }, 32.0, if !live { .Off } else if mode_now is .FullHeight { .Selected } else { .Soft }, .SetScaleMode(mudae_crop.core.ScaleMode.FullHeight))
+        }
+        if live { v.text_box("left-scale-hint", s.i18n.text(hint_key), .Fill, .Hug, meta_style) }
+        group_gap(mut v, "left-gap-2", 6.0)
+
+        // Nitidez: arrastar ou − / +.
+        section_head(mut v, "left-sharp-title", s.i18n.text(.RailSharpnessLabel), if live { "${doc.sharpness}" } else { "" })
+        let tool: Tone = if live { .Ghost } else { .Off }
+        v.row("left-sharp-row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0 }) { mut v =>
+            let slider_w: f32 = inner - 64.0
+            let sharp_frac: f32 = doc.sharpness.to_f32() / 100.0
+            icon_button(mut v, "left-sharp-down", .Minus, "${s.i18n.text(.RailSharpnessLabel)} -5", 28.0, 28.0, tool, .SharpnessDown)
+            v.canvas_static("left-sharp-slider", ui.Size { w: slider_w, h: 28.0 }, |mut c| {
+                paint_slider(mut c, slider_w, 28.0, sharp_frac, live)
+            })
+            if live {
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    if ev.kind is .Cancel || !(ev.rect.w > 14.0) { return .None }
+                    let r: f32 = std.num.clamp<f32>((ev.x - ev.rect.x - 6.0) / (ev.rect.w - 12.0), 0.0, 1.0)
+                    .Some(.SharpnessDrag((r * 100.0 + 0.5).to_u8(), ev.kind is .End))
+                })
+            }
+            icon_button(mut v, "left-sharp-up", .Plus, "${s.i18n.text(.RailSharpnessLabel)} +5", 28.0, 28.0, tool, .SharpnessUp)
+        }
+        group_gap(mut v, "left-gap-3", 6.0)
+
+        if live {
+            draw_color_fields(s, doc, inner, mut v)
+        }
+
+        if s.tiles.len() >= 2u64 {
+            group_gap(mut v, "left-gap-5", 6.0)
+            label_button(mut v, "left-applyall-btn", .Layers, s.i18n.text(.ApplyAllTitle), .Fixed { pt: inner }, 34.0, .Soft, .OpenApplyAll)
+        }
+        if batch_importing(s) {
+            let (done, total) = batch_progress(s)
+            let progress_text = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppImportingCount).uint("done", done).uint("total", total),
+            )
+            v.text("left-batch-progress", progress_text, meta_style)
+            let cancel_style = tone_style(mut v, .Soft, .Center, 8.0, 8.0, false)
+            v.button_box("left-batch-cancel-btn", s.i18n.text(.BatchCancelImports), .Fill, .Fixed { pt: 32.0 }, cancel_style, .CancelBatchImport)
+        }
+    }
+}
+
+/// A proporção da imagem do card ativo, já girada.
+pub fn original_ratio(s: State) -> Option<mudae_crop.core.Ratio> {
+    match active_tile(s) {
+        .Some(tile) => {
+            let size = mudae_crop.crop.bounds_of(tile.doc, tile_source(tile))
+            if size.w < 1.0 || size.h < 1.0 { return .None }
+            .Some(mudae_crop.core.Ratio.from_sides(size.w.to_u32(), size.h.to_u32()))
+        },
+        .None => .None,
+    }
+}
+
+/// O menu de proporções: treze formas de verdade, quatro por linha, e a da
+/// própria imagem no espaço que sobra ao lado da última.
+priv fn draw_ratio_menu(s: State, current: mudae_crop.core.Ratio, inner: f32, mut v: ui.View<Msg>) {
+    let presets: [mudae_crop.core.Ratio; 13] = [
+        mudae_crop.core.Ratio.Mudae, mudae_crop.core.Ratio.R2x3,
+        mudae_crop.core.Ratio.R3x4, mudae_crop.core.Ratio.R4x5,
+        mudae_crop.core.Ratio.R9x16, mudae_crop.core.Ratio.R9x21,
+        mudae_crop.core.Ratio.Square, mudae_crop.core.Ratio.R5x4,
+        mudae_crop.core.Ratio.R4x3, mudae_crop.core.Ratio.R3x2,
+        mudae_crop.core.Ratio.MudaeLandscape, mudae_crop.core.Ratio.R16x9,
+        mudae_crop.core.Ratio.R21x9,
+    ]
+    let cell_w: f32 = (inner - 12.0) / 4.0
+    let cell_h: f32 = 50.0
+    v.col("left-ratio-menu", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 4.0 }) { mut v =>
+        let row: u64 = 0u64
+        while row * 4u64 < presets.len() {
+            v.row("left-ratio-menu-$row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                let col: u64 = 0u64
+                while col < 4u64 && row * 4u64 + col < presets.len() {
+                    let ix = row * 4u64 + col
+                    let preset = presets[ix]
+                    let tone: Tone = if preset == current { .Selected } else { .Ghost }
+                    let base_style = tone_style(mut v, tone, .Center, 0.0, 0.0, false)
+                    let cell_style = v.style(ui.Style {
+                        font: ui.Font.aligned(mudae_crop.theme.FONT_SECTION, ui.FACE_MEDIUM, .Center)
+                        pad: ui.Insets { left: 0.0, top: 30.0, right: 0.0, bottom: 4.0 }
+                        ..v.lookup_style(base_style)
+                    })
+                    let ink = tone_ink(tone)
+                    let shape: f64 = preset.value()
+                    v.stack("left-ratio-$ix-box", ui.Box { w: .Fixed { pt: cell_w }, h: .Fixed { pt: cell_h } }) { mut v =>
+                        v.button_box("left-ratio-$ix", preset.label(), .Fixed { pt: cell_w }, .Fixed { pt: cell_h }, cell_style, .SetRatio(preset))
+                        v.canvas_static("left-ratio-$ix-shape", ui.Size { w: cell_w, h: cell_h }, |mut c| {
+                            paint_ratio_shape(mut c, shape, cell_w * 0.5, 18.0, 20.0, ink)
+                        })
+                        v.decorative()
+                    }
+                    col += 1u64
+                }
+                if (row + 1u64) * 4u64 > presets.len() {
+                    draw_original_cell(s, current, cell_w * 3.0 + 8.0, cell_h, mut v)
+                }
+            }
+            row += 1u64
+        }
+    }
+}
+
+/// "Original": a forma e as medidas da imagem do card.
+priv fn draw_original_cell(s: State, current: mudae_crop.core.Ratio, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let .Some(original) = original_ratio(s) else { return }
+    let .Some(tile) = active_tile(s) else { return }
+    let size = mudae_crop.crop.bounds_of(tile.doc, tile_source(tile))
+    let tone: Tone = if original == current { .Selected } else { .Ghost }
+    let ink = tone_ink(tone)
+    let shape: f64 = original.value()
+    let base_style = tone_style(mut v, tone, .Center, 0.0, 0.0, false)
+    let cell_style = v.style(ui.Style {
+        font: ui.Font.aligned(mudae_crop.theme.FONT_SECTION, ui.FACE_MEDIUM, .Center)
+        pad: ui.Insets { left: 0.0, top: 30.0, right: 0.0, bottom: 4.0 }
+        ..v.lookup_style(base_style)
+    })
+    let name = "${s.i18n.text(.UxRatioOriginal)} · ${size.w.to_u32()}×${size.h.to_u32()}"
+    v.stack("left-ratio-original-box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box("left-ratio-original", name, .Fixed { pt: w }, .Fixed { pt: h }, cell_style, .SetRatio(original))
+        v.canvas_static("left-ratio-original-shape", ui.Size { w, h }, |mut c| {
+            paint_ratio_shape(mut c, shape, w * 0.5, 18.0, 20.0, ink)
+        })
+        v.decorative()
+    }
+}
+
+/// Borda (cor, largura) e preenchimento, na coluna da aparência.
+priv fn draw_color_fields(s: State, doc: mudae_crop.core.Doc, inner: f32, mut v: ui.View<Msg>) {
+    let field_style = field_box_style(mut v)
+    let hex_w: f32 = inner - 28.0 - 28.0 - 34.0 - 28.0 - 14.0
+    section_head(mut v, "border-label", s.i18n.text(.BorderLabel), "")
+    v.row("border-row", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        color_chip(mut v, "border-swatch", s.i18n.text(.BorderCopyTitle), rgb_ink(doc.border.color), 28.0, 28.0, .BorderCopyClicked)
+        v.field(
+            "border-hex",
+            s.i18n.text(.BorderHexLabel),
+            s.border_hex_text.clone(),
+            ui.FieldSpec { w: .Fixed { pt: hex_w }, h: .Fixed { pt: 28.0 }, style: field_style },
+            |move text: str| -> Msg { .BorderHexChanged(text) },
+        )
+        icon_button(mut v, "border-width-down", .Minus, "${s.i18n.text(.BorderWidthLabel)} -", 28.0, 28.0, .Ghost, .BorderWidthDown)
+        v.field(
+            "border-width",
+            s.i18n.text(.BorderWidthLabel),
+            s.border_width_text.clone(),
+            ui.FieldSpec { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 28.0 }, style: field_style },
+            |move text: str| -> Msg { .BorderWidthChanged(text) },
+        )
+        icon_button(mut v, "border-width-up", .Plus, "${s.i18n.text(.BorderWidthLabel)} +", 28.0, 28.0, .Ghost, .BorderWidthUp)
+    }
+    group_gap(mut v, "left-gap-4", 6.0)
+    section_head(mut v, "pad-label", s.i18n.text(.ApplyAllFill), "")
+    v.row("pad-row", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        color_chip(mut v, "pad-swatch", s.i18n.text(.PanelsPadHexLabel), rgb_ink(doc.pad_color), 28.0, 28.0, .PadCopyClicked)
+        v.field(
+            "pad-hex",
+            s.i18n.text(.PanelsPadHexLabel),
+            s.pad_hex_text.clone(),
+            ui.FieldSpec { w: .Fixed { pt: hex_w }, h: .Fixed { pt: 28.0 }, style: field_style },
+            |move text: str| -> Msg { .PadHexChanged(text) },
+        )
+    }
+    if s.hex_invalid {
+        let danger_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
+        v.text_box("panels-hex-error", s.i18n.text(.HexInvalid), .Fill, .Hug, danger_style)
+    }
+}
+
+/// Largura de cada cor na faixa: um mínimo clicável e o resto repartido
+/// pela participação. O branco do Mudae não tem participação: fica no piso.
+pub fn palette_widths(shares: [f64], total_w: f32, gap: f32, floor: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = shares.len()
+    if n == 0u64 { return out }
+    let room: f32 = total_w - gap * (n - 1u64).to_f32()
+    let low: f32 = if floor * n.to_f32() > room { room / n.to_f32() } else { floor }
+    let sum: f64 = 0.0
+    for share in shares {
+        if share > 0.0 { sum += share }
+    }
+    let extra: f32 = room - low * n.to_f32()
+    for share in shares {
+        let part: f32 = if sum > 0.0 && share > 0.0 { (share / sum).to_f32() } else { 0.0 }
+        out.push(low + extra * part)
+    }
+    out
+}
+
+/// A faixa da paleta (issue #47): as cores do recorte, cada uma na largura
+/// que ocupa na imagem. O texto à esquerda lê a cor sob o ponteiro; clicar
+/// põe a cor na borda e copia o HEX.
+priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
+    let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
+    let label_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    v.col("panels", ui.Box { w: .Fill, h: .Fixed { pt: PALETTE_BAR_H }, align: .Start, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: panel_style }) { mut v =>
+        v.row("border-bar", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            if !panels_live(s) {
+                let unavailable_key: mudae_crop.i18n.Key = if any_tile_ready(s) { .UxActiveFailedHint } else { .PanelsUnavailable }
+                v.text("palette-unavailable", s.i18n.text(unavailable_key), label_style)
+            } else {
+                let label_w: f32 = 168.0
+                let (info, info_ink) = palette_info(s, mut v)
+                let info_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, info_ink, .Left)
+                v.text_box("palette-label", info, .Fixed { pt: label_w }, .Hug, info_style)
+                let strip_w: f32 = std.num.max<f32>(v.width() - 24.0 - label_w - 32.0 - 16.0, 120.0)
+                v.row("palette-row", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                    if s.pal.colors.is_empty() {
+                        v.text_box("palette-empty", s.i18n.text(.BorderEmpty), .Fixed { pt: strip_w }, .Hug, label_style)
+                    } else {
+                        let shares: Vec<f64> = []
+                        for color in s.pal.colors.view_of() { shares.push(color.share) }
+                        let widths = palette_widths(shares.view_of(), strip_w, 3.0, 32.0)
+                        v.row("palette-swatches", ui.Box { w: .Fixed { pt: strip_w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 3.0 }) { mut v =>
+                            for i in 0..s.pal.colors.len() {
+                                let color = s.pal.colors[i]
+                                v.row("palette-entry-$i", ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                                    color_chip(mut v, "palette-swatch-$i", palette_share_text(s, color), rgb_ink(color.rgb), widths[i], 28.0, .PaletteSwatchClicked(mudae_crop.panels.swatch_hex(color)))
+                                }
+                            }
+                        }
+                    }
+                    icon_button(mut v, "palette-recalc", .Rotate, s.i18n.text(.BorderRecalcTitle), 32.0, 32.0, .Ghost, .PaletteRecalc)
+                }
+            }
+        }
+    }
+}
+
+/// HEX e participação de uma cor, no texto do catálogo.
+priv fn palette_share_text(s: State, color: mudae_crop.pixels.PaletteColor) -> str {
+    let hex = mudae_crop.panels.swatch_hex(color)
+    if color.role is mudae_crop.pixels.PaletteRole.White {
+        s.i18n.render(mudae_crop.i18n.TextRef.new(.PanelsSwatchShareWhite).text("hex", hex))
+    } else {
+        s.i18n.render(
+            mudae_crop.i18n.TextRef.new(.PanelsSwatchShare)
+                .text("hex", hex)
+                .uint("percent", mudae_crop.panels.participation_percent(color.share)),
+        )
+    }
+}
+
+/// Quantos itens da coluna da saída têm balão; depois deles vêm as cores.
+pub const OUTPUT_TIPS: u64 = 6u64
+
+/// O id de cada item com balão, na ordem de `tip_rects`.
+pub fn tip_target_id(index: u64) -> ui.Id {
+    if index >= OUTPUT_TIPS {
+        let i: u64 = index - OUTPUT_TIPS
+        return ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-$i").child("palette-swatch-$i")
+    }
+    let options = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-panel-scroll").child("tile-export").child("tile-upload-options")
+    match index {
+        0u64 => options.child("tile-upload-privacy").child("tile-upload-hidden"),
+        1u64 => options.child("tile-upload-privacy").child("tile-upload-public"),
+        2u64 => options.child("tile-upload-privacy").child("tile-upload-secret"),
+        3u64 => options.child("tile-upload-sensitive-row").child("tile-upload-sensitive"),
+        4u64 => options.child("tile-upload-credit-row").child("tile-upload-credit"),
+        _ => options.child("tile-upload-samepost-row").child("tile-upload-samepost"),
+    }
+}
+
+/// Guarda onde os itens com balão foram desenhados: o desenho seguinte não
+/// tem como perguntar, e a coluna rola.
+pub fn sync_tip_rects(mut s: State, w: ui.Scene<Msg>) {
+    s.tip_rects = []
+    if s.tiles.is_empty() { return }
+    for i in 0..OUTPUT_TIPS + s.pal.colors.len() {
+        s.tip_rects.push(ui.Scene.rect_of(w, tip_target_id(i)))
+    }
+}
+
+/// O balão do item sob o ponteiro: à esquerda da coluna da saída, ou em
+/// cima da cor.
+priv fn draw_item_tip(s: State, mut v: ui.View<Msg>) {
+    if overlay_open(s) { return }
+    let hot = v.hovered()
+    if hot.is_none() { return }
+    for i in 0..s.tip_rects.len() {
+        if hot == tip_target_id(i) {
+            let .Some(at) = s.tip_rects[i] else { return }
+            let key: mudae_crop.i18n.Key = match i {
+                0u64 => .UxTipHidden,
+                1u64 => .UxTipPublic,
+                2u64 => .UxTipSecret,
+                3u64 => .UxTipSensitive,
+                4u64 => .UxTipCredit,
+                5u64 => .UxTipSamePost,
+                _ => .UxTipPalette,
+            }
+            let text = s.i18n.text(key)
+            let card_style = v.style(ui.Style {
+                bg: .Some(mudae_crop.theme.raised())
+                border_w: 1.0
+                border: .Some(mudae_crop.theme.line_control().with_alpha(0.6))
+                radius: 8.0
+                shadow_blur: 12.0
+                shadow_dy: 3.0
+                shadow_alpha: 0.35
+            })
+            let words = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text(), .Left)
+            let vw = v.width()
+            let vh = v.height()
+            if i >= OUTPUT_TIPS {
+                let tip_w: f32 = v.measure_text(text, ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)) + 24.0
+                let left: f32 = std.num.clamp<f32>(at.x + at.w * 0.5 - tip_w * 0.5, 8.0, std.num.max<f32>(vw - tip_w - 8.0, 8.0))
+                v.col("item-tip-layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: vh - at.y + 8.0 } }) { mut v =>
+                    v.row("item-tip", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: card_style }) { mut v =>
+                        v.text("item-tip-text", text, words)
+                    }
+                }
+            } else {
+                let top: f32 = std.num.clamp<f32>(at.y, TOPBAR_BAR_H, std.num.max<f32>(vh - 90.0, TOPBAR_BAR_H))
+                v.col("item-tip-layer", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start, pad: ui.Insets { left: 0.0, top, right: mudae_crop.board.RIGHT_W + 8.0, bottom: 0.0 } }) { mut v =>
+                    v.row("item-tip", ui.Box { w: .Fixed { pt: 250.0 }, h: .Hug, align: .Center, pad: ui.Insets.xy(12.0, 9.0), style: card_style }) { mut v =>
+                        v.text_box("item-tip-text", text, .Fill, .Hug, words)
+                    }
+                }
+            }
+            return
+        }
+    }
+}
+
+/// O texto à esquerda da faixa: a cor sob o ponteiro, a recém-copiada ou o
+/// nome da faixa.
+priv fn palette_info(s: State, mut v: ui.View<Msg>) -> (str, ui.Color) {
+    let swatches = ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-swatches")
+    let hot = v.hovered()
+    if !hot.is_none() {
+        for i in 0..s.pal.colors.len() {
+            if hot == swatches.child("palette-entry-$i").child("palette-swatch-$i") {
+                let color = s.pal.colors[i]
+                if s.copied_hex.len() == 0u64 || s.copied_hex != mudae_crop.panels.swatch_hex(color) {
+                    return (palette_share_text(s, color), mudae_crop.theme.text())
+                }
+            }
+        }
+    }
+    if s.copied_hex.len() > 0u64 {
+        return (s.i18n.render(mudae_crop.i18n.TextRef.new(.AppCopied).text("value", s.copied_hex.clone())), mudae_crop.theme.ok())
+    }
+    (s.i18n.text(.BorderPalette), mudae_crop.theme.text_faint())
+}
+
+/// O trilho da janela estreita (< 1120 px, spec §12): abre a coluna da
+/// aparência ao lado e aplica a todos.
+priv fn draw_left_icons(s: State, mut v: ui.View<Msg>) {
+    let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
+    v.col("left-icons", ui.Box { w: .Fixed { pt: mudae_crop.board.LEFT_ICONS_W }, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(0.0, 10.0), style: panel_style }) { mut v =>
+        icon_button(mut v, "left-icons-panel", .Tune, s.i18n.text(.RailFrame), 36.0, 36.0, if s.left_open { .Selected } else { .Soft }, .ToggleLeftPanel)
+        if s.tiles.len() >= 2u64 {
+            icon_button(mut v, "left-icons-applyall", .Layers, s.i18n.text(.ApplyAllTitle), 36.0, 36.0, .Ghost, .OpenApplyAll)
+        }
+    }
+}
+
+/// Uma linha de tamanho: nome à esquerda, medidas à direita.
+priv fn size_row(mut v: ui.View<Msg>, key: str, name: str, dims: str, on: bool, w: f32, move msg: Msg) {
+    let h: f32 = 30.0
+    let st = tone_style(mut v, if on { Tone.Selected } else { Tone.Ghost }, .Left, 30.0, 76.0, false)
+    let dims_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, if on { mudae_crop.theme.text() } else { mudae_crop.theme.text_faint() }, .Right)
+    v.stack("$key-box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box(key, name, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        if on { v.describe(ui.SELECTED, dims.clone()) } else { v.describe(0u8, dims.clone()) }
+        v.canvas_static("$key-dot", ui.Size { w: 30.0, h }, |mut c| {
+            let ring = ui.canvas.StrokeStyle { width: 1.5, ink: if on { mudae_crop.theme.focus() } else { mudae_crop.theme.line_control() }, caps: ui.CAP_ROUND }
+            ui.canvas.Ctx.arc(mut c, ui.canvas.Pt.new(15.0, h * 0.5), 5.5, 0.0, 6.2832, ring)
+            if on { paint_disc(mut c, 15.0, h * 0.5, 3.0, mudae_crop.theme.focus()) }
+        })
+        v.decorative()
+        v.row("$key-dims", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.text("$key-dims-text", dims, dims_style)
+        }
+        v.decorative()
+    }
+}
+
+/// As escolhas da saída (parte que rola): formato, tamanho, waifu2x e envio.
+priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
+    let track = segment_track(mut v)
+    let field_style = field_box_style(mut v)
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let warn_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.warn(), .Left)
+    let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
+    let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
+    let source = tile_source(tile)
+    let (out_w, out_h) = if tile.doc.upscale.enabled {
+        let (_, _, fw, fh) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
+        (fw, fh)
+    } else {
+        tile.doc.output_size()
+    }
+    v.col("tile-export", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+        let out_now = tile.doc.out
+        let (nat_w, nat_h) = mudae_crop.core.native_size(tile.doc.crop.rect)
+        let (c1_w, c1_h) = match mudae_crop.core.Ratio.card_size(tile.doc.ratio, 1u8) { .Some(dims) => dims, .None => (225u32, 350u32) }
+        let (c2_w, c2_h) = match mudae_crop.core.Ratio.card_size(tile.doc.ratio, 2u8) { .Some(dims) => dims, .None => (450u32, 700u32) }
+        let (cu_w, cu_h) = match out_now { .Custom { w: cw2, h: ch2, .. } => (cw2, ch2), _ => (out_w, out_h) }
+        let is_custom: bool = match out_now { .Custom { .. } => true, _ => false }
+        section_head(mut v, "tile-export-heading", s.i18n.text(.ExportSizeHeading), "")
+        v.col("tile-export-sizes", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+            size_row(mut v, "tile-export-native", s.i18n.text(.ExportNative), "${nat_w}×${nat_h}", out_now is .Native, meta_w, .SetOutNative)
+            size_row(mut v, "tile-export-carta1", s.i18n.text(.ExportCarta1), "${c1_w}×${c1_h}", match out_now { .Card { scale: 1u8 } => true, _ => false }, meta_w, .SetOutCard1)
+            size_row(mut v, "tile-export-carta2", s.i18n.text(.ExportCarta2), "${c2_w}×${c2_h}", match out_now { .Card { scale: 2u8 } => true, _ => false }, meta_w, .SetOutCard2)
+            size_row(mut v, "tile-export-custom", s.i18n.text(.ExportCustom), if is_custom { "${cu_w}×${cu_h}" } else { "" }, is_custom, meta_w, .SetOutCustom)
+        }
+        if is_custom {
+            let locked = match out_now { .Custom { locked, .. } => locked, _ => true }
+            let side_w: f32 = (meta_w - 44.0) * 0.5
+            v.row("tile-export-custom-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                v.field(
+                    "tile-export-width",
+                    s.i18n.text(.ExportWidthLabel),
+                    tile.custom_w_text.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: side_w }, h: .Fixed { pt: 30.0 }, style: field_style },
+                    |move text: str| -> Msg { .CustomWidthChanged(text) },
+                )
+                icon_button(mut v, "tile-export-lock", if locked { .Lock } else { .Unlock }, if locked { s.i18n.text(.ExportLockedTitle) } else { s.i18n.text(.ExportUnlockedTitle) }, 32.0, 30.0, if locked { .Selected } else { .Ghost }, .ToggleCustomLock)
+                v.field(
+                    "tile-export-height",
+                    s.i18n.text(.ExportHeightLabel),
+                    tile.custom_h_text.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: side_w }, h: .Fixed { pt: 30.0 }, style: field_style },
+                    |move text: str| -> Msg { .CustomHeightChanged(text) },
+                )
+            }
+        }
+        for warning in mudae_crop.export_png.export_warnings(tile.doc.clone(), source).view_of() {
+            match warning {
+                .AboveNative => {
+                    v.text_box("tile-export-warn-upscale", s.i18n.text(.ExportAboveNativeHint), .Fill, .Hug, warn_style)
+                },
+                .OffCardRatio => {
+                    v.text_box("tile-export-warn-ratio", s.i18n.text(.ExportOffRatioHint), .Fill, .Hug, warn_style)
+                },
+                .NativeCapped => {
+                    let hint = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportNativeCappedHint)
+                            .uint("width", nat_w.to_u64())
+                            .uint("height", nat_h.to_u64())
+                            .uint("side", mudae_crop.core.EXPORT_SIDE_LIMIT.to_u64()),
+                    )
+                    v.text_box("tile-export-warn-capped", hint, .Fill, .Hug, warn_style)
+                },
+            }
+        }
+        group_gap(mut v, "tile-export-gap-1", 6.0)
+
+        // waifu2x (issue #64): um interruptor; escala e ruído só aparecem
+        // com ele ligado.
+        let waifu_on = tile.doc.upscale.enabled
+        let gif_format_on: bool = s.export_format is .Gif && gif_export_ok(tile)
+        switch_row(mut v, "tile-export-waifu-row", "tile-export-waifu-toggle", s.i18n.text(.UxWaifuLabel), waifu_on, !gif_format_on, meta_w, .WaifuToggle)
+        if gif_format_on {
+            v.text_box("tile-export-waifu-gif-note", s.i18n.text(.UxWaifuGifNote), .Fill, .Hug, meta_style)
+        } else if waifu_on {
+            draw_waifu_options(s, tile, meta_w, track, mut v)
+            if mudae_crop.export_waifu.waifu_size_locked(tile.doc) {
+                let (base_w, base_h, _, _) = mudae_crop.export_waifu.waifu_export_sizes(tile.doc.clone(), source)
+                let locked_hint = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportWaifuLockedHint)
+                        .uint("scale", tile.doc.upscale.scale.to_u64())
+                        .uint("width", base_w.to_u64())
+                        .uint("height", base_h.to_u64()),
+                )
+                v.text_box("tile-export-waifu-locked", locked_hint, .Fill, .Hug, warn_style)
+            }
+            match s.waifu_probe.state {
+                .Some(.Missing) => {
+                    v.text_box("tile-export-waifu-missing", s.i18n.text(.WaifuHelperMissing), .Fill, .Hug, warn_style)
+                },
+                .Some(.Failed { .. }) => {
+                    v.text_box("tile-export-waifu-unavailable", s.i18n.text(.RailWaifu2xUnavailable), .Fill, .Hug, warn_style)
+                },
+                .Some(.Available) | .None => {}
+            }
+            if tile.waifu_prev_status == 2u8 {
+                let done_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.WaifuPreviewDone)
+                        .uint("width", tile.waifu_prev_w.to_u64())
+                        .uint("height", tile.waifu_prev_h.to_u64()),
+                )
+                v.text_box("tile-export-waifu-preview-done", done_text, .Fill, .Hug, ok_style)
+            }
+            if tile.waifu_prev_status == 3u8 {
+                match tile.waifu_prev_error {
+                    .Some(error) => {
+                        let reason = s.i18n.render(
+                            mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
+                                .text("detail", "waifu2x")
+                                .text("name", tile.name.clone())
+                                .text("reason", tile.name.clone()),
+                        )
+                        v.text_box("tile-export-waifu-preview-error", reason, .Fill, .Hug, error_style)
+                    },
+                    .None => {}
+                }
+            }
+        }
+        group_gap(mut v, "tile-export-gap-2", 8.0)
+
+        // Image Chest (issue #62): como a publicação sai.
+        section_head(mut v, "tile-upload-heading", s.i18n.text(.SettingsSectionImageChest), "")
+        v.col("tile-upload-options", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+            v.row("tile-upload-privacy", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+                segment(mut v, "tile-upload-hidden", s.i18n.text(.PrivacyHidden), s.upload_privacy is .Hidden, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Hidden))
+                segment(mut v, "tile-upload-public", s.i18n.text(.PrivacyPublic), s.upload_privacy is .Public, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Public))
+                segment(mut v, "tile-upload-secret", s.i18n.text(.PrivacySecret), s.upload_privacy is .Secret, true, .SetUploadPrivacy(mudae_crop.chest.Privacy.Secret))
+            }
+            switch_row(mut v, "tile-upload-sensitive-row", "tile-upload-sensitive", s.i18n.text(.ChestSensitive), s.upload_sensitive, true, meta_w, .UploadSensitiveToggle)
+            switch_row(mut v, "tile-upload-credit-row", "tile-upload-credit", s.i18n.text(.SettingsCredit), s.upload_credit, true, meta_w, .UploadCreditToggle)
+            if same_post_offered(s) {
+                switch_row(mut v, "tile-upload-samepost-row", "tile-upload-samepost", s.i18n.text(.ExportSamePost), s.upload_same_post, true, meta_w, .UploadSamePostToggle)
+            }
+        }
+    }
+}
+
+/// "Mesma publicação" só muda algo quando há a que se juntar: um envio já
+/// feito nesta sessão, ou outra imagem na prancheta para ir junto.
+pub fn same_post_offered(s: State) -> bool {
+    s.tiles.len() >= 2u64 || s.upload_session_post_id.len() > 0u64
+}
+
+/// Escala, ruído e prévia do waifu2x ligado.
+priv fn draw_waifu_options(s: State, tile: Tile, meta_w: f32, track: ui.StyleId, mut v: ui.View<Msg>) {
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+    let scale_now = tile.doc.upscale.scale
+    v.row("tile-export-waifu-scale-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+        segment(mut v, "tile-export-waifu-scale1", "1×", scale_now == 1u8, true, .WaifuScale1)
+        segment(mut v, "tile-export-waifu-scale2", "2×", scale_now == 2u8, true, .WaifuScale2)
+        segment(mut v, "tile-export-waifu-scale4", "4×", scale_now == 4u8, true, .WaifuScale4)
+    }
+    let level = s.i18n.render(mudae_crop.i18n.TextRef.new(.RailDenoiseLevel).uint("level", tile.doc.upscale.denoise.to_u64()))
+    v.row("tile-export-waifu-denoise-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("tile-export-waifu-denoise-value", level, .Fill, .Hug, meta_style)
+        icon_button(mut v, "tile-export-waifu-denoise-down", .Minus, "${s.i18n.text(.RailDenoiseLabel)} -", 28.0, 28.0, .Ghost, .WaifuDenoiseDown)
+        icon_button(mut v, "tile-export-waifu-denoise-up", .Plus, "${s.i18n.text(.RailDenoiseLabel)} +", 28.0, 28.0, .Ghost, .WaifuDenoiseUp)
+    }
+    let btn_style = tone_style(mut v, .Soft, .Center, 8.0, 8.0, false)
+    if tile.waifu_prev_status == 1u8 {
+        v.text_box("tile-export-waifu-preview-running", s.i18n.text(.WaifuPreviewRunning), .Fill, .Hug, meta_style)
+        v.button_box("tile-export-waifu-preview-cancel", s.i18n.text(.CommonCancel), .Fixed { pt: meta_w }, .Fixed { pt: 30.0 }, btn_style, .WaifuPreviewCancel)
+    } else {
+        v.button_box("tile-export-waifu-preview-btn", s.i18n.text(.WaifuPreviewButton), .Fixed { pt: meta_w }, .Fixed { pt: 30.0 }, btn_style, .WaifuPreview)
+    }
+}
+
+/// Botão largo do rodapé da saída: ícone, texto e um detalhe à direita. Se
+/// o texto não couber com o ícone (russo), o ícone cede o lugar.
+priv fn action_button(mut v: ui.View<Msg>, key: str, icon: Icon, label: str, detail: str, w: f32, h: f32, tone: Tone, move msg: Msg) {
+    let detail_w: f32 = if detail.len() > 0u64 { 70.0 } else { 12.0 }
+    let fits: bool = v.measure_text(label, ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Left)) <= w - 36.0 - detail_w
+    let st = tone_style(mut v, tone, .Left, if fits { 36.0 } else { 10.0 }, if fits { detail_w } else { 6.0 }, false)
+    let ink = tone_ink(tone)
+    let detail_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, ink.with_alpha(0.7), .Right)
+    v.stack("$key-box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        if detail.len() > 0u64 { v.describe(0u8, detail.clone()) }
+        if fits {
+            v.canvas_static("$key-icon", ui.Size { w: 36.0, h }, |mut c| {
+                paint_icon(mut c, icon, 12.0, (h - 16.0) * 0.5, ink)
+            })
+            v.decorative()
+            if detail.len() > 0u64 {
+                v.row("$key-detail", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.text("$key-detail-text", detail, detail_style)
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// O rodapé fixo da saída: Exportar (o único botão claro), Enviar e, com
+/// dois cards ou mais, as versões de lote.
+priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Msg>) {
+    let small_style = tone_style(mut v, .Soft, .Center, 10.0, 10.0, false)
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+    let warn_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.warn(), .Left)
+    let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
+    let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
+    v.col("tile-export-actions", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 6.0 }) { mut v =>
+        let eff_gif: bool = s.export_format is .Gif && gif_export_ok(tile)
+        let format_word: str = if eff_gif { "GIF" } else { "PNG" }
+        // A estimativa mede UM quadro em PNG: para o GIF ela erraria por
+        // centenas de vezes, então o botão fica sem número.
+        let estimate: str = if eff_gif || tile.est_kind == 0u8 {
+            ""
+        } else if tile.est_kind == 1u8 {
+            mudae_crop.export_png.format_byte_size(tile.est_bytes)
+        } else {
+            s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.ExportEstimateApproximate)
+                    .text("size", mudae_crop.export_png.format_byte_size(tile.est_bytes)),
+            )
+        }
+        let busy: bool = tile.exp_status == 1u8
+        let export_label = if busy {
+            s.i18n.text(.ExportExporting)
+        } else {
+            s.i18n.render(mudae_crop.i18n.TextRef.new(.ExportExport).text("format", format_word))
+        }
+        v.row("tile-export-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
+            action_button(mut v, "tile-export-btn", .Download, export_label, if busy { "" } else { estimate }, meta_w, 40.0, .Primary, .ExportPng)
+        }
+        if tile.exp_status == 2u8 {
+            let saved = s.i18n.render(
+                mudae_crop.i18n.TextRef.new(.AppExported)
+                    .text("label", format_word)
+                    .uint("width", tile.exp_w.to_u64())
+                    .uint("height", tile.exp_h.to_u64())
+                    .text("name", tile.exp_path.clone()),
+            )
+            v.text_box("tile-export-saved", saved, .Fill, .Hug, ok_style)
+        }
+        if tile.exp_status == 3u8 {
+            match tile.exp_error {
+                .Some(error) => {
+                    let reason = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(mudae_crop.i18n.export_error_key(error))
+                            .text("name", tile.exp_path.clone())
+                            .text("reason", tile.name.clone())
+                            .text("detail", tile.name.clone()),
+                    )
+                    let failed = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.AppExportFailed).text("label", format_word).text("reason", reason),
+                    )
+                    v.text_box("tile-export-failed", failed, .Fill, .Hug, error_style)
+                },
+                .None => {}
+            }
+        }
+        match tile.up_block.state {
+            .Queued | .Cancelled | .Failed => {
+                let send_label = if tile.up_block.state is .Failed && tile.up_block.retry_after > 0u64 {
+                    s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportCooldown).uint("seconds", tile.up_block.retry_after),
+                    )
+                } else {
+                    s.i18n.text(.ExportUpload)
+                }
+                v.row("tile-upload-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: OPEN_BUTTON_H }, align: .Center }) { mut v =>
+                    action_button(mut v, "tile-upload-btn", .Send, send_label, "", meta_w, OPEN_BUTTON_H, .Soft, .UploadSend)
+                }
+                // A causa e o próximo passo também moram junto ao card ativo
+                // (`tile-upload-failed-note`); aqui, ao lado do reenvio.
+                match upload_note_text(s, tile) {
+                    .Some(note) => {
+                        v.text_box("tile-upload-btn-error", note.clone(), .Fill, .Hug, error_style)
+                    },
+                    .None => {}
+                }
+            },
+            .Preparing | .Sending => {
+                v.row("tile-upload-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: OPEN_BUTTON_H }, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                    v.text("tile-upload-state", s.i18n.text(.ExportUploading), meta_style)
+                    v.button_box("tile-upload-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 32.0 }, small_style, .UploadCancel)
+                }
+            },
+            .Uploaded => {
+                let badge_word = s.i18n.text(.BoardBadgeUploaded)
+                let link_text = if tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
+                v.text_box("tile-upload-done", "$badge_word · $link_text", .Fill, .Hug, ok_style)
+            },
+            .Unconfirmed => {
+                if tile.up_block.post_id.len() > 0u64 {
+                    v.button_box("tile-upload-check", s.i18n.text(.ChestCheckPost), .Fixed { pt: meta_w }, .Fixed { pt: OPEN_BUTTON_H }, small_style, .UploadCheck)
+                }
+                if tile.up_check_empty {
+                    let nothing = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ChestConfirmNothing).text("postId", tile.up_block.post_id.clone()),
+                    )
+                    v.text_box("tile-upload-check-empty", nothing.clone(), .Fill, .Hug, meta_style)
+                }
+            },
+        }
+        draw_batch_actions(s, meta_w, small_style, meta_style, warn_style, mut v)
+    }
+}
+
+/// Exportar todos (#58) e Enviar todos (#63): só existem quando há lote ou
+/// um lote deixou recado.
+priv fn draw_batch_actions(s: State, meta_w: f32, small_style: ui.StyleId, meta_style: ui.StyleId, warn_style: ui.StyleId, mut v: ui.View<Msg>) {
+    // Cards com erro ou ainda carregando não entram na conta.
+    let ready: u64 = mudae_crop.app.ready_count(s)
+    let many: bool = ready >= 2u64
+    if many || mudae_crop.export_all.is_active(s.expall) || s.expall.cancelled {
+        v.col("tile-export-all-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 4.0 }) { mut v =>
+            if mudae_crop.export_all.is_active(s.expall) {
+                let prog = mudae_crop.export_all.progress(s.expall)
+                let prog_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportAllProgress)
+                        .uint("done", prog.done + prog.failed)
+                        .uint("total", prog.total)
+                        .uint("percent", prog.percent),
+                )
+                v.text_box("tile-export-all-progress", prog_text, .Fill, .Hug, meta_style)
+                v.button_box("tile-export-all-cancel", s.i18n.text(.ExportAllCancel), .Fixed { pt: meta_w }, .Fixed { pt: 30.0 }, small_style, .ExportAllCancel)
+            } else {
+                let all_label = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportExportAll).uint("count", ready),
+                )
+                action_button(mut v, "tile-export-all-btn", .Download, all_label, "", meta_w, 30.0, .Ghost, .ExportAll)
+            }
+            if s.expall.cancelled && mudae_crop.export_all.is_finished(s.expall) {
+                let missing = mudae_crop.export_all.missing_names(s.expall)
+                if missing.len() > 0u64 {
+                    let names: str = ""
+                    for name in missing.view_of() {
+                        if names.len() > 0u64 { names.push(", ") }
+                        names.push(name)
+                    }
+                    let missing_text = s.i18n.render(
+                        mudae_crop.i18n.TextRef.new(.ExportAllMissing).text("names", names),
+                    )
+                    v.text_box("tile-export-all-missing", missing_text, .Fill, .Hug, warn_style)
+                }
+            }
+        }
+    }
+    let sending: bool = mudae_crop.chest.SendAllBatch.is_active(s.sendall.clone())
+    if many || sending {
+        v.col("tile-upload-all-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Hug, align: .Start, gap: 4.0 }) { mut v =>
+            if sending {
+                let prog = mudae_crop.chest.sendall_progress(s.sendall.clone())
+                let prog_text = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.SendAllProgress)
+                        .uint("done", prog.uploaded + prog.failed + prog.unconfirmed + prog.cancelled)
+                        .uint("total", prog.total)
+                        .uint("percent", prog.percent),
+                )
+                v.text_box("tile-upload-all-progress", prog_text, .Fill, .Hug, meta_style)
+                v.button_box("tile-upload-all-cancel", s.i18n.text(.CommonCancel), .Fixed { pt: meta_w }, .Fixed { pt: 30.0 }, small_style, .UploadAllCancel)
+            } else {
+                let all_label = s.i18n.render(
+                    mudae_crop.i18n.TextRef.new(.ExportUploadAll).uint("count", ready),
+                )
+                action_button(mut v, "tile-upload-all-btn", .Send, all_label, "", meta_w, 30.0, .Ghost, .UploadAll)
+                switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
+            }
+        }
+    }
+}
+
+/// A coluna da saída: escolhas que rolam em cima, ações presas embaixo.
+priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
+    let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let inner_w: f32 = mudae_crop.board.RIGHT_W - 24.0
+    v.col("output-panel", ui.Box { w: .Fixed { pt: mudae_crop.board.RIGHT_W }, h: .Fill, align: .Start, gap: 0.0, style: panel_style }) { mut v =>
+        let live: bool = panels_live(s)
+        v.scroll("output-panel-scroll", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 8.0, pad: ui.Insets.xy(12.0, 14.0) }) { mut v =>
+            match active_tile(s) {
+                .Some(tile) => {
+                    if live {
+                        let gif_ok = gif_export_ok(tile)
+                        let eff_gif: bool = s.export_format is .Gif && gif_ok
+                        let track = segment_track(mut v)
+                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+                            segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
+                            segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
+                        }
+                        draw_export_section(s, tile, inner_w, mut v)
+                    } else {
+                        let empty_key: mudae_crop.i18n.Key = if any_tile_ready(s) { .UxActiveFailedHint } else { .UxOutputEmpty }
+                        v.text_box("output-empty", s.i18n.text(empty_key), .Fill, .Hug, meta_style)
+                    }
+                },
+                .None => {
+                    v.text_box("output-empty", s.i18n.text(.UxOutputEmpty), .Fill, .Hug, meta_style)
+                },
+            }
+        }
+        if live {
+            v.canvas_static("output-footer-line", ui.Size { w: mudae_crop.board.RIGHT_W, h: 1.0 }, |mut c| {
+                fill_rect(mut c, 0.0, 0.0, mudae_crop.board.RIGHT_W, 1.0, mudae_crop.theme.line())
+            })
+            match active_tile(s) {
+                .Some(tile) => {
+                    v.col("output-footer", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+                        draw_output_actions(s, tile, inner_w, mut v)
+                    }
+                },
+                .None => {}
+            }
+        }
+    }
+}
+
+/// "Aplicar a todos…" (issue #57): um interruptor por tipo, a nota do que
+/// fica de fora e o Aplicar em destaque.
+priv fn draw_applyall_dialog(s: State, mut v: ui.View<Msg>) {
+    let title_style = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Left)
+        color: .Some(mudae_crop.theme.text())
+    })
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let cancel_style = tone_style(mut v, .Soft, .Center, 16.0, 16.0, false)
+    let confirm_style = tone_style(mut v, .Primary, .Center, 16.0, 16.0, false)
+    let choice = s.applyall_choice
+    let row_w: f32 = MODAL_W - 40.0
+    v.col("applyall-dialog", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 4.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+        v.text("applyall-title", s.i18n.text(.ApplyAllTitle), title_style)
+        group_gap(mut v, "applyall-gap-1", 6.0)
+        switch_row(mut v, "applyall-frame-row", "applyall-frame", s.i18n.text(.ApplyAllFrame), choice.frame, true, row_w, .ApplyAllFrameToggle)
+        switch_row(mut v, "applyall-fill-row", "applyall-fill", s.i18n.text(.ApplyAllFill), choice.fill, true, row_w, .ApplyAllFillToggle)
+        switch_row(mut v, "applyall-border-row", "applyall-border", s.i18n.text(.ApplyAllBorder), choice.border, true, row_w, .ApplyAllBorderToggle)
+        switch_row(mut v, "applyall-sharpness-row", "applyall-sharpness", s.i18n.text(.ApplyAllSharpness), choice.sharpness, true, row_w, .ApplyAllSharpnessToggle)
+        switch_row(mut v, "applyall-size-row", "applyall-size", s.i18n.text(.ApplyAllSize), choice.size, true, row_w, .ApplyAllSizeToggle)
+        group_gap(mut v, "applyall-gap-2", 6.0)
+        v.text_box("applyall-note", s.i18n.text(.ApplyAllNote), .Fill, .Hug, meta_style)
+        group_gap(mut v, "applyall-gap-3", 6.0)
+        v.row("applyall-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: 8.0 }) { mut v =>
+            v.button_box("applyall-cancel", s.i18n.text(.CommonCancel), .Hug, .Fixed { pt: 34.0 }, cancel_style, .ApplyAllCancel)
+            v.button_box("applyall-confirm", s.i18n.text(.ApplyAllConfirm), .Hug, .Fixed { pt: 34.0 }, confirm_style, .ApplyAllConfirm)
+        }
+    }
+}
