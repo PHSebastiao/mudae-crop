@@ -694,6 +694,8 @@ pub struct State {
     /// `run()` (ambiente da janela); em teste ficam vazias até o teste ligar.
     pub waifu_probe: mudae_crop.os.ProbeCache
     pub waifu_probe_requested: bool
+    /// A sonda está no trabalhador dela (nunca na thread da janela).
+    pub waifu_probe_running: bool
     pub waifu_programs: Vec<str>
     pub waifu_work_dir: str
     /// Pedido de "ver o resultado", consumido no laço como os da #48.
@@ -858,6 +860,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         tip_rects: [],
         waifu_probe: mudae_crop.os.ProbeCache.new(),
         waifu_probe_requested: false,
+        waifu_probe_running: false,
         waifu_programs: [],
         waifu_work_dir: "",
         waifu_preview_requested: false,
@@ -1726,11 +1729,67 @@ pub fn ensure_waifu_probe_requested(mut s: State) -> bool {
     match s.waifu_probe.state {
         .Some(_) => false,
         .None => {
-            if s.waifu_probe_requested { return false }
+            if s.waifu_probe_requested || s.waifu_probe_running { return false }
             s.waifu_probe_requested = true
             true
         },
     }
+}
+
+/// O waifu2x já foi sondado nesta sessão e não serve neste computador.
+pub fn waifu_unusable(s: State) -> bool {
+    match s.waifu_probe.state {
+        .Some(.Available) | .None => false,
+        .Some(.Missing) | .Some(.Failed { .. }) => true,
+    }
+}
+
+/// O bloco usa waifu2x e a sonda ainda não respondeu: estimativa, prévia e
+/// exportação esperam por ela, para não prender um trabalhador num auxiliar
+/// que talvez não termine. Pede a sonda se ninguém pediu ainda.
+pub fn waifu_must_wait(mut s: State, doc: mudae_crop.core.Doc) -> bool {
+    if !doc.upscale.enabled || s.waifu_probe.state is .Some(_) { return false }
+    let _ = ensure_waifu_probe_requested(mut s)
+    true
+}
+
+priv fn active_waifu_waits(mut s: State) -> bool {
+    match waifu_tile_doc(s) {
+        .Some(doc) => waifu_must_wait(mut s, doc),
+        .None => false,
+    }
+}
+
+/// Candidatas para um trabalho: nenhuma quando a sonda já reprovou, e o
+/// trabalho responde na hora que o waifu2x não está disponível.
+priv fn waifu_job_programs(s: State) -> Vec<str> {
+    if waifu_unusable(s) { [] } else { s.waifu_programs.clone() }
+}
+
+/// Guarda o resultado da sonda. Reprovado, desliga o waifu2x em todos os
+/// blocos: a exportação volta a funcionar sem ele e o painel diz o motivo.
+pub fn apply_waifu_probe(mut s: State, result: mudae_crop.os.ProbeState) {
+    s.waifu_probe_running = false
+    s.waifu_probe = mudae_crop.os.ProbeCache { state: .Some(result.clone()) }
+    if !waifu_unusable(s) { return }
+    let i: u64 = 0u64
+    while i < s.tiles.len() {
+        match take_at(mut s, i) {
+            .Some(tile) => {
+                let tile = tile
+                if tile_ready(tile) && tile.doc.upscale.enabled {
+                    tile.doc = mudae_crop.export_waifu.toggle_waifu(tile.doc.clone(), tile_source(tile))
+                    sync_custom_texts(mut tile)
+                    tile.est_dirty = true
+                    tile.waifu_prev_status = 0u8
+                }
+                put_at(mut s, i, move tile)
+            },
+            .None => {}
+        }
+        i += 1u64
+    }
+    s.waifu_preview_requested = false
 }
 
 /// Aplica um `Doc` novo do waifu2x ao bloco, marcando a estimativa suja e
@@ -1771,7 +1830,11 @@ priv fn waifu_tile_doc(s: State) -> Option<mudae_crop.core.Doc> {
 }
 
 pub fn waifu_toggle(mut s: State) {
-    if waifu_tile_doc(s) is .None { return }
+    let was_on: bool = match waifu_tile_doc(s) {
+        .Some(doc) => doc.upscale.enabled,
+        .None => return,
+    }
+    if !was_on && waifu_unusable(s) { return }
     let _ = ensure_waifu_probe_requested(mut s)
     let taken: Option<Tile> = take_active(mut s)
     match taken {
@@ -6245,8 +6308,9 @@ pub struct ImportJob {
     pub curl_program: str
     /// `ffmpeg`/`ffprobe` já resolvidos na thread da janela (pasta do
     /// app primeiro, PATH depois); vazios = nomes puros no PATH.
-    pub ffmpeg_program: str
-    pub ffprobe_program: str
+    /// Pasta do app: o trabalhador confere ali o ffmpeg empacotado, só
+    /// quando o primeiro vídeo chega.
+    pub app_dir: str
     pub temp_dir: str
     pub bytes: Vec<u8>
     pub has_bytes: bool
@@ -6684,6 +6748,7 @@ priv fn import_worker(
     // falhavam em silêncio (a fila nunca liberava a vaga). O caminho de
     // download (issue #60) roda dentro do laço, com o repórter em fork
     // próprio juntado antes do próximo trabalho.
+    let found_tools: Option<mudae_crop.os.VideoTools> = .None
     loop {
     let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
     let job: ImportJob = match got_job {
@@ -6702,8 +6767,7 @@ priv fn import_worker(
     let path = job.path
     let url = job.url
     let job_curl_program = job.curl_program
-    let job_ffmpeg = job.ffmpeg_program
-    let job_ffprobe = job.ffprobe_program
+    let job_app_dir = job.app_dir
     let job_temp_dir = job.temp_dir
     let bytes = job.bytes
     let has_bytes = job.has_bytes
@@ -6834,7 +6898,15 @@ priv fn import_worker(
         } else {
             path.clone()
         }
-        let tools = mudae_crop.os.VideoTools { ffmpeg: job_ffmpeg.clone(), ffprobe: job_ffprobe.clone() }
+        // A conferência do SHA-256 lê o ffmpeg inteiro (issue #53): uma vez
+        // por sessão, aqui, e nunca antes do primeiro quadro da janela.
+        let tools: mudae_crop.os.VideoTools = match found_tools {
+            .Some(found) => found.clone(),
+            .None => mudae_crop.os.resolve_video_tools(job_app_dir.clone()),
+        }
+        found_tools = .Some(tools.clone())
+        let job_ffmpeg: str = tools.ffmpeg.clone()
+        let job_ffprobe: str = tools.ffprobe.clone()
         let probed: Result<mudae_crop.os.VideoInfo, mudae_crop.os.VideoError> = try {
             .Ok(mudae_crop.os.VideoTool.probe(video_path.clone(), tools)?)
         } catch {
@@ -7593,6 +7665,42 @@ priv fn update_worker(
                 let outcome = run_update_job(move job)
                 let sent = std.sync.Sink.send(sink, move outcome)
                 match sent {
+                    .Ok(()) => wake_window(host),
+                    .Err(_) => {}
+                }
+            },
+        }
+    }
+}
+
+/// Pedido da sonda do waifu2x (issue #64).
+pub struct ProbeJob {
+    pub programs: Vec<str>
+    pub work_dir: str
+}
+
+/// Trabalhador da sonda: numa placa antiga o auxiliar passa de um minuto
+/// compilando shaders, e na thread da janela isso congelava o app inteiro.
+priv fn probe_worker(
+    jobs: std.sync.Channel<ProbeJob>,
+    move sink: std.sync.Sink<mudae_crop.os.ProbeState>,
+    host: u64,
+    move stop: std.sync.Shared<std.sync.Atomic<u64>>,
+) needs { mudae_crop.os.Upscaler, HostPostSys } {
+    loop {
+        let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
+        match got_job {
+            .Err(_) => {
+                if worker_stopped(stop) {
+                    std.sync.Sink.release(move sink)
+                    std.sync.Shared.release_atomic<u64>(move stop)
+                    return
+                }
+                continue
+            },
+            .Ok(job) => {
+                let (_, result) = mudae_crop.os.run_probe_once(mudae_crop.os.ProbeCache.new(), job.programs.view_of(), job.work_dir.clone())
+                match std.sync.Sink.send(sink, result) {
                     .Ok(()) => wake_window(host),
                     .Err(_) => {}
                 }
@@ -8472,6 +8580,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     // Checagem de versão (issue #68): o mesmo molde de canal do envio.
     let update_jobs = std.sync.Channel.unbounded<UpdateJob>()
     let update_outcomes = std.sync.Channel.unbounded<UpdateOutcome>()
+    let probe_jobs = std.sync.Channel.unbounded<ProbeJob>()
+    let probe_outcomes = std.sync.Channel.unbounded<mudae_crop.os.ProbeState>()
     let token_path: str = token_file_path()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let upload_cancel_flag = std.sync.Shared.new_atomic<u64>(0u64)
@@ -8486,9 +8596,6 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         .None => "",
     }
     let app_dir: str = mudae_crop.os.app_dir(std.sys.Env.var("MUDAE_CROP_APP_DIR"))
-    // Ferramentas de vídeo resolvidas uma vez, na thread da janela
-    // (issue #53): pasta do app primeiro, PATH depois.
-    let video_tools = mudae_crop.os.resolve_video_tools(app_dir)
     let temp_dir: str = mudae_crop.os.system_temp_dir()
     state.waifu_work_dir = temp_dir.clone()
     state.waifu_programs = mudae_crop.os.waifu2x_candidates(app_dir)
@@ -8544,6 +8651,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             update_worker(update_jobs, update_outcomes.sink(), host_handle, worker_stop.share())
         }
         tasks.push(update_task)
+        let probe_task = fork {
+            probe_worker(probe_jobs, probe_outcomes.sink(), host_handle, worker_stop.share())
+        }
+        tasks.push(probe_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -8847,9 +8958,15 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 state.waifu_probe_requested = false
                 let probe_programs: Vec<str> = state.waifu_programs.clone()
                 let probe_dir: str = state.waifu_work_dir.clone()
-                let current_cache = std.mem.replace(mut state.waifu_probe, mudae_crop.os.ProbeCache.new())
-                let (stored_cache, _) = mudae_crop.os.run_probe_once(move current_cache, probe_programs.view_of(), probe_dir)
-                state.waifu_probe = stored_cache
+                let queued_probe = std.sync.Channel.send(probe_jobs, ProbeJob { programs: probe_programs, work_dir: probe_dir })
+                state.waifu_probe_running = queued_probe is .Ok(_)
+                changed = true
+            }
+            let drained_probe: Vec<mudae_crop.os.ProbeState> = []
+            let _ = std.sync.Channel.drain(probe_outcomes, mut drained_probe)
+            for probed in drained_probe.view_of() {
+                apply_waifu_probe(mut state, probed.clone())
+                diag_log(diag, "waifu probe applied usable=${!waifu_unusable(state)}")
                 changed = true
             }
             // Linha do tempo (issue #49): os pedidos são executados aqui com
@@ -9565,8 +9682,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             path: tile.source_path.clone(),
                                             url: tile.source_url.clone(),
                                             curl_program: curl_program.clone(),
-                                            ffmpeg_program: video_tools.ffmpeg.clone(),
-                                            ffprobe_program: video_tools.ffprobe.clone(),
+                                            app_dir: app_dir.clone(),
                                             temp_dir: temp_dir.clone(),
                                             bytes: tile.source_bytes.clone(),
                                             has_bytes: tile.has_bytes,
@@ -9769,7 +9885,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight && !(tile_outputs_gif(state, tile) && tile.gesture is .Some(_)),
                 .None => false,
             }
-            if est_ready && state.queue.can_dispatch() {
+            if est_ready && state.queue.can_dispatch() && !active_waifu_waits(mut state) {
                 let e_gen: u64 = match active_tile(state) {
                     .Some(tile) => tile.generation,
                     .None => 0u64,
@@ -9799,7 +9915,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 src_h: tile.src_h,
                                 is_preview: false,
                                 reserved_name: "",
-                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_programs: waifu_job_programs(state),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                                 is_gif: e_gif && !e_work.indices.is_empty(),
                                 gif: e_work,
@@ -9824,7 +9940,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 .Some(tile) => tile.phase is .Ready && tile.waifu_prev_status == 1u8 && state.waifu_preview_requested,
                 .None => false,
             }
-            if prev_ready && state.queue.can_dispatch() {
+            if prev_ready && state.queue.can_dispatch() && !active_waifu_waits(mut state) {
                 let p_gen: u64 = match active_tile(state) {
                     .Some(tile) => tile.generation,
                     .None => 0u64,
@@ -9850,7 +9966,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 src_h: tile.src_h,
                                 is_preview: true,
                                 reserved_name: "",
-                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_programs: waifu_job_programs(state),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                                 is_gif: false,
                                 gif: mudae_crop.export_gif.GifWork.none(),
@@ -9874,7 +9990,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 .Some(tile) => tile.phase is .Ready && tile.exp_status == 1u8,
                 .None => false,
             }
-            if exp_ready && state.has_export_folder && state.queue.can_dispatch() {
+            if exp_ready && state.has_export_folder && state.queue.can_dispatch() && !active_waifu_waits(mut state) {
                 let listed_x: Option<Vec<str>> = try {
                     .Some(mudae_crop.os.Shelf.list_names(state.export_folder.clone())?)
                 } catch {
@@ -9935,7 +10051,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                 src_h: tile.src_h,
                                 is_preview: false,
                                 reserved_name: "",
-                                waifu_programs: state.waifu_programs.clone(),
+                                waifu_programs: waifu_job_programs(state),
                                 waifu_work_dir: state.waifu_work_dir.clone(),
                                 is_gif: gif_on,
                                 gif: gif_work,
@@ -9983,6 +10099,11 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                         if !state.queue.can_dispatch() { break }
                         let item_gen: u64 = state.expall.items[item_index].generation
                         let item_name: str = state.expall.items[item_index].target_name.clone()
+                        let waits_b: bool = match find_generation(state, item_gen) {
+                            .Some(at_b) => waifu_must_wait(mut state, state.tiles[at_b].doc.clone()),
+                            .None => false,
+                        }
+                        if waits_b { break }
                         let ticket_b = mudae_crop.queue.Ticket { generation: item_gen, priority: mudae_crop.export_all.PRIORITY }
                         if !state.queue.mark_started(ticket_b) { break }
                         if !mudae_crop.export_all.mark_running(mut state.expall, item_index) {
@@ -10022,7 +10143,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             src_h: tile.src_h,
                                             is_preview: false,
                                             reserved_name: item_name.clone(),
-                                            waifu_programs: state.waifu_programs.clone(),
+                                            waifu_programs: waifu_job_programs(state),
                                             waifu_work_dir: state.waifu_work_dir.clone(),
                                             is_gif: b_is_gif,
                                             gif: b_work,
@@ -10326,6 +10447,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         std.sync.Channel.close(dialog_outcomes)
         std.sync.Channel.close(update_jobs)
         std.sync.Channel.close(update_outcomes)
+        std.sync.Channel.close(probe_jobs)
+        std.sync.Channel.close(probe_outcomes)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
         }
@@ -10353,6 +10476,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     std.sync.Channel.release(dialog_jobs)
     std.sync.Channel.release(update_jobs)
     std.sync.Channel.release(update_outcomes)
+    std.sync.Channel.release(probe_jobs)
+    std.sync.Channel.release(probe_outcomes)
     std.sync.Channel.release(dialog_outcomes)
     std.sync.Shared.release_atomic<u64>(move upload_cancel_flag)
     std.sync.Shared.release_atomic<u64>(move opt_cancel)

@@ -113,6 +113,15 @@ priv layer MockRunnerVideoProbe: mudae_crop.os.Runner {
         outcome(-1i64, [], true)
     }
 
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
+        let _ = args
+        if program == "ffprobe" {
+            return outcome(0i64, std.bytes.of_str("width=450\nheight=700\navg_frame_rate=30/1\nduration=2.000000\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
         let _ = program
         let _ = args
@@ -123,6 +132,13 @@ priv layer MockRunnerVideoProbe: mudae_crop.os.Runner {
 
 priv layer MockRunnerVideoDown: mudae_crop.os.Runner {
     fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        outcome(-1i64, [], true)
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
         let _ = program
         let _ = args
         outcome(-1i64, [], true)

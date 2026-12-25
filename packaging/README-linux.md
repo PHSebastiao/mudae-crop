@@ -25,7 +25,8 @@ empacotamento) e o run do compilador pinado. O workflow:
 3. roda `blood check/test/lint` e compila o `mudae_crop` contra esse
    prefixo (wrapper `BLOOD_CC`), com smoke `--version` +
    `bench/verify-corpus.mjs`;
-4. baixa o `appimagetool` pinado por SHA-256 e roda
+4. baixa o `appimagetool` e o runtime estático (sem libfuse2),
+   pinados por SHA-256, e roda
    `packaging/package-linux.sh`;
 5. fumaça: extrai o tar.gz basic (conteúdo + `--version` pelo lançador)
    e extrai/roda o AppImage full conferindo o ffmpeg empacotado;
@@ -38,7 +39,7 @@ script direto (a partir da raiz):
 packaging/package-linux.sh --exe <binário> --wgpu-lib <libwgpu_native.so> \
   --version 0.1.0 --out-dir <saída> --work-dir <trabalho> \
   --blood-version <v> --blood-commit <c> --git-sha <sha> --run-id <id> \
-  --appimagetool <caminho>
+  --appimagetool <caminho> --appimage-runtime <caminho>
 ```
 
 ## wgpu econômico (8 MiB, não 128 MiB)

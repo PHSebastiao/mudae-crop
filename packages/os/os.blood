@@ -63,6 +63,9 @@ pub struct CmdOutcome {
 /// fallbacks são exercitados sem janela nem sessão gráfica.
 pub shareable service Runner {
     fn run(program: str, args: [str]) -> CmdOutcome
+    /// Como `run`, mas o programa é encerrado ao passar de `limit_ms`
+    /// (0 = sem prazo): código -1 com `spawn_failed` falso.
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> CmdOutcome
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome
 }
 
@@ -375,29 +378,46 @@ priv fn exit_code_of(status: std.sys.Exit) -> i64 {
 }
 
 /// Camada viva do `Runner`: `std.sys.Process` do sistema.
+priv fn run_with_budget(program: str, args: [str], limit_ms: u64) -> CmdOutcome needs { std.sys.Process } {
+    let cmd = build_command(program, args)
+    cmd.timeout_ns = limit_ms * 1_000_000u64
+    let out: Option<std.sys.BytesOutput> = try {
+        .Some(std.sys.run_bytes(cmd, 0u64)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { return timed_out_outcome() }
+            .None
+        },
+    }
+    match out {
+        .Some(bytes) => {
+            if bytes.timed_out { return timed_out_outcome() }
+            if bytes.spawn is .Some(_) {
+                failed_outcome()
+            } else {
+                CmdOutcome {
+                    code: exit_code_of(bytes.status),
+                    stdout: bytes.stdout,
+                    stderr: bytes.stderr,
+                    spawn_failed: false,
+                }
+            }
+        },
+        .None => failed_outcome(),
+    }
+}
+
+priv fn timed_out_outcome() -> CmdOutcome {
+    CmdOutcome { code: -1i64, stdout: [], stderr: std.bytes.of_str("timed out"), spawn_failed: false }
+}
+
 pub layer Runner.Live: Runner needs { std.sys.Process } {
     fn run(program: str, args: [str]) -> CmdOutcome {
-        let cmd = build_command(program, args)
-        let out: Option<std.sys.BytesOutput> = try {
-            .Some(std.sys.run_bytes(cmd, 0u64)?)
-        } catch {
-            std.sys.IoError { .. } => .None
-        }
-        match out {
-            .Some(bytes) => {
-                if bytes.spawn is .Some(_) {
-                    failed_outcome()
-                } else {
-                    CmdOutcome {
-                        code: exit_code_of(bytes.status),
-                        stdout: bytes.stdout,
-                        stderr: bytes.stderr,
-                        spawn_failed: false,
-                    }
-                }
-            },
-            .None => failed_outcome(),
-        }
+        run_with_budget(program, args, 0u64)
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> CmdOutcome {
+        run_with_budget(program, args, limit_ms)
     }
 
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> CmdOutcome {

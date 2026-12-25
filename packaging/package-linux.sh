@@ -21,12 +21,12 @@
 #   packaging/package-linux.sh --exe <binário> --wgpu-lib <libwgpu_native.so> \
 #     --version 0.1.0 --out-dir <saída> --work-dir <trabalho> \
 #     --blood-version <v> --blood-commit <c> --git-sha <sha> --run-id <id> \
-#     [--appimagetool <caminho>] [--skip-appimage]
+#     [--appimagetool <caminho>] [--appimage-runtime <caminho>] [--skip-appimage]
 set -euo pipefail
 
 EXE=""; WGPU_LIB=""; VERSION=""; OUT_DIR=""; WORK_DIR=""
 BLOOD_VERSION=""; BLOOD_COMMIT=""; GIT_SHA=""; RUN_ID=""
-APPIMAGETOOL=""; SKIP_APPIMAGE=0
+APPIMAGETOOL=""; APPIMAGE_RUNTIME=""; SKIP_APPIMAGE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +40,7 @@ while [ $# -gt 0 ]; do
     --git-sha) GIT_SHA=$2; shift 2;;
     --run-id) RUN_ID=$2; shift 2;;
     --appimagetool) APPIMAGETOOL=$2; shift 2;;
+    --appimage-runtime) APPIMAGE_RUNTIME=$2; shift 2;;
     --skip-appimage) SKIP_APPIMAGE=1; shift;;
     *) echo "argumento desconhecido: $1" >&2; exit 1;;
   esac
@@ -349,7 +350,7 @@ for variant in basic full; do
     cp -r "$STAGE/licenses/." "$APPDIR/usr/share/mudae_crop/licenses/"
     write_launcher "$APPDIR/AppRun" "$REQ" appimage
     AI_PATH="$OUT_DIR/$TOP.AppImage"
-    ARCH=x86_64 "$TOOL" "$APPDIR" "$AI_PATH" >/dev/null
+    ARCH=x86_64 "$TOOL" ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} "$APPDIR" "$AI_PATH" >/dev/null
     chmod +x "$AI_PATH"
     ARTIFACTS+=("$AI_PATH"); echo "built $AI_PATH"
   fi

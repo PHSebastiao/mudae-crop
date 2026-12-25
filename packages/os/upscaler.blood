@@ -30,6 +30,10 @@ pub const WAIFU2X_BLOCK: u32 = 128u32
 /// Lado da imagem da sonda única de 32×32 (spec §11).
 pub const PROBE_SIDE: u32 = 32u32
 
+/// Prazo da sonda. Placa de vídeo comum responde em poucos segundos; uma que
+/// não termina 32×32 neste tempo levaria horas numa carta de verdade.
+pub const PROBE_LIMIT_MS: u64 = 30_000u64
+
 /// Quadro RGBA8 para o serviço: dimensões e pixels retos, sem estado.
 pub struct UpscaledFrame {
     pub w: u32
@@ -453,7 +457,7 @@ pub layer Upscaler.Live: Upscaler needs { Runner, std.sys.Fs, std.sys.Process } 
                 continue
             }
             let args = waifu2x_args(in_path, out_path, 0u8, 1u8, "")
-            let outcome = Runner.run(program, args.view_of())
+            let outcome = Runner.run_limited(program, args.view_of(), PROBE_LIMIT_MS)
             if outcome.spawn_failed { continue }
             any_spawned = true
             if outcome.code != 0i64 {

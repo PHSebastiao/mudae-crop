@@ -983,6 +983,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     s->xroot = scr->root;
     s->xscr_w = scr->width_in_pixels;
     s->xscr_h = scr->height_in_pixels;
+    if (!s->is_panel && !s->is_overlay && !s->no_key) ui_linux_fit_opening(s, scr->width_in_pixels, scr->height_in_pixels);
     s->x11_min_kc = setup->min_keycode;
     s->x11_max_kc = setup->max_keycode;
     x11_init_xkb_ext(s);

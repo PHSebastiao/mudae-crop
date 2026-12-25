@@ -147,6 +147,13 @@ priv layer RunnerNeverStarts: mudae_crop.os.Runner {
         mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
     }
 
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
+        let _ = program
+        let _ = args
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+    }
+
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
         let _ = program
         let _ = args
@@ -177,6 +184,32 @@ test "sem auxiliar, a sonda e o quadro respondem Missing (fallback nomeado)" {
 /// e sai bem sem produzir arquivo: serve para contar execuções da pasta.
 priv layer RunnerCountingCalls: mudae_crop.os.Runner needs { std.sys.Fs } {
     fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let log: str = program.clone()
+        for arg in args {
+            log.push(" ")
+            log.push(arg.clone())
+        }
+        log.push("\n")
+        let current: Vec<u8> = try {
+            std.sys.Fs.read("/runner-log")?
+        } catch {
+            std.sys.IoError { .. } => []
+        }
+        let next: Vec<u8> = current.clone()
+        for byte in std.bytes.of_str(log.clone()).view_of() {
+            next.push(byte)
+        }
+        let _ = try {
+            std.sys.Fs.write("/runner-log", next)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        mudae_crop.os.CmdOutcome { code: 0i64, stdout: [], stderr: [], spawn_failed: false }
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
         let log: str = program.clone()
         for arg in args {
             log.push(" ")
@@ -234,5 +267,40 @@ test "camada de teste: pasta de quadros amplia cada PNG da pasta" {
         let bytes: Vec<u8> = std.sys.Fs.read("/qa/out/q0.png")?
         let decoded = image.decode(bytes.view_of(), image.Caps.default())?
         assert decoded.w == 4u32 && decoded.h == 2u32
+    }
+}
+
+/// Auxiliar que começa e não termina no prazo (placa antiga, issue #88).
+priv layer RunnerTimesOut: mudae_crop.os.Runner {
+    fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        // A sonda tem de pedir prazo: sem ele, esta resposta a aprovaria.
+        mudae_crop.os.CmdOutcome { code: 0i64, stdout: [], stderr: [], spawn_failed: false }
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        assert limit_ms == mudae_crop.os.PROBE_LIMIT_MS
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: std.bytes.of_str("timed out"), spawn_failed: false }
+    }
+
+    fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
+        let _ = program
+        let _ = args
+        let _ = input
+        mudae_crop.os.CmdOutcome { code: -1i64, stdout: [], stderr: [], spawn_failed: true }
+    }
+}
+
+test "sonda que estoura o prazo é falha, não ausência" {
+    provide { mudae_crop.os.Upscaler.Live, RunnerTimesOut, std.sys.MemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let progs: Vec<str> = ["waifu2x-ncnn-vulkan"].to_vec()
+        match mudae_crop.os.Upscaler.probe(progs.view_of(), "/tmp") {
+            .Failed { message } => assert message.contains("timed out"),
+            .Available | .Missing => assert false,
+        }
     }
 }

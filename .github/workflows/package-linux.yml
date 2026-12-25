@@ -23,7 +23,7 @@ on:
       version:
         description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
         required: false
-        default: '0.5.0'
+        default: '0.5.1'
       blood_g1_run_id:
         description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51646866212)'
         required: false
@@ -39,13 +39,14 @@ concurrency:
 
 env:
   BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
-  PACKAGE_VERSION: ${{ inputs.version || '0.5.0' }}
-  # appimagetool do AppImageKit (release "continuous", commit 5735cc5):
-  # baixado e conferido por SHA-256 antes de rodar. Se o upstream
-  # reconstruir a tag contínua, o download diverge e o passo falha de
-  # propósito — atualize o valor ao trocar a ferramenta.
-  APPIMAGETOOL_URL: https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-  APPIMAGETOOL_SHA256: b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2
+  PACKAGE_VERSION: ${{ inputs.version || '0.5.1' }}
+  # appimagetool 1.9.1 e o runtime estático 20251108, conferidos por
+  # SHA-256. O runtime antigo (AppImageKit) exigia libfuse.so.2, que as
+  # distribuições atuais não instalam: o AppImage nem abria (issue #88).
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+  APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+  APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
 jobs:
   package:
@@ -144,6 +145,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$APPIMAGETOOL_URL"
           echo "$APPIMAGETOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/appimagetool"
+          curl -fsSL -o "$RUNNER_TEMP/appimage-runtime" "$APPIMAGE_RUNTIME_URL"
+          echo "$APPIMAGE_RUNTIME_SHA256  $RUNNER_TEMP/appimage-runtime" | sha256sum -c -
 
       - name: Build packages (tar.gz + AppImage, basic e full)
         shell: bash
@@ -159,7 +162,8 @@ jobs:
             --blood-commit "$BLOOD_COMMIT" \
             --git-sha "${{ github.sha }}" \
             --run-id "${{ github.run_id }}" \
-            --appimagetool "$RUNNER_TEMP/appimagetool"
+            --appimagetool "$RUNNER_TEMP/appimagetool" \
+            --appimage-runtime "$RUNNER_TEMP/appimage-runtime"
 
       - name: Smoke-test the basic tar.gz and the full AppImage
         shell: bash
@@ -194,6 +198,10 @@ jobs:
           print("ok sha256 ffmpeg empacotado")
           PY
           APPIMAGE_EXTRACT_AND_RUN=1 "$out/mudae_crop-$PACKAGE_VERSION-linux-full.AppImage" --version
+          # O runtime não pode voltar a depender da libfuse2 do sistema.
+          if head -c 1000000 "$out/mudae_crop-$PACKAGE_VERSION-linux-full.AppImage" | grep -aq 'libfuse\.so\.2'; then
+            echo "AppImage runtime still needs libfuse.so.2" >&2; exit 1
+          fi
           echo "smoke ok: tar basic extrai e roda pelo lançador; AppImage full extrai, confere o ffmpeg e roda"
 
       - name: Upload packages

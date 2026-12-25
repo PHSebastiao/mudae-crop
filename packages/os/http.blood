@@ -224,7 +224,7 @@ priv fn slash_path(path: str) -> str {
 }
 
 /// Pasta temporária do sistema (`TMPDIR`/`TEMP`/`TMP`), para os arquivos
-/// de cabeçalhos/corpo desta camada. Sem variável nenhuma, a pasta atual.
+/// de cabeçalhos/corpo desta camada. Sem variável nenhuma, `/tmp` no Linux e a pasta atual no Windows.
 /// Pasta temporária do sistema, resolvida por quem tem o ambiente (a
 /// thread da janela): o transporte em si não lê ambiente nenhum.
 pub fn system_temp_dir() -> str needs { std.sys.Env } {
@@ -240,7 +240,9 @@ pub fn system_temp_dir() -> str needs { std.sys.Env } {
         .Some(value) => if value.len() > 0u64 { return value },
         .None => {}
     }
-    "."
+    // Sessão Linux comum não define nenhuma das três: `/tmp` é o padrão do
+    // POSIX. A pasta atual (a casa da pessoa) ficaria com os restos.
+    if is_linux() { "/tmp" } else { "." }
 }
 
 /// Primeiro caminho temporário livre deste envio: pid + sufixo livre

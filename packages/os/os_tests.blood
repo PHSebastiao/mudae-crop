@@ -118,6 +118,15 @@ priv layer MockRunnerKdialogOnly: mudae_crop.os.Runner {
         outcome(-1i64, [], true)
     }
 
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
+        let _ = args
+        if program == "kdialog" {
+            return outcome(0i64, std.bytes.of_str("/tmp/do-kdialog.png\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
         let _ = program
         let _ = args
@@ -129,6 +138,18 @@ priv layer MockRunnerKdialogOnly: mudae_crop.os.Runner {
 /// `zenity` cancela; `kdialog` escolheria outro caminho (não deve ser chamado).
 priv layer MockRunnerZenityCancels: mudae_crop.os.Runner {
     fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "zenity" {
+            return outcome(1i64, [], false)
+        }
+        if program == "kdialog" {
+            return outcome(0i64, std.bytes.of_str("/tmp/nao-deve.png\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
         let _ = args
         if program == "zenity" {
             return outcome(1i64, [], false)
@@ -155,6 +176,13 @@ priv layer MockRunnerNone: mudae_crop.os.Runner {
         outcome(-1i64, [], true)
     }
 
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
+        let _ = program
+        let _ = args
+        outcome(-1i64, [], true)
+    }
+
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
         let _ = program
         let _ = args
@@ -172,6 +200,15 @@ priv fn png_exts() -> Vec<str> {
 /// `zenity` múltiplo falso: entrega dois caminhos, um por linha.
 priv layer MockRunnerZenityMany: mudae_crop.os.Runner {
     fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        let _ = args
+        if program == "zenity" {
+            return outcome(0i64, std.bytes.of_str("/tmp/a.png\n/tmp/b 9x14.jpg\n"), false)
+        }
+        outcome(-1i64, [], true)
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
         let _ = args
         if program == "zenity" {
             return outcome(0i64, std.bytes.of_str("/tmp/a.png\n/tmp/b 9x14.jpg\n"), false)
@@ -327,6 +364,26 @@ priv layer MockWlPaste: mudae_crop.os.Runner {
         outcome(-1i64, [], true)
     }
 
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
+        if program == "wl-paste" && args.len() > 0u64 && args[0] == "--list-types" {
+            return outcome(0i64, std.bytes.of_str("text/plain;charset=utf-8\nimage/png\n"), false)
+        }
+        if program == "wl-paste" && args.len() > 1u64 && args[0] == "--type" && args[1] == "image/png" {
+            return outcome(0i64, std.bytes.of_str("PNGDATA"), false)
+        }
+        if program == "wl-paste" && args.len() > 1u64 && args[1] == "text/uri-list" {
+            return outcome(0i64, std.bytes.of_str("file:///tmp/carta%209x14.png\n"), false)
+        }
+        if program == "wl-paste" && args.len() > 0u64 && args[0] == "-n" {
+            return outcome(0i64, std.bytes.of_str("texto colado"), false)
+        }
+        if program == "wl-copy" {
+            return outcome(0i64, [], false)
+        }
+        outcome(-1i64, [], true)
+    }
+
     fn run_stdin(program: str, args: [str], input: Vec<u8>) -> mudae_crop.os.CmdOutcome {
         let _ = program
         let _ = args
@@ -375,6 +432,14 @@ test "sem display, o clipboard responde Unsupported" {
 /// (o alvo vai no parâmetro posicional do `sh -c`).
 priv layer MockXdgOpen: mudae_crop.os.Runner {
     fn run(program: str, args: [str]) -> mudae_crop.os.CmdOutcome {
+        if program == "sh" && args.len() > 3u64 && (args[3] == "/a/b" || args[3] == "https://blood-lang.org") {
+            return outcome(0i64, [], false)
+        }
+        outcome(1i64, [], false)
+    }
+
+    fn run_limited(program: str, args: [str], limit_ms: u64) -> mudae_crop.os.CmdOutcome {
+        let _ = limit_ms
         if program == "sh" && args.len() > 3u64 && (args[3] == "/a/b" || args[3] == "https://blood-lang.org") {
             return outcome(0i64, [], false)
         }

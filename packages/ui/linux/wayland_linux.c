@@ -537,12 +537,13 @@ static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d
 static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
 
 static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sub, const char *make, const char *model, int32_t tr) {
-    (void)pw; (void)ph; (void)sub; (void)make; (void)model; (void)tr;
+    (void)pw; (void)ph; (void)sub; (void)make; (void)model;
     LinuxShell *s = d;
     for (uint32_t i = 0; i < s->out_n; i++) {
         if (s->wl_out[i] == o) {
             s->out_x[i] = x;
             s->out_y[i] = y;
+            s->out_turned[i] = (tr & 1) != 0;
         }
     }
 }
@@ -826,6 +827,18 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->rep_active = false;
 }
 
+// Shrinks the opening size to a screen of sw by sh points, keeping UI_LINUX_FIT_* free around it.
+// The app's own minimum still wins: it is applied after the window opens.
+UI_LINUX_INTERNAL void ui_linux_fit_opening(LinuxShell *s, uint32_t sw, uint32_t sh) {
+    if (sw <= 2u * UI_LINUX_FIT_W || sh <= 2u * UI_LINUX_FIT_H) return;
+    uint32_t w = s->w_pt < sw - UI_LINUX_FIT_W ? s->w_pt : sw - UI_LINUX_FIT_W;
+    uint32_t h = s->h_pt < sh - UI_LINUX_FIT_H ? s->h_pt : sh - UI_LINUX_FIT_H;
+    if (w == s->w_pt && h == s->h_pt) return;
+    s->w_pt = w;
+    s->h_pt = h;
+    ui_linux_push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
+}
+
 UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     uint32_t init_w = s->w_pt, init_h = s->h_pt;
     int32_t init_rate = s->rep_rate, init_delay = s->rep_delay_ms;
@@ -844,6 +857,17 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     }
     s->scale = (float)sc;
     s->wl_buffer_scale = 1;
+    // A window taller than the screen hides its own footer: Wayland gives the client no work area,
+    // so the first size stays inside the largest output, less room for a bar and a title bar.
+    uint32_t fit_w = 0u, fit_h = 0u;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        int32_t os = s->out_scale[i] > 0 ? s->out_scale[i] : 1;
+        bool turned = s->out_turned[i];
+        uint32_t ow = (uint32_t)((turned ? s->out_h_px[i] : s->out_w_px[i]) / os);
+        uint32_t oh = (uint32_t)((turned ? s->out_w_px[i] : s->out_h_px[i]) / os);
+        if ((uint64_t)ow * oh > (uint64_t)fit_w * fit_h) { fit_w = ow; fit_h = oh; }
+    }
+    if (!s->is_panel && !s->is_overlay) ui_linux_fit_opening(s, fit_w, fit_h);
 
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) goto fail;

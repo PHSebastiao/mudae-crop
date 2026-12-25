@@ -398,3 +398,33 @@ test "bloco com waifu2x 2x desenha a trava e o botão Ver o resultado" {
     assert text.contains("Ver o resultado")
     assert text.contains("define o tamanho final")
 }
+
+test "sonda reprovada desliga o waifu2x e a exportação segue sem ele (issue #88)" {
+    let (s, _) = ready_state()
+    send(mut s, .WaifuToggle)
+    let doc_on = tile_of(mut s).doc.clone()
+    assert doc_on.upscale.enabled
+    // Com a sonda no trabalhador, o que usa waifu2x espera e nada se repete.
+    s.waifu_probe_requested = false
+    s.waifu_probe_running = true
+    assert mudae_crop.app.waifu_must_wait(mut s, doc_on.clone())
+    assert !s.waifu_probe_requested
+
+    mudae_crop.app.apply_waifu_probe(mut s, .Failed { message: "timed out" })
+    assert mudae_crop.app.waifu_unusable(s)
+    assert !s.waifu_probe_running
+    assert !mudae_crop.app.waifu_must_wait(mut s, doc_on)
+    assert !tile_of(mut s).doc.upscale.enabled
+    // Reprovado nesta sessão, o interruptor não liga de novo.
+    send(mut s, .WaifuToggle)
+    assert !tile_of(mut s).doc.upscale.enabled
+}
+
+test "sonda aprovada mantém o waifu2x ligado e libera os trabalhos" {
+    let (s, _) = ready_state()
+    send(mut s, .WaifuToggle)
+    mudae_crop.app.apply_waifu_probe(mut s, .Available)
+    let doc_on = tile_of(mut s).doc.clone()
+    assert doc_on.upscale.enabled
+    assert !mudae_crop.app.waifu_must_wait(mut s, doc_on)
+}

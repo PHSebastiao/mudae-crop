@@ -141,6 +141,7 @@ typedef struct LinuxShell {
     int32_t               out_w_px[MAX_OUTPUTS];
     int32_t               out_h_px[MAX_OUTPUTS];
     int32_t               out_scale[MAX_OUTPUTS];
+    bool                  out_turned[MAX_OUTPUTS]; // rotated 90 or 270 degrees
     uint32_t              out_n;
     uint32_t              active_out;
     bool                  has_active_out;
@@ -273,6 +274,10 @@ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const
 // Wayland backend (wayland_linux.c).
 UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
+// Room kept free around the opening window for the desktop's bar and the title bar, in points.
+#define UI_LINUX_FIT_W 32u
+#define UI_LINUX_FIT_H 80u
+UI_LINUX_INTERNAL void ui_linux_fit_opening(LinuxShell *s, uint32_t sw, uint32_t sh);
 UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_wait(LinuxShell *s, int timeout);
 UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);

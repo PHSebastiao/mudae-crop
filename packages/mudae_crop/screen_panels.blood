@@ -638,7 +638,18 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         // Janela baixa em GIF: o interruptor que não serve cede o lugar.
         let waifu_hidden: bool = compact && gif_format_on
         if !waifu_hidden {
-            switch_row(mut v, "tile-export-waifu-row", "tile-export-waifu-toggle", s.i18n.text(.UxWaifuLabel), waifu_on, !gif_format_on, meta_w, .WaifuToggle)
+            switch_row(mut v, "tile-export-waifu-row", "tile-export-waifu-toggle", s.i18n.text(.UxWaifuLabel), waifu_on, !gif_format_on && !waifu_unusable(s), meta_w, .WaifuToggle)
+        }
+        if !waifu_hidden {
+            match s.waifu_probe.state {
+                .Some(.Missing) => {
+                    v.text_box("tile-export-waifu-missing", s.i18n.text(.WaifuHelperMissing), .Fill, .Hug, warn_style)
+                },
+                .Some(.Failed { .. }) => {
+                    v.text_box("tile-export-waifu-unavailable", s.i18n.text(.RailWaifu2xUnavailable), .Fill, .Hug, warn_style)
+                },
+                .Some(.Available) | .None => {}
+            }
         }
         if waifu_hidden {
         } else if gif_format_on {
@@ -655,14 +666,8 @@ priv fn draw_export_section(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 )
                 v.text_box("tile-export-waifu-locked", locked_hint, .Fill, .Hug, warn_style)
             }
-            match s.waifu_probe.state {
-                .Some(.Missing) => {
-                    v.text_box("tile-export-waifu-missing", s.i18n.text(.WaifuHelperMissing), .Fill, .Hug, warn_style)
-                },
-                .Some(.Failed { .. }) => {
-                    v.text_box("tile-export-waifu-unavailable", s.i18n.text(.RailWaifu2xUnavailable), .Fill, .Hug, warn_style)
-                },
-                .Some(.Available) | .None => {}
+            if s.waifu_probe.state is .None {
+                v.text_box("tile-export-waifu-probing", s.i18n.text(.UpdateStatusChecking), .Fill, .Hug, meta_style)
             }
             if tile.waifu_prev_status == 2u8 {
                 let done_text = s.i18n.render(
