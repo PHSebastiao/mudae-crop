@@ -429,7 +429,12 @@ pub fn group_gap(mut v: ui.View<Msg>, key: str, h: f32) {
 /// Pílula arredondada (dois discos e um miolo) para trilhos e botões.
 pub fn paint_pill(mut c: ui.canvas.Ctx, x: f32, cy: f32, w: f32, h: f32, ink: ui.Color) {
     let r = h * 0.5
-    if !(w > h) { return }
+    if w < h { return }
+    if w == h {
+        // Traço de comprimento zero não pinta nada: vira disco.
+        paint_disc(mut c, x + r, cy, r, ink)
+        return
+    }
     let st = ui.canvas.StrokeStyle { width: h, ink, caps: ui.CAP_ROUND }
     ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x + r, cy), ui.canvas.Pt.new(x + w - r, cy), st)
 }

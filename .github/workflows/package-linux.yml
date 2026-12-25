@@ -23,7 +23,7 @@ on:
       version:
         description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
         required: false
-        default: '0.1.0'
+        default: '0.5.0'
       blood_g1_run_id:
         description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51646866212)'
         required: false
@@ -39,7 +39,7 @@ concurrency:
 
 env:
   BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
-  PACKAGE_VERSION: ${{ inputs.version || '0.1.0' }}
+  PACKAGE_VERSION: ${{ inputs.version || '0.5.0' }}
   # appimagetool do AppImageKit (release "continuous", commit 5735cc5):
   # baixado e conferido por SHA-256 antes de rodar. Se o upstream
   # reconstruir a tag contínua, o download diverge e o passo falha de

@@ -139,3 +139,12 @@ test "os painéis desenham no harness: configurações, atalhos e cartão do tou
     assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card-at").child("tour-card")) is .Some(_)
     assert ui.Scene.rect_of(w3, root.child("tour-overlay").child("tour-card-at").child("tour-card").child("tour-actions").child("tour-next")) is .Some(_)
 }
+
+test "a pasta de configuração cai no USERPROFILE quando não há HOME" {
+    let file = "imagechest-token"
+    let fall = "solto"
+    assert mudae_crop.app.config_file_path(.Some("/home/ana"), .Some("C:/Users/ana"), file, fall) == "/home/ana/.config/mudae-crop/imagechest-token"
+    assert mudae_crop.app.config_file_path(.None, .Some("C:/Users/ana"), file, fall) == "C:/Users/ana/.config/mudae-crop/imagechest-token"
+    assert mudae_crop.app.config_file_path(.Some(""), .Some("C:/Users/ana"), file, fall) == "C:/Users/ana/.config/mudae-crop/imagechest-token"
+    assert mudae_crop.app.config_file_path(.None, .None, file, fall) == "solto"
+}

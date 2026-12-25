@@ -17,7 +17,7 @@
 /// vêm travados em `package.lock`.
 Package {
     name: "mudae_crop"
-    version: "0.1.0"
+    version: "0.5.0"
     entry: "mudae_crop.main"
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock]

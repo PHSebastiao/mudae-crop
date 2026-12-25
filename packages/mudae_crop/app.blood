@@ -8489,10 +8489,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     // Checagem de versão (issue #68): o mesmo molde de canal do envio.
     let update_jobs = std.sync.Channel.unbounded<UpdateJob>()
     let update_outcomes = std.sync.Channel.unbounded<UpdateOutcome>()
-    let token_path: str = match std.sys.Env.var("HOME") {
-        .Some(home) => if home.len() > 0u64 { "$home/.config/mudae-crop/imagechest-token".clone() } else { "mudae-crop-imagechest-token" },
-        .None => "mudae-crop-imagechest-token",
-    }
+    let token_path: str = token_file_path()
     let live_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let upload_cancel_flag = std.sync.Shared.new_atomic<u64>(0u64)
     let worker_stop = std.sync.Shared.new_atomic<u64>(0u64)

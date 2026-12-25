@@ -21,6 +21,9 @@ SetCompressor /SOLID lzma
 !endif
 
 !define PRODUCT_NAME "Mudae Crop"
+; Nome próprio: o app original cria "mudae crop.lnk" na área de trabalho, e
+; o Windows não diferencia maiúsculas; com o mesmo nome um apagaria o outro.
+!define SHORTCUT_NAME "Mudae Crop (teste)"
 !define PRODUCT_PUBLISHER "Mudae Crop"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MudaeCrop"
 
@@ -41,6 +44,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
+!define MUI_ICON "mudae-crop.ico"
+!define MUI_UNICON "mudae-crop.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\mudae_crop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir o Mudae Crop"
@@ -69,12 +74,13 @@ Section "Mudae Crop"
   CreateDirectory "$SMPROGRAMS\Mudae Crop"
   ; O modelo padrão do waifu2x (models-cunet) é relativo à pasta de
   ; trabalho; atalho sem StartIn herda a pasta do destino no Windows.
-  CreateShortCut "$SMPROGRAMS\Mudae Crop\Mudae Crop.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae_crop.exe" 0 SW_SHOWNORMAL "" "Mudae Crop"
-  CreateShortCut "$DESKTOP\Mudae Crop.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae_crop.exe" 0 SW_SHOWNORMAL "" "Mudae Crop"
+  CreateShortCut "$SMPROGRAMS\Mudae Crop\${SHORTCUT_NAME}.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae-crop.ico" 0 SW_SHOWNORMAL "" "Mudae Crop"
+  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\mudae_crop.exe" "" "$INSTDIR\mudae-crop.ico" 0 SW_SHOWNORMAL "" "Mudae Crop"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Mudae Crop" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${SHORTCUT_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\mudae-crop.ico"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -84,8 +90,8 @@ Section "Mudae Crop"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\Mudae Crop.lnk"
-  Delete "$SMPROGRAMS\Mudae Crop\Mudae Crop.lnk"
+  Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
+  Delete "$SMPROGRAMS\Mudae Crop\${SHORTCUT_NAME}.lnk"
   RMDir "$SMPROGRAMS\Mudae Crop"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

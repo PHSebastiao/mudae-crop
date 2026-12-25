@@ -12,24 +12,29 @@
 /// `tour.blood` e reabre pelo botão "Ver o tour novamente" daqui.
 namespace mudae_crop.app
 
+/// Arquivo nosso em `.config/mudae-crop/` da casa da pessoa: `HOME`, senão
+/// `USERPROFILE` (o Windows comum não define `HOME`). Sem casa legível,
+/// `fallback`: um nome puro na pasta corrente.
+pub fn config_file_path(home: Option<str>, profile: Option<str>, name: str, fallback: str) -> str {
+    if home is .Some(dir) {
+        if dir.len() > 0u64 { return "$dir/.config/mudae-crop/$name" }
+    }
+    if profile is .Some(dir) {
+        if dir.len() > 0u64 { return "$dir/.config/mudae-crop/$name" }
+    }
+    fallback.clone()
+}
+
+/// Caminho do arquivo reserva do token do Image Chest.
+pub fn token_file_path() -> str needs { std.sys.Env } {
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "imagechest-token", "mudae-crop-imagechest-token")
+}
+
 /// Caminho do `settings.json`: mesmo molde da pasta do token (issue #62) —
 /// `$HOME/.config/mudae-crop/`; sem casa legível, um nome puro na pasta
 /// corrente para nunca falhar a abertura.
 pub fn settings_file_path() -> str needs { std.sys.Env } {
-    let home: Option<str> = match std.sys.Env.var("HOME") {
-        .Some(value) => .Some(value),
-        .None => std.sys.Env.var("USERPROFILE"),
-    }
-    match home {
-        .Some(value) => {
-            if value.len() > 0u64 {
-                "$value/.config/mudae-crop/settings.json"
-            } else {
-                "mudae-crop-settings.json"
-            }
-        },
-        .None => "mudae-crop-settings.json",
-    }
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "settings.json", "mudae-crop-settings.json")
 }
 
 /// Lê o texto do `settings.json`; ausente ou ilegível vira `.None` (os
@@ -75,20 +80,7 @@ pub fn persist_settings_file(path: str, settings: mudae_crop.core.Settings) -> b
 /// Caminho do `history.json`: ao lado do `settings.json`, no mesmo molde
 /// da pasta do token (issue #63).
 pub fn output_history_file_path() -> str needs { std.sys.Env } {
-    let home: Option<str> = match std.sys.Env.var("HOME") {
-        .Some(value) => .Some(value),
-        .None => std.sys.Env.var("USERPROFILE"),
-    }
-    match home {
-        .Some(value) => {
-            if value.len() > 0u64 {
-                "$value/.config/mudae-crop/history.json"
-            } else {
-                "mudae-crop-history.json"
-            }
-        },
-        .None => "mudae-crop-history.json",
-    }
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "history.json", "mudae-crop-history.json")
 }
 
 /// Grava o histórico de saídas: cria a pasta se faltar e escreve atômica

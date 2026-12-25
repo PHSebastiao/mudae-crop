@@ -97,6 +97,7 @@ function New-Stage([string]$Variant) {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $stage 'mudae_crop.exe')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mudae-crop.ico') -Destination $stage
 
     # waifu2x: executável, DLL do runtime OpenMP e as pastas de modelo no
     # layout original (o padrão do programa é -m models-cunet, relativo
