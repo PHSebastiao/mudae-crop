@@ -795,5 +795,7 @@ priv fn ja(key: Key) -> str {
         // --- otimizar GIF na tela (issue #85) ---
         .OptimizeAttempt => "GIF を最適化中 · {attempt} 回目",
         .OptimizeWaiting => "最適化の順番待ち",
+        // --- resultado à vista ---
+        .UploadCopyAll => "{count} 件のリンクをコピー",
     }
 }

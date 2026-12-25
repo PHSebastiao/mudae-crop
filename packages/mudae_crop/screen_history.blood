@@ -1,0 +1,118 @@
+/// O resultado à vista: a linha do envio/exportação no rodapé da saída e as
+/// linhas com miniatura do painel Histórico.
+namespace mudae_crop.app
+
+const HISTORY_THUMB_W: f32 = 36.0
+const HISTORY_THUMB_H: f32 = 56.0
+const HISTORY_ROW_H: f32 = 64.0
+
+/// Corta o texto com reticências até caber em `w` pontos.
+priv fn fit_words(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
+    let font = ui.Font.aligned(size, face, .Left)
+    let cut: str = ellipsis_name(text.clone(), 96u64)
+    let room: u64 = 0u64
+    for _c in cut.chars() { room += 1u64 }
+    while room > 2u64 && v.measure_text(cut, font) > w {
+        room -= 1u64
+        cut = ellipsis_name(text.clone(), room)
+    }
+    cut
+}
+
+/// O mesmo corte pelo começo, para caminhos: a pasta e o arquivo ficam.
+priv fn fit_path(mut v: ui.View<Msg>, path: str, size: f32, w: f32) -> str {
+    let font = ui.Font.aligned(size, ui.FACE_REGULAR, .Left)
+    let total: u64 = 0u64
+    for _c in path.chars() { total += 1u64 }
+    let skip: u64 = if total > 96u64 { total - 96u64 } else { 0u64 }
+    let cut: str = path_tail(path, skip)
+    while skip + 2u64 < total && v.measure_text(cut, font) > w {
+        skip += 1u64
+        cut = path_tail(path, skip)
+    }
+    cut
+}
+
+/// `path` sem os primeiros `skip` caracteres, com reticências no lugar.
+pub fn path_tail(path: str, skip: u64) -> str {
+    if skip == 0u64 { return path.clone() }
+    let out: str = "…"
+    let i: u64 = 0u64
+    for ch in path.chars() {
+        if i >= skip { out.push(std.text.from_scalar(ch)) }
+        i += 1u64
+    }
+    out
+}
+
+/// Resultado do card: o que saiu, copiar e abrir (ou mostrar na pasta).
+priv fn draw_result_row(mut v: ui.View<Msg>, key: str, words: str, copy_name: str, move copy: Msg, open_icon: Icon, open_name: str, move open: Msg, w: f32) {
+    let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
+    let text_w: f32 = w - 28.0 * 2.0 - 4.0
+    let shown: str = fit_words(mut v, words, mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, text_w)
+    v.row("$key-row", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }) { mut v =>
+        v.text_box(key, shown, .Fill, .Hug, ok_style)
+        icon_button(mut v, "$key-copy", .Copy, copy_name, 28.0, 28.0, .Ghost, move copy)
+        icon_button(mut v, "$key-open", open_icon, open_name, 28.0, 28.0, .Ghost, move open)
+    }
+}
+
+/// A miniatura, ou o selo com o formato quando não há imagem.
+priv fn draw_history_thumb(s: State, item: mudae_crop.core.OutputItem, key: str, mut v: ui.View<Msg>) {
+    match history_texture(s, item) {
+        .Some(tex) => v.image(key, ui.Size { w: HISTORY_THUMB_W, h: HISTORY_THUMB_H }, tex),
+        .None => {
+            let chip = v.style(ui.Style { bg: .Some(mudae_crop.theme.bg_deep()), radius: 5.0 })
+            let words = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Center)
+            v.col(key, ui.Box { w: .Fixed { pt: HISTORY_THUMB_W }, h: .Fixed { pt: HISTORY_THUMB_H }, align: .Center, justify: .Center, style: chip }) { mut v =>
+                v.text("$key-format", output_format(item), words)
+            }
+        },
+    }
+}
+
+/// Uma linha do histórico. A linha inteira abre o link (envio) ou mostra o
+/// arquivo (exportação); copiar e a ação também têm botão próprio.
+priv fn draw_history_row(s: State, item: mudae_crop.core.OutputItem, index: u64, w: f32, mut v: ui.View<Msg>) {
+    let title_style = text_style(mut v, mudae_crop.theme.FONT_BODY, mudae_crop.theme.text(), .Left)
+    let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    let has_link: bool = item.link.len() > 0u64
+    let has_path: bool = item.path.len() > 0u64
+    let buttons: f32 = if has_link && has_path { 3.0 } else { 2.0 }
+    let main_w: f32 = w - buttons * 30.0
+    let words_w: f32 = main_w - HISTORY_THUMB_W - 4.0 - 10.0 - 4.0
+    let tag: str = if has_link { s.i18n.text(.HistoryUploadTag) } else { s.i18n.text(.HistoryExportTag) }
+    let facts: str = tag
+    for fact in [output_format(item), item.detail.clone()] {
+        if fact.len() > 0u64 { facts.push(" · $fact") }
+    }
+    let when: str = history_when(s, item.at_ms)
+    let third: str = if when.len() > 0u64 { "$facts · $when" } else { facts }
+    let open_name: str = if has_link { s.i18n.text(.HistoryOpenLink) } else { s.i18n.text(.HistoryReveal) }
+    let copy_name: str = if has_link { s.i18n.text(.HistoryCopyLink) } else { s.i18n.text(.ExportCopyPathTitle) }
+    let main_style = tone_style(mut v, .Ghost, .Left, 0.0, 0.0, true)
+    let line1: str = fit_words(mut v, item.title, mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, words_w)
+    let line2: str = if has_link { fit_words(mut v, short_link(item.link), mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, words_w) } else { fit_path(mut v, item.path, mudae_crop.theme.FONT_LABEL, words_w) }
+    let line3: str = fit_words(mut v, third, mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, words_w)
+    v.row("history-row-$index", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: HISTORY_ROW_H }, align: .Center, gap: 0.0 }) { mut v =>
+        v.stack("history-main-$index", ui.Box { w: .Fixed { pt: main_w }, h: .Fixed { pt: HISTORY_ROW_H } }) { mut v =>
+            v.button_box("history-item-$index", "$open_name: ${item.title}", .Fixed { pt: main_w }, .Fixed { pt: HISTORY_ROW_H }, main_style, if has_link { Msg.HistoryOpen(index) } else { Msg.HistoryReveal(index) })
+            v.row("history-face-$index", ui.Box { w: .Fixed { pt: main_w }, h: .Fixed { pt: HISTORY_ROW_H }, align: .Center, gap: 10.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                draw_history_thumb(s, item, "history-thumb-$index", mut v)
+                v.col("history-words-$index", ui.Box { w: .Fixed { pt: words_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
+                    v.text("history-title-$index", line1, title_style)
+                    v.text("history-second-$index", line2, meta_style)
+                    v.text("history-third-$index", line3, meta_style)
+                }
+            }
+            v.decorative()
+        }
+        icon_button(mut v, "history-copy-$index", .Copy, copy_name, 30.0, 30.0, .Ghost, .HistoryCopy(index))
+        if has_link {
+            icon_button(mut v, "history-open-$index", .Expand, s.i18n.text(.HistoryOpenLink), 30.0, 30.0, .Ghost, .HistoryOpen(index))
+        }
+        if has_path {
+            icon_button(mut v, "history-reveal-$index", .Folder, s.i18n.text(.HistoryReveal), 30.0, 30.0, .Ghost, .HistoryReveal(index))
+        }
+    }
+}

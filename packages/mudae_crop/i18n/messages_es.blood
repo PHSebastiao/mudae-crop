@@ -795,5 +795,7 @@ priv fn es(key: Key) -> str {
         // --- otimizar GIF na tela (issue #85) ---
         .OptimizeAttempt => "Optimizando GIF · intento {attempt}",
         .OptimizeWaiting => "Optimización en cola",
+        // --- resultado à vista ---
+        .UploadCopyAll => "Copiar {count} enlaces",
     }
 }

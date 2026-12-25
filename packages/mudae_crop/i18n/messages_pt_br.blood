@@ -795,5 +795,7 @@ priv fn pt_br(key: Key) -> str {
         // --- otimizar GIF na tela (issue #85) ---
         .OptimizeAttempt => "Otimizando GIF · tentativa {attempt}",
         .OptimizeWaiting => "Otimização na fila",
+        // --- resultado à vista ---
+        .UploadCopyAll => "Copiar {count} links",
     }
 }

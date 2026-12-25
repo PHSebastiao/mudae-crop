@@ -785,7 +785,6 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
     let small_style = tone_style(mut v, .Soft, .Center, 10.0, 10.0, false)
     let meta_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
     let warn_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.warn(), .Left)
-    let ok_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.ok(), .Left)
     let error_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.danger(), .Left)
     let compact: bool = output_compact(s)
     let main_h: f32 = if compact { 32.0 } else { 40.0 }
@@ -813,17 +812,8 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             action_button(mut v, "tile-export-btn", .Download, export_label, if busy { "" } else { estimate }, meta_w, main_h, .Primary, .ExportPng)
         }
         if tile.exp_status == 2u8 {
-            let saved = s.i18n.render(
-                mudae_crop.i18n.TextRef.new(.AppExported)
-                    .text("label", format_word)
-                    .uint("width", tile.exp_w.to_u64())
-                    .uint("height", tile.exp_h.to_u64())
-                    .text("name", tile.exp_path.clone()),
-            )
-            // Na janela mínima, só o nome: o caminho inteiro já saiu no aviso
-            // passageiro e fica no histórico.
-            let saved: str = if compact { "✓ ${ellipsis_name(file_name_of(tile.exp_path.clone()), 28u64)}" } else { saved }
-            v.text_box("tile-export-saved", saved, .Fill, .Hug, ok_style)
+            // O caminho inteiro já saiu no aviso e fica no histórico.
+            draw_result_row(mut v, "tile-export-saved", "✓ ${file_name_of(tile.exp_path.clone())}", s.i18n.text(.ExportCopyPathTitle), .ExportCopyPath, .Folder, s.i18n.text(.HistoryReveal), .ExportReveal, meta_w)
         }
         if tile.exp_status == 3u8 {
             match tile.exp_error {
@@ -879,7 +869,7 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             .Uploaded => {
                 let badge_word = s.i18n.text(.BoardBadgeUploaded)
                 let link_text = if tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
-                v.text_box("tile-upload-done", "$badge_word · $link_text", .Fill, .Hug, ok_style)
+                draw_result_row(mut v, "tile-upload-done", "✓ $badge_word · ${file_name_of(link_text)}", s.i18n.text(.HistoryCopyLink), .UploadCopyLink, .Expand, s.i18n.text(.HistoryOpenLink), .UploadOpenLink, meta_w)
             },
             .Unconfirmed => {
                 if tile.up_block.post_id.len() > 0u64 {
@@ -957,6 +947,11 @@ priv fn draw_batch_actions(s: State, meta_w: f32, small_style: ui.StyleId, meta_
                 action_button(mut v, "tile-upload-all-btn", .Send, all_label, "", meta_w, 30.0, .Ghost, .UploadAll)
                 if !output_compact(s) {
                     switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
+                }
+                let links: u64 = board_links(s).len()
+                if links >= 2u64 {
+                    let copy_label = s.i18n.render(mudae_crop.i18n.TextRef.new(.UploadCopyAll).uint("count", links))
+                    action_button(mut v, "tile-upload-copy-all", .Copy, copy_label, "", meta_w, 30.0, .Ghost, .CopyBoardLinks)
                 }
             }
         }

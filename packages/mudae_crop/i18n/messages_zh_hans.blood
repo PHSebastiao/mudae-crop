@@ -795,5 +795,7 @@ priv fn zh_hans(key: Key) -> str {
         // --- otimizar GIF na tela (issue #85) ---
         .OptimizeAttempt => "正在优化 GIF · 第 {attempt} 次尝试",
         .OptimizeWaiting => "优化排队中",
+        // --- resultado à vista ---
+        .UploadCopyAll => "复制 {count} 个链接",
     }
 }

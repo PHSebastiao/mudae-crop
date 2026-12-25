@@ -1,0 +1,151 @@
+/// Resultado à vista: miniaturas, avisos de cópia e links em lote.
+namespace mudae_crop.history_thumbs_tests
+
+test "miniatura cobre a área pelo centro e a cor transparente não vaza" {
+    // 4×2: colunas preta, vermelha, vermelha, preta; o centro 2×2 é vermelho.
+    let px: Vec<u8> = []
+    for _y in 0..2 {
+        for x in 0..4 {
+            px.push(if x == 1 || x == 2 { 200u8 } else { 0u8 })
+            px.push(0u8)
+            px.push(0u8)
+            px.push(255u8)
+        }
+    }
+    let out = mudae_crop.app.cover_thumb(px, 4u32, 2u32, 1u32, 1u32)
+    assert out.len() == 4u64
+    assert out[0u64] == 200u8 && out[3u64] == 255u8
+    // Um ponto opaco e um transparente verde: a cor é só a do opaco.
+    let mixed: Vec<u8> = [100u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 100u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8]
+    let soft = mudae_crop.app.cover_thumb(mixed, 2u32, 2u32, 1u32, 1u32)
+    assert soft[0u64] == 100u8 && soft[1u64] == 0u8 && soft[3u64] == 128u8
+    // Ampliar e medida incoerente.
+    assert mudae_crop.app.cover_thumb(px, 4u32, 2u32, 9u32, 14u32).len() == 504u64
+    assert mudae_crop.app.cover_thumb(px, 9u32, 9u32, 1u32, 1u32).is_empty()
+}
+
+test "miniatura grava, lê de volta e a limpeza só apaga as nossas sem uso" {
+    let ok = provide { std.sys.MemFs() } {
+        let red: Vec<u8> = []
+        for _i in 0..100 {
+            red.push(210u8)
+            red.push(10u8)
+            red.push(20u8)
+            red.push(255u8)
+        }
+        let _ = mudae_crop.app.run_thumb_job(.Write { path: "/c/thumbs/h-1-1.png", w: 10u32, h: 10u32, pixels: red.clone() })
+        let _ = mudae_crop.app.run_thumb_job(.Write { path: "/c/thumbs/h-1-2.png", w: 10u32, h: 10u32, pixels: red })
+        let _ = std.sys.Fs.write_atomic("/c/thumbs/foto.png", std.bytes.of_str("xy"))?
+        let good = match mudae_crop.app.run_thumb_job(.Load { path: "/c/thumbs/h-1-1.png" }) {
+            .Some(out) => out.ok && out.pixels.len() == 72u64 * 112u64 * 4u64 && out.pixels[0u64] == 210u8,
+            .None => false,
+        }
+        let missing = match mudae_crop.app.run_thumb_job(.Load { path: "/c/nada.png" }) {
+            .Some(out) => !out.ok,
+            .None => false,
+        }
+        let _ = mudae_crop.app.run_thumb_job(.Prune { dir: "/c/thumbs", keep: ["/c/thumbs/h-1-1.png"] })
+        good && missing && std.sys.Fs.exists("/c/thumbs/h-1-1.png")? && !std.sys.Fs.exists("/c/thumbs/h-1-2.png")? && std.sys.Fs.exists("/c/thumbs/foto.png")?
+    }
+    assert ok
+}
+
+test "as miniaturas são lidas ao abrir o painel, uma vez, e somem com o item" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    for i in 0..5 {
+        mudae_crop.app.record_upload_history(mut s, "c$i", "https://cdn.imgchest.com/files/c$i.png", "P", "/t/h-$i.png")
+    }
+    assert mudae_crop.app.take_thumb_loads(mut s).is_empty()
+    let _ = mudae_crop.app.on(mut s, .OpenHistory, ui.Cmds.new())
+    assert mudae_crop.app.take_thumb_loads(mut s).len() == 5u64
+    assert mudae_crop.app.take_thumb_loads(mut s).is_empty()
+    mudae_crop.app.apply_thumb_outcome(mut s, mudae_crop.app.ThumbOutcome { path: "/t/h-4.png", ok: true, pixels: [1u8] })
+    assert s.hist_thumbs[0u64].state == 1u8
+    s.hist_thumbs[0u64].has_tex = true
+    mudae_crop.app.clear_output_history(mut s)
+    assert mudae_crop.app.drop_gone_thumbs(mut s).len() == 1u64
+    assert s.hist_thumbs.is_empty()
+}
+
+test "o aviso diz o que foi copiado: um link, vários ou um caminho" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    assert mudae_crop.app.copied_words(s, "https://cdn.imgchest.com/files/a.png") == "Link copiado: cdn.imgchest.com/files/a.png"
+    assert mudae_crop.app.copied_words(s, "https://x/a.png$$https://x/b.png$$https://x/c.png") == "3 links copiados."
+    assert mudae_crop.app.copied_words(s, "C:/fotos/a$$b.png") == "Copiado: C:/fotos/a$$b.png"
+}
+
+test "copiar todos junta os cards enviados, em lote ou um a um" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, ["/a.png", "/b.png", "/c.png"], .Append)
+    assert gens.len() == 3u64
+    for i in 0..3 {
+        if i != 1 {
+            s.tiles[i].up_block.state = .Uploaded
+            s.tiles[i].up_block.images = [mudae_crop.chest.UploadedImage { image_id: "$i", link: "https://x/$i.png" }]
+        }
+    }
+    s.active = 0u64
+    let _ = mudae_crop.app.on(mut s, .CopyBoardLinks, ui.Cmds.new())
+    assert s.history_copy_link == "https://x/0.png$$https://x/2.png"
+    let _ = mudae_crop.app.on(mut s, .UploadCopyLink, ui.Cmds.new())
+    assert s.history_copy_link == "https://x/0.png"
+}
+
+test "exportar guarda a miniatura do card e a medida no item" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let gens = mudae_crop.app.begin_import_paths(mut s, ["/a.png"], .Append)
+    s.thumbs_dir = "/c/thumbs"
+    s.wall_ms = 77u64
+    s.tiles[0u64].preview_w = 1u32
+    s.tiles[0u64].preview_h = 1u32
+    s.tiles[0u64].preview_pixels = [1u8, 2u8, 3u8, 255u8]
+    assert mudae_crop.app.apply_export_outcome(mut s, mudae_crop.app.ExportOutcome {
+        generation: gens[0u64], seq: 1u64, is_file: true, ok: true, path: "/exp/a.png",
+        width: 450u32, height: 700u32, est_kind: 0u8, est_bytes: 0u64, error: .None,
+        is_preview: false, preview_pixels: [], is_batch: false, is_gif: false, opt: .None, file_bytes: 0u64,
+    })
+    let .Some(item) = mudae_crop.core.OutputHistory.at(s.out_history.clone(), 0u64) else { assert false; return }
+    assert item.thumb_path == "/c/thumbs/h-77-1.png"
+    assert item.detail == "450×700" && item.path == "/exp/a.png"
+    assert s.thumb_jobs.len() == 1u64
+    let back = mudae_crop.core.parse_output_history(mudae_crop.core.encode_output_history(s.out_history.clone()))
+    assert back == s.out_history
+}
+
+test "caminho longo perde o começo, não o arquivo" {
+    assert mudae_crop.app.path_tail("C:/fotos/ação.png", 0u64) == "C:/fotos/ação.png"
+    assert mudae_crop.app.path_tail("C:/fotos/ação.png", 8u64) == "…/ação.png"
+}
+
+test "a data do histórico segue o fuso e o idioma" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.zone_offset_s = -10800i64
+    // 2026-12-25T01:05:00Z é dia 24 às 22:05 em Brasília.
+    assert mudae_crop.app.history_when(s, 1798160700000u64) == "24/12/2026 22:05"
+    s.i18n = mudae_crop.i18n.Active.new(.Ja)
+    assert mudae_crop.app.history_when(s, 1798160700000u64) == "2026/12/24 22:05"
+    assert mudae_crop.app.history_when(s, 0u64) == ""
+}
+
+test "clicar na linha do histórico abre o link ou mostra o arquivo" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.viewport_w = 1200.0
+    s.viewport_h = 800.0
+    let _ = mudae_crop.app.on(mut s, .OpenHistory, ui.Cmds.new())
+    mudae_crop.app.record_export_history(mut s, "velho.png", "/exp/velho.png")
+    mudae_crop.app.record_upload_history(mut s, "novo.png", "https://cdn.imgchest.com/files/n.png", "P", "")
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    let list = ui.key("root").child("modal-scrim").child("modal-center").child("modal-card").child("history-panel").child("history-list")
+    for i in 0..2 {
+        let .Some(at) = ui.Scene.rect_of(w, list.child("history-row-$i").child("history-main-$i").child("history-item-$i")) else { assert false; return }
+        // Clica sobre a miniatura.
+        w.input_with(mut s, .Move { x: at.x + 20.0, y: at.y + 30.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Down { x: at.x + 20.0, y: at.y + 30.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+        w.input_with(mut s, .Up { x: at.x + 20.0, y: at.y + 30.0 }, mudae_crop.app.draw, mudae_crop.app.on)
+    }
+    assert s.history_open_link == "https://cdn.imgchest.com/files/n.png"
+    assert s.history_reveal_path == "/exp/velho.png"
+}

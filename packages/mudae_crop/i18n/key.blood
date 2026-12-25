@@ -799,6 +799,8 @@ pub enum Key {
     // --- otimizar GIF na tela (issue #85) ---
     OptimizeAttempt,
     OptimizeWaiting,
+    // --- resultado à vista ---
+    UploadCopyAll,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1597,5 +1599,7 @@ pub fn Key.all() -> Vec<Key> {
     // --- otimizar GIF na tela (issue #85) ---
     keys.push(Key.OptimizeAttempt)
     keys.push(Key.OptimizeWaiting)
+    // --- resultado à vista ---
+    keys.push(Key.UploadCopyAll)
     keys
 }

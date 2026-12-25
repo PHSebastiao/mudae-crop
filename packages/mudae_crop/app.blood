@@ -163,6 +163,12 @@ pub enum Msg {
     /// Histórico de saídas (issue #63): abrir/fechar, ações por item e limpar.
     OpenHistory
     CloseHistory
+    /// Resultado do card ativo e os links de todos os enviados.
+    UploadCopyLink
+    UploadOpenLink
+    ExportCopyPath
+    ExportReveal
+    CopyBoardLinks
     HistoryCopy(u64)
     HistoryOpen(u64)
     HistoryReveal(u64)
@@ -732,6 +738,13 @@ pub struct State {
     pub out_history: mudae_crop.core.OutputHistory
     pub out_history_path: str
     pub out_history_save_requested: bool
+    /// Miniaturas do histórico: pasta, pedidos ao trabalhador, as lidas na
+    /// sessão e o fuso usado nas datas.
+    pub thumbs_dir: str
+    pub thumb_seq: u64
+    pub thumb_jobs: Vec<ThumbJob>
+    pub hist_thumbs: Vec<HistThumb>
+    pub zone_offset_s: i64
     pub history_open: bool
     pub history_clear_confirm: bool
     pub history_copy_link: str
@@ -883,6 +896,11 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         out_history: mudae_crop.core.OutputHistory.new(),
         out_history_path: "",
         out_history_save_requested: false,
+        thumbs_dir: "",
+        thumb_seq: 0u64,
+        thumb_jobs: [],
+        hist_thumbs: [],
+        zone_offset_s: 0i64,
         history_open: false,
         history_clear_confirm: false,
         history_copy_link: "",
@@ -1341,6 +1359,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.history_open = false
             s.history_clear_confirm = false
         },
+        .UploadCopyLink => {
+            s.history_copy_link = active_link(s)
+        },
+        .UploadOpenLink => {
+            s.history_open_link = active_link(s)
+        },
+        .ExportCopyPath => {
+            s.history_copy_link = active_export(s)
+        },
+        .ExportReveal => {
+            s.history_reveal_path = active_export(s)
+        },
+        .CopyBoardLinks => copy_board_links(mut s),
         .HistoryCopy(index) => history_copy_at(mut s, index),
         .HistoryOpen(index) => history_open_at(mut s, index),
         .HistoryReveal(index) => history_reveal_at(mut s, index),
@@ -7559,7 +7590,7 @@ pub fn apply_export_outcome(mut s: State, move outcome: ExportOutcome) -> bool {
                         tile.exp_w = outcome.width
                         tile.exp_h = outcome.height
                         tile.exp_error = .None
-                        record_export_history(mut s, tile.name.clone(), outcome.path.clone())
+                        record_tile_export(mut s, tile, outcome.path.clone())
                         let saved_now = s.i18n.render(
                             mudae_crop.i18n.TextRef.new(.AppExported)
                                 .text("label", if outcome.is_gif { "GIF" } else { "PNG" })
@@ -8069,8 +8100,7 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                         let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), false)
                         s.upload_session_post_id = outcome.post_id.clone()
                         if outcome.images.len() > 0u64 {
-let hist_thumb: str = if tile.exp_status == 2u8 { tile.exp_path.clone() } else { "" }
-                            record_upload_history(mut s, tile.name.clone(), outcome.images[0u64].link.clone(), outcome.post_id.clone(), hist_thumb)
+                            record_tile_upload(mut s, tile, outcome.images[0u64].link.clone(), outcome.post_id.clone())
                             if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
                                 s.upload_copy_link = outcome.images[0u64].link.clone()
                             }
@@ -8084,8 +8114,7 @@ let hist_thumb: str = if tile.exp_status == 2u8 { tile.exp_path.clone() } else {
                         let _ = mudae_crop.chest.UploadBlock.mark_uploaded(mut tile.up_block, outcome.post_id.clone(), outcome.images.clone(), outcome.described)
                         s.upload_session_post_id = outcome.post_id.clone()
                         if outcome.images.len() > 0u64 {
-let hist_thumb: str = if tile.exp_status == 2u8 { tile.exp_path.clone() } else { "" }
-                            record_upload_history(mut s, tile.name.clone(), outcome.images[0u64].link.clone(), outcome.post_id.clone(), hist_thumb)
+                            record_tile_upload(mut s, tile, outcome.images[0u64].link.clone(), outcome.post_id.clone())
                             if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
                                 s.upload_copy_link = outcome.images[0u64].link.clone()
                             }
@@ -8283,15 +8312,12 @@ pub fn history_open_at(mut s: State, index: u64) {
     }
 }
 
-/// Pede mostrar na pasta o arquivo do item `index` (o gravado na
-/// exportação; a miniatura exportada do bloco no envio, quando há).
+/// Pede mostrar na pasta o arquivo do item `index`, quando há um.
 pub fn history_reveal_at(mut s: State, index: u64) {
     match mudae_crop.core.OutputHistory.at(s.out_history.clone(), index) {
         .Some(item) => {
             if item.path.len() > 0u64 {
                 s.history_reveal_path = item.path.clone()
-            } else if item.thumb_path.len() > 0u64 {
-                s.history_reveal_path = item.thumb_path.clone()
             }
         },
         .None => {}
@@ -8510,6 +8536,12 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     // mesmo molde leniente — ausente ou quebrado começa vazio.
     let history_path = output_history_file_path()
     state.out_history_path = history_path.clone()
+    state.thumbs_dir = history_thumbs_dir()
+    state.zone_offset_s = try {
+        std.sys.Clock.zone_offset(std.sys.Clock.wall())?
+    } catch {
+        std.sys.IoError { .. } => 0i64,
+    }
     match read_settings_file(history_path.clone()) {
         .Some(text) => {
             state.out_history = mudae_crop.core.parse_output_history(text.clone())
@@ -8580,6 +8612,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     // Checagem de versão (issue #68): o mesmo molde de canal do envio.
     let update_jobs = std.sync.Channel.unbounded<UpdateJob>()
     let update_outcomes = std.sync.Channel.unbounded<UpdateOutcome>()
+    let thumb_jobs = std.sync.Channel.unbounded<ThumbJob>()
+    let thumb_outcomes = std.sync.Channel.unbounded<ThumbOutcome>()
     let probe_jobs = std.sync.Channel.unbounded<ProbeJob>()
     let probe_outcomes = std.sync.Channel.unbounded<mudae_crop.os.ProbeState>()
     let token_path: str = token_file_path()
@@ -8655,6 +8689,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             probe_worker(probe_jobs, probe_outcomes.sink(), host_handle, worker_stop.share())
         }
         tasks.push(probe_task)
+        let thumb_task = fork {
+            thumb_worker(thumb_jobs, thumb_outcomes.sink(), host_handle, worker_stop.share())
+        }
+        tasks.push(thumb_task)
         let running = true
         while running {
             if !sh.is_open() { break }
@@ -8945,6 +8983,11 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 if state.out_history_path.len() > 0u64 {
                     let _ = persist_output_history_file(state.out_history_path.clone(), state.out_history.clone())
                 }
+                let gone_thumbs: Vec<ui.ImageId> = drop_gone_thumbs(mut state)
+                for id in gone_thumbs.view_of() {
+                    sh.release_image(id)
+                }
+                state.thumb_jobs.push(ThumbJob.Prune { dir: state.thumbs_dir.clone(), keep: history_thumb_paths(state) })
                 changed = true
             }
             if state.reduced_motion != motion_reduced_applied {
@@ -9280,12 +9323,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             if state.upload_copy_link.len() > 0u64 {
                 let link_now: str = state.upload_copy_link.clone()
                 state.upload_copy_link = ""
-                let _ = try {
-                    mudae_crop.os.Clip.write_text(link_now)?
-                    true
-                } catch {
-                    mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => false,
-                }
+                run_copy(mut state, link_now)
                 ui.Scene.invalidate(mut w)
             }
             // Ações do histórico (issue #63): copiar, abrir e mostrar na
@@ -9293,12 +9331,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             if state.history_copy_link.len() > 0u64 {
                 let copy_now: str = state.history_copy_link.clone()
                 state.history_copy_link = ""
-                let _ = try {
-                    mudae_crop.os.Clip.write_text(copy_now)?
-                    true
-                } catch {
-                    mudae_crop.os.ClipError.Unsupported | mudae_crop.os.ClipError.Failed { .. } => false,
-                }
+                run_copy(mut state, copy_now)
                 ui.Scene.invalidate(mut w)
             }
             if state.history_open_link.len() > 0u64 {
@@ -9548,6 +9581,34 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                     .None => {
                         guard = 40u64
                     },
+                }
+            }
+
+            // Miniaturas do histórico: gravações e limpezas antes das
+            // leituras, no mesmo canal; a textura sobe quando a leitura volta.
+            let wanted_thumbs: Vec<str> = take_thumb_loads(mut state)
+            for path in wanted_thumbs.view_of() {
+                state.thumb_jobs.push(ThumbJob.Load { path: path.clone() })
+            }
+            let thumb_work: Vec<ThumbJob> = std.mem.replace(mut state.thumb_jobs, [])
+            for job in thumb_work.view_of() {
+                match std.sync.Channel.send(thumb_jobs, job.clone()) {
+                    .Ok(()) => {}
+                    .Err(_) => {}
+                }
+            }
+            let drained_thumbs: Vec<ThumbOutcome> = []
+            let _ = std.sync.Channel.drain(thumb_outcomes, mut drained_thumbs)
+            for outcome in drained_thumbs.view_of() {
+                apply_thumb_outcome(mut state, outcome.clone())
+            }
+            for ti in 0..state.hist_thumbs.len() {
+                if state.hist_thumbs[ti].state == 1u8 && !state.hist_thumbs[ti].has_tex {
+                    let tex = sh.replace_image(ui.ImageId.none(), state.hist_thumbs[ti].pixels.view_of(), THUMB_TEX_W.to_u64(), THUMB_TEX_H.to_u64())
+                    state.hist_thumbs[ti].tex = tex
+                    state.hist_thumbs[ti].has_tex = true
+                    state.hist_thumbs[ti].pixels = []
+                    ui.Scene.invalidate(mut w)
                 }
             }
 
@@ -10447,6 +10508,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         std.sync.Channel.close(dialog_outcomes)
         std.sync.Channel.close(update_jobs)
         std.sync.Channel.close(update_outcomes)
+        std.sync.Channel.close(thumb_jobs)
+        std.sync.Channel.close(thumb_outcomes)
         std.sync.Channel.close(probe_jobs)
         std.sync.Channel.close(probe_outcomes)
         for task in move tasks {
@@ -10476,6 +10539,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     std.sync.Channel.release(dialog_jobs)
     std.sync.Channel.release(update_jobs)
     std.sync.Channel.release(update_outcomes)
+    std.sync.Channel.release(thumb_jobs)
+    std.sync.Channel.release(thumb_outcomes)
     std.sync.Channel.release(probe_jobs)
     std.sync.Channel.release(probe_outcomes)
     std.sync.Channel.release(dialog_outcomes)

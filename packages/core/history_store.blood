@@ -16,10 +16,9 @@
 /// `persist_output_history_file` no pacote do app e em `help.blood`); nos
 /// testes, `MemorySettingsIo`.
 ///
-/// A prévia (`thumb_path`) é o caminho da miniatura PNG do item: na
-/// exportação é o próprio arquivo gravado; no envio, o arquivo exportado
-/// do bloco quando ele existe (compartilhado entre os itens do mesmo
-/// lote), senão vazio. O relógio também é injetado: quem chama passa
+/// A prévia (`thumb_path`) é a miniatura que o app gravou ao registrar o
+/// item; sem ela, o arquivo exportado, ou vazio. `detail` é a medida da
+/// saída (`450×700`), quando conhecida. O relógio também é injetado: quem chama passa
 /// `at_ms`; o núcleo nunca lê hora nenhuma.
 namespace mudae_crop.core
 
@@ -62,6 +61,7 @@ pub struct OutputItem {
     pub post_id: str
     pub thumb_path: str
     pub at_ms: u64
+    pub detail: str
 }
 
 pub fn OutputItem.new(kind: OutputKind, title: str, link: str, path: str, post_id: str, thumb_path: str, at_ms: u64) -> OutputItem {
@@ -73,6 +73,7 @@ pub fn OutputItem.new(kind: OutputKind, title: str, link: str, path: str, post_i
         post_id: post_id.clone(),
         thumb_path: thumb_path.clone(),
         at_ms,
+        detail: "",
     }
 }
 
@@ -121,6 +122,19 @@ pub fn OutputHistory.record(mut history: OutputHistory, item: OutputItem) {
         }
     }
     history.items = kept
+}
+
+/// Completa o item do topo: o arquivo local e a medida da saída.
+pub fn OutputHistory.describe_top(mut history: OutputHistory, path: str, detail: str) {
+    if history.items.is_empty() { return }
+    history.items[0u64].path = path.clone()
+    history.items[0u64].detail = detail.clone()
+}
+
+/// Troca a prévia do item do topo.
+pub fn OutputHistory.set_top_thumb(mut history: OutputHistory, thumb_path: str) {
+    if history.items.is_empty() { return }
+    history.items[0u64].thumb_path = thumb_path.clone()
 }
 
 /// Esvazia o histórico. Quem chama confirma com o usuário antes (E7).
@@ -178,6 +192,7 @@ priv fn parse_output_item(raw: std.json.Value) -> Option<OutputItem> {
         post_id: read_str_field(raw.clone(), "postId"),
         thumb_path: read_str_field(raw.clone(), "thumbPath"),
         at_ms: read_at_ms(raw.clone()),
+        detail: read_str_field(raw.clone(), "detail"),
     })
 }
 
@@ -223,6 +238,7 @@ priv fn item_json(item: OutputItem) -> std.json.Value {
     out.push("postId", .Str { value: item.post_id.clone() })
     out.push("thumbPath", .Str { value: item.thumb_path.clone() })
     out.push("atMs", std.json.Value.from_u64(item.at_ms))
+    out.push("detail", .Str { value: item.detail.clone() })
     out.finish()
 }
 

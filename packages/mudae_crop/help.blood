@@ -83,6 +83,11 @@ pub fn output_history_file_path() -> str needs { std.sys.Env } {
     config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "history.json", "mudae-crop-history.json")
 }
 
+/// Pasta das miniaturas do histórico, ao lado do `history.json`.
+pub fn history_thumbs_dir() -> str needs { std.sys.Env } {
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "thumbs", "mudae-crop-thumbs")
+}
+
 /// Grava o histórico de saídas: cria a pasta se faltar e escreve atômica
 /// pelo `Fs.write_atomic`, no mesmo molde das configurações.
 pub fn persist_output_history_file(path: str, history: mudae_crop.core.OutputHistory) -> bool needs { std.sys.Fs } {
@@ -272,9 +277,8 @@ priv fn help_panel_styles(mut v: ui.View<Msg>) -> (ui.StyleId, ui.StyleId, ui.St
 }
 
 /// Painel do Histórico de saídas (issue #63, E7): os últimos 50 itens
-/// de envio e exportação, do mais recente ao mais antigo, com a prévia
-/// guardada (o caminho da miniatura/arquivo, ou o marcador de sem
-/// prévia), copiar, abrir, mostrar na pasta e limpar com confirmação.
+/// de envio e exportação, do mais recente ao mais antigo, com a
+/// miniatura (ou o selo do formato, sem prévia), copiar, abrir, mostrar na pasta e limpar com confirmação.
 /// Sem janela nos testes: o desenho só lê o estado.
 pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
     let (_, body_style, meta_style, btn_style) = help_panel_styles(mut v)
@@ -287,26 +291,10 @@ pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
                 v.text("history-empty", s.i18n.text(.ExportHistoryNone), meta_style)
             }
         } else {
-            let list_h: f32 = std.num.min<f32>(items.len().to_f32() * 52.0, 416.0)
+            let list_h: f32 = std.num.min<f32>(items.len().to_f32() * 68.0 - 4.0, 416.0)
             v.scroll("history-list", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: list_h }, align: .Start, gap: 4.0 }) { mut v =>
-                let i: u64 = 0u64
-                while i < items.len() {
-                    let item: mudae_crop.core.OutputItem = items[i].clone()
-                    let tag: str = if item.kind is .Upload { s.i18n.text(.HistoryUploadTag) } else { s.i18n.text(.HistoryExportTag) }
-                    let target: str = if item.link.len() > 0u64 { item.link.clone() } else { item.path.clone() }
-                    let preview: str = if item.thumb_path.len() > 0u64 { item.thumb_path.clone() } else { s.i18n.text(.HistoryNoPreview) }
-                    let has_link: Tone = if item.link.len() > 0u64 { .Ghost } else { .Off }
-                    let has_path: Tone = if item.path.len() > 0u64 { .Ghost } else { .Off }
-                    v.row("history-row-$i", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 48.0 }, align: .Center, gap: 4.0 }) { mut v =>
-                        v.col("history-words-$i", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>
-                            v.text_box("history-label-$i", ellipsis_name("$tag · ${item.title}", 52u64), .Fill, .Hug, body_style)
-                            v.text_box("history-target-$i", ellipsis_name("$target · $preview", 60u64), .Fill, .Hug, meta_style)
-                        }
-                        icon_button(mut v, "history-copy-$i", .Copy, s.i18n.text(.HistoryCopyLink), 32.0, 32.0, has_link, .HistoryCopy(i))
-                        icon_button(mut v, "history-open-$i", .Expand, s.i18n.text(.HistoryOpenLink), 32.0, 32.0, has_link, .HistoryOpen(i))
-                        icon_button(mut v, "history-reveal-$i", .Folder, s.i18n.text(.HistoryReveal), 32.0, 32.0, has_path, .HistoryReveal(i))
-                    }
-                    i += 1u64
+                for i in 0..items.len() {
+                    draw_history_row(s, items[i], i, inner - 10.0, mut v)
                 }
             }
             if s.history_clear_confirm {
