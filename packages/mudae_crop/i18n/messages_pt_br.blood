@@ -173,7 +173,7 @@ priv fn pt_br(key: Key) -> str {
         .BorderSwatchLabel => "Borda {hex}",
         .BorderEmpty => "sem cores",
         .BorderRecalc => "Recalcular",
-        .BorderRecalcTitle => "Recalcular a paleta a partir do recorte atual",
+        .BorderRecalcTitle => "Recalcular a paleta a partir do recorte e do quadro atuais",
         .TimelineLabel => "Reprodução do GIF",
         .TimelinePause => "Pausar",
         .TimelinePlay => "Reproduzir",

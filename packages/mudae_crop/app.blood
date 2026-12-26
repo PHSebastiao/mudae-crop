@@ -357,6 +357,11 @@ pub struct Tile {
     pub live_pixels: Vec<u8>
     pub live_frame: u32
     pub live_paused: bool
+    /// Recalcular num bloco animado: o quadro pedido, ainda sem pixels, e a
+    /// origem dele depois que chega. As cores seguem esse quadro até o
+    /// próximo Recalcular; vazio é o primeiro quadro.
+    pub pal_want: Option<u32>
+    pub pal_pixels: Vec<u8>
     pub gesture: Option<mudae_crop.crop.Gesture>
     /// Último ponto sobre o palco, em pontos relativos ao nó do bloco.
     pub pointer_x: f64
@@ -467,6 +472,8 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         live_pixels: [],
         live_frame: std.u32.MAX,
         live_paused: false,
+        pal_want: .None,
+        pal_pixels: [],
         gesture: .None,
         pointer_x: 0.0,
         pointer_y: 0.0,
@@ -1202,7 +1209,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         },
         .PaletteRecalc => {
-            if panels_live(s) {
+            if panels_live(s) && !ask_palette_frame(mut s) {
                 s.pal.force_recalc()
             }
         },
@@ -2213,6 +2220,47 @@ pub fn dropper_pixels(tile: Tile) -> [u8] {
 pub fn dropper_wants(tile: Tile, frame: u32) -> bool {
     match tile.anim {
         .Some(anim) => tile.eyedropper && frame == anim.displayed_frame && tile.live_frame != frame,
+        .None => false,
+    }
+}
+
+/// O trabalhador precisa mandar a origem do quadro `frame` junto?
+pub fn raw_wants(tile: Tile, frame: u32) -> bool {
+    dropper_wants(tile, frame) || tile.pal_want == .Some(frame)
+}
+
+/// De onde saem as cores: do quadro do último Recalcular ou, sem ele, da
+/// origem do bloco.
+pub fn palette_pixels(tile: Tile) -> [u8] {
+    if tile.pal_pixels.is_empty() { tile.source_pixels.view_of() } else { tile.pal_pixels.view_of() }
+}
+
+/// Recalcular num bloco animado: pede a origem do quadro que está na tela.
+/// `false` em imagem parada, que recalcula na hora.
+priv fn ask_palette_frame(mut s: State) -> bool {
+    let taken: Option<Tile> = take_active(mut s)
+    match taken {
+        .Some(tile) => {
+            let tile = tile
+            let frame: Option<u32> = match tile.anim {
+                .Some(anim) => {
+                    // Máquina lenta mostra um quadro um pouco atrasado: vale
+                    // o que a pessoa está vendo, não o do relógio.
+                    let shown: u32 = if anim.view.full { anim.view.shown_full } else { tile.preview_frame }
+                    if anim.view.broken {
+                        .None
+                    } else if shown < anim.merged.len().to_u32() {
+                        .Some(shown)
+                    } else {
+                        .Some(anim.displayed_frame)
+                    }
+                },
+                .None => .None,
+            }
+            tile.pal_want = frame
+            put_active(mut s, move tile)
+            frame is .Some(_)
+        },
         .None => false,
     }
 }
@@ -4345,6 +4393,14 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     }
                 },
                 .AnimFrame { frame, rev, full, preview_w, preview_h, pixels, raw, .. } => {
+                    if tile.pal_want == .Some(frame) && !raw.is_empty() {
+                        tile.pal_want = .None
+                        // Na prévia do GIF otimizado o quadro vem noutro tamanho.
+                        if raw.len() == tile.source_pixels.len() {
+                            tile.pal_pixels = raw.clone()
+                        }
+                        s.pal.force_recalc()
+                    }
                     if dropper_wants(tile, frame) && !raw.is_empty() {
                         tile.live_pixels = raw
                         tile.live_frame = frame
@@ -4386,6 +4442,10 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     }
                 },
                 .AnimFailed { frame, .. } => {
+                    if tile.pal_want == .Some(frame) {
+                        tile.pal_want = .None
+                        s.pal.force_recalc()
+                    }
                     let taken_anim: Option<AnimTile> = std.mem.replace(mut tile.anim, .None)
             match taken_anim {
                         .Some(anim) => {
@@ -4742,6 +4802,12 @@ pub fn anim_next_request(mut s: State) -> Option<u32> {
                     )
                     if tile.eyedropper && tile.live_frame != anim.displayed_frame && !anim.pending.contains(anim.displayed_frame) {
                         found = .Some(anim.displayed_frame)
+                    }
+                    match tile.pal_want {
+                        .Some(want) => {
+                            if found is .None && !anim.pending.contains(want) { found = .Some(want) }
+                        },
+                        .None => {}
                     }
                     // Grade aberta: os quadros visíveis dela (no máximo 24)
                     // passam na frente. Tocando, a janela em volta da agulha
@@ -9583,7 +9649,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                             .None => 0u64,
                         }
                         let job_want_raw: bool = match active_tile(state) {
-                            .Some(tile) => dropper_wants(tile, frame),
+                            .Some(tile) => raw_wants(tile, frame),
                             .None => false,
                         }
                         anim_mark_pending(mut state, frame)
@@ -9962,7 +10028,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                     .None => mudae_crop.core.Doc.default(),
                                 }
                                 let p_pixels: Vec<u8> = match active_tile(state) {
-                                    .Some(tile) => tile.source_pixels.clone(),
+                                    .Some(tile) => palette_pixels(tile).to_vec(),
                                     .None => [],
                                 }
                                 let (p_w, p_h): (u32, u32) = match active_tile(state) {

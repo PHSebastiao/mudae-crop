@@ -173,7 +173,7 @@ priv fn zh_hans(key: Key) -> str {
         .BorderSwatchLabel => "边框 {hex}",
         .BorderEmpty => "无颜色",
         .BorderRecalc => "重新计算",
-        .BorderRecalcTitle => "根据当前裁剪重新计算调色板",
+        .BorderRecalcTitle => "根据当前裁剪和帧重新计算调色板",
         .TimelineLabel => "GIF 播放",
         .TimelinePause => "暂停",
         .TimelinePlay => "播放",

@@ -173,7 +173,7 @@ priv fn es(key: Key) -> str {
         .BorderSwatchLabel => "Borde {hex}",
         .BorderEmpty => "sin colores",
         .BorderRecalc => "Recalcular",
-        .BorderRecalcTitle => "Recalcular la paleta a partir del recorte actual",
+        .BorderRecalcTitle => "Recalcular la paleta a partir del recorte y el fotograma actuales",
         .TimelineLabel => "Reproducción del GIF",
         .TimelinePause => "Pausar",
         .TimelinePlay => "Reproducir",

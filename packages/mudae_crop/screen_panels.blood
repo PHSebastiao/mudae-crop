@@ -322,34 +322,60 @@ priv fn draw_color_fields(s: State, doc: mudae_crop.core.Doc, inner: f32, mut v:
     }
 }
 
-/// Largura de cada cor na faixa: um mínimo clicável e o resto repartido
-/// pela participação. O branco do Mudae não tem participação: fica no piso.
-pub fn palette_widths(shares: [f64], total_w: f32, gap: f32, floor: f32) -> Vec<f32> {
-    let out: Vec<f32> = []
-    let n = shares.len()
-    if n == 0u64 { return out }
-    let room: f32 = total_w - gap * (n - 1u64).to_f32()
-    let low: f32 = if floor * n.to_f32() > room { room / n.to_f32() } else { floor }
-    let sum: f64 = 0.0
-    for share in shares {
-        if share > 0.0 { sum += share }
-    }
-    let extra: f32 = room - low * n.to_f32()
-    for share in shares {
-        let part: f32 = if sum > 0.0 && share > 0.0 { (share / sum).to_f32() } else { 0.0 }
-        out.push(low + extra * part)
-    }
-    out
+/// Lado da caixa de cada cor (cabe o anel da escolhida) e da amostra.
+pub const SWATCH_CELL: f32 = 34.0
+pub const SWATCH_W: f32 = 26.0
+
+/// Tinta do visto sobre uma cor: a que contrasta mais com ela.
+priv fn check_ink(rgb: mudae_crop.core.Rgb) -> ui.Color {
+    let luma: f32 = 0.2126 * linear_channel(rgb.r) + 0.7152 * linear_channel(rgb.g) + 0.0722 * linear_channel(rgb.b)
+    ui.Color.from_rgb(if luma > 0.197 { mudae_crop.theme.ACCENT_INK_RGB } else { 0xffffffu32 }, 1.0)
 }
 
-/// A faixa da paleta (issue #47): as cores do recorte, cada uma na largura
-/// que ocupa na imagem. O texto à esquerda lê a cor sob o ponteiro; clicar
+priv fn linear_channel(value: u8) -> f32 {
+    let c: f32 = value.to_f32() / 255.0
+    // Gama 2,2: basta para decidir entre claro e escuro.
+    std.f32.pow(c, 2.2)
+}
+
+/// Uma cor da paleta como no app original: quadradinho que cresce sob o
+/// ponteiro; a que está na borda encolhe dentro de um anel violeta, com o
+/// visto por cima.
+priv fn palette_swatch(s: State, mut v: ui.View<Msg>, index: u64, color: mudae_crop.pixels.PaletteColor, selected: bool) {
+    let side: f32 = if selected {
+        20.0
+    } else if v.hovered() == tip_target_id(OUTPUT_TIPS + index) {
+        29.0
+    } else {
+        SWATCH_W
+    }
+    let inset: f32 = (SWATCH_CELL - side) * 0.5
+    let cell_style = v.style(ui.Style {
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: if selected { .Some(mudae_crop.theme.focus()) } else { .None }
+        radius: 11.0
+    })
+    v.stack("palette-entry-$index", ui.Box { w: .Fixed { pt: SWATCH_CELL }, h: .Fixed { pt: SWATCH_CELL }, pad: ui.Insets.xy(inset, inset), style: cell_style }) { mut v =>
+        color_chip(mut v, "palette-swatch-$index", palette_share_text(s, color), rgb_ink(color.rgb), side, side, .PaletteSwatchClicked(mudae_crop.panels.swatch_hex(color)))
+        if selected {
+            v.describe(ui.SELECTED, "")
+            let ink = check_ink(color.rgb)
+            v.canvas_static("palette-check-$index", ui.Size { w: side, h: side }, |mut c| {
+                paint_icon(mut c, .Check, (side - 16.0) * 0.5, (side - 16.0) * 0.5, ink)
+            })
+            v.decorative()
+        }
+    }
+}
+
+/// A faixa da paleta (issue #47): as cores do recorte em quadradinhos, como no
+/// app original. O texto à esquerda lê a cor sob o ponteiro; clicar
 /// põe a cor na borda e copia o HEX.
 priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
     let panel_style = v.style(ui.Style { bg: .Some(mudae_crop.theme.panel()) })
     let label_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
     v.col("panels", ui.Box { w: .Fill, h: .Fixed { pt: PALETTE_BAR_H }, align: .Start, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: panel_style }) { mut v =>
-        v.row("border-bar", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        v.row("border-bar", ui.Box { w: .Fill, h: .Fixed { pt: SWATCH_CELL }, align: .Center, gap: 8.0 }) { mut v =>
             if !panels_live(s) {
                 let unavailable_key: mudae_crop.i18n.Key = if any_tile_ready(s) { .UxActiveFailedHint } else { .PanelsUnavailable }
                 v.text("palette-unavailable", s.i18n.text(unavailable_key), label_style)
@@ -358,24 +384,24 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
                 let (info, info_ink) = palette_info(s, mut v)
                 let info_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, info_ink, .Left)
                 v.text_box("palette-label", info, .Fixed { pt: label_w }, .Hug, info_style)
-                let strip_w: f32 = std.num.max<f32>(v.width() - 24.0 - label_w - 32.0 - 16.0, 120.0)
-                v.row("palette-row", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.row("palette-row", ui.Box { w: .Fill, h: .Fixed { pt: SWATCH_CELL }, align: .Center, gap: 8.0 }) { mut v =>
+                    // Antes das cores: o número delas muda a cada Recalcular, e
+                    // no fim da fila o botão fugia do ponteiro.
+                    icon_button(mut v, "palette-recalc", .Rotate, s.i18n.text(.BorderRecalcTitle), 32.0, 32.0, .Ghost, .PaletteRecalc)
                     if s.pal.colors.is_empty() {
-                        v.text_box("palette-empty", s.i18n.text(.BorderEmpty), .Fixed { pt: strip_w }, .Hug, label_style)
+                        v.text("palette-empty", s.i18n.text(.BorderEmpty), label_style)
                     } else {
-                        let shares: Vec<f64> = []
-                        for color in s.pal.colors.view_of() { shares.push(color.share) }
-                        let widths = palette_widths(shares.view_of(), strip_w, 3.0, 32.0)
-                        v.row("palette-swatches", ui.Box { w: .Fixed { pt: strip_w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 3.0 }) { mut v =>
+                        let border: Option<mudae_crop.core.Rgb> = match active_tile(s) {
+                            .Some(tile) => .Some(tile.doc.border.color),
+                            .None => .None,
+                        }
+                        v.row("palette-swatches", ui.Box { w: .Hug, h: .Fixed { pt: SWATCH_CELL }, align: .Center, gap: 0.0 }) { mut v =>
                             for i in 0..s.pal.colors.len() {
                                 let color = s.pal.colors[i]
-                                v.row("palette-entry-$i", ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
-                                    color_chip(mut v, "palette-swatch-$i", palette_share_text(s, color), rgb_ink(color.rgb), widths[i], 28.0, .PaletteSwatchClicked(mudae_crop.panels.swatch_hex(color)))
-                                }
+                                palette_swatch(s, mut v, i, color, border == .Some(color.rgb))
                             }
                         }
                     }
-                    icon_button(mut v, "palette-recalc", .Rotate, s.i18n.text(.BorderRecalcTitle), 32.0, 32.0, .Ghost, .PaletteRecalc)
                 }
             }
         }

@@ -65,6 +65,8 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 live_pixels: [],
                 live_frame: std.u32.MAX,
                 live_paused: false,
+                pal_want: .None,
+                pal_pixels: [],
                 gesture: .None,
                 pointer_x: 0.0,
                 pointer_y: 0.0,

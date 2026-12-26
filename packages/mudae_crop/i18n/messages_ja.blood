@@ -173,7 +173,7 @@ priv fn ja(key: Key) -> str {
         .BorderSwatchLabel => "枠線 {hex}",
         .BorderEmpty => "色なし",
         .BorderRecalc => "再計算",
-        .BorderRecalcTitle => "現在の切り抜きからパレットを再計算します",
+        .BorderRecalcTitle => "現在の切り抜きとフレームからパレットを再計算します",
         .TimelineLabel => "GIF の再生",
         .TimelinePause => "一時停止",
         .TimelinePlay => "再生",

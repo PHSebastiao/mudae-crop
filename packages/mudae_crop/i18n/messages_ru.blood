@@ -173,7 +173,7 @@ priv fn ru(key: Key) -> str {
         .BorderSwatchLabel => "Рамка {hex}",
         .BorderEmpty => "нет цветов",
         .BorderRecalc => "Пересчитать",
-        .BorderRecalcTitle => "Пересчитать палитру по текущей обрезке",
+        .BorderRecalcTitle => "Пересчитать палитру по текущей обрезке и кадру",
         .TimelineLabel => "Воспроизведение GIF",
         .TimelinePause => "Пауза",
         .TimelinePlay => "Воспроизвести",
