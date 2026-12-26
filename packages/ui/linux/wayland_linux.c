@@ -462,6 +462,9 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     double us = (double)ui_scale_of(s);
     s->ptr_x = wl_fixed_to_double(x) / us;
     s->ptr_y = wl_fixed_to_double(y) / us;
+    // O ponto de entrada vale já: o destaque e a roda acertam o que está sob
+    // o ponteiro mesmo antes do primeiro movimento.
+    push_point(s, EV_MOVE, s->ptr_x, s->ptr_y);
 }
 static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) { (void)d; (void)p; (void)ser; (void)sf; }
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {

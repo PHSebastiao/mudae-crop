@@ -19,6 +19,7 @@ Package {
     name: "mudae_crop"
     version: "1.0.0"
     entry: "mudae_crop.main"
+    windows: Windows { icon: "mudae-crop.ico", product: "Mudae Crop", description: "Mudae Crop" }
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock]
     ffi: Ffi { symbols: ["blood_ui_post_event"] }

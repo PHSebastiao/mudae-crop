@@ -44,8 +44,8 @@ priv fn gif_caps() -> image.Caps {
 /// quadro nenhum.
 pub fn index_gif(bytes: [u8]) -> GifIndex fails { image.Error } {
     let reader = image.gif_open(bytes, gif_caps())?
-    let width = reader.frame.w
-    let height = reader.frame.h
+    let width = reader.frame().w
+    let height = reader.frame().h
     let merged: Vec<MergedInfo> = []
     let prev_pixels: Vec<u8> = []
     let raw_count: u32 = 0u32
@@ -55,7 +55,7 @@ pub fn index_gif(bytes: [u8]) -> GifIndex fails { image.Error } {
         match step {
             .Some(frame) => {
                 let delay = normalize_delay_ms(frame.delay_ms)
-                let pixels: Vec<u8> = reader.frame.pixels.clone()
+                let pixels: Vec<u8> = reader.frame().pixels.clone()
                 if prev_pixels.len() > 0u64 && prev_pixels == pixels && merged.len() > 0u64 {
                     let last: u64 = merged.len() - 1u64
                     let summed = merged[last].delay_ms.to_u64() + delay.to_u64()
@@ -73,7 +73,7 @@ pub fn index_gif(bytes: [u8]) -> GifIndex fails { image.Error } {
         }
     }
     if raw_count == 0u32 { fail image.Error.Malformed }
-    let loop_count = reader.loop_count
+    let loop_count = reader.loop_count()
     GifIndex { width, height, raw_count, merged, loop_count }
 }
 
@@ -94,8 +94,8 @@ pub fn GifProducer.new(move bytes: Vec<u8>) -> GifProducer {
 priv fn GifProducer.producer_open(mut p: GifProducer) fails { image.Error } {
     let view: [u8] = p.bytes.view_of()
     let reader = image.gif_open(view, gif_caps())?
-    p.width = reader.frame.w
-    p.height = reader.frame.h
+    p.width = reader.frame().w
+    p.height = reader.frame().h
     p.reader = .Some(reader)
     p.cursor = 0u32
 }
@@ -141,7 +141,7 @@ impl SequentialProducer for GifProducer {
                 let out: Option<RawFrame> = match step {
                     .Some(frame) => {
                         p.cursor += 1u32
-                        .Some(RawFrame { pixels: reader.frame.pixels.clone(), delay_ms: frame.delay_ms })
+                        .Some(RawFrame { pixels: reader.frame().pixels.clone(), delay_ms: frame.delay_ms })
                     },
                     .None => .None,
                 }

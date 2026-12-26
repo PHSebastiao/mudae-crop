@@ -107,7 +107,7 @@ function New-Stage([string]$Variant) {
     if ($pe[$sub] -ne 3 -or $pe[$sub + 1] -ne 0) { throw "unexpected PE subsystem in $exeOut" }
     $pe[$sub] = 2
     [System.IO.File]::WriteAllBytes($exeOut, $pe)
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mudae-crop.ico') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $repo 'packages/mudae_crop/mudae-crop.ico') -Destination $stage
 
     # waifu2x: executável, DLL do runtime OpenMP e as pastas de modelo no
     # layout original (o padrão do programa é -m models-cunet, relativo

@@ -1141,6 +1141,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 if (bp->detail == 1 || bp->detail == 2) {
                     push_button(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->detail == 2 ? 2u : 0u, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+                    // A roda não leva ponto: a posição vai antes dela.
+                    push_point(s, EV_MOVE, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
                 }
             }

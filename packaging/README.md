@@ -17,11 +17,9 @@ critério do ticket é a variante sem o ffmpeg.
 
 Só `workflow_dispatch` — aba Actions → "Pacote Windows (issue #68)" →
 Run workflow, com a versão (a mesma `VERSION` de
-`packages/mudae_crop/main.blood`; divergência falha o empacotamento) e
-o run do compilador pinado. O workflow:
+`packages/mudae_crop/main.blood`; divergência falha o empacotamento). O workflow:
 
-1. baixa e verifica o `blood.exe` do artefato `blood-windows-x86_64`
-   (run 51462803539, BUILD-INFO + SHA-256);
+1. instala o Blood preso (`toolchain/blood/install.sh`, com SHA-256);
 2. roda `blood check/test/lint` e compila o `mudae_crop.exe`
    (smoke `--version` + `bench/verify-corpus.mjs`);
 3. instala o NSIS via choco e roda `packaging/package-windows.ps1`;

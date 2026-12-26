@@ -48,7 +48,7 @@ packages/
   anim/ gif/ net/ chest/   GIF e quadros, rede e envio ao Image Chest
   os/           serviços do sistema; o único lugar com C (native/)
   ui/           cópia local reduzida do pkg/ui v0.0.19 que o app compila (com o upload persistente)
-toolchain/blood/   compilador preso (v0.0.21 @ 37743b76), builds Windows/Linux, patches/ com README de rebase
+toolchain/blood/   compilador preso (versão e SHA-256) e o script que o instala
 tools/g2..g4/      harnesses descartáveis dos portões (janela, upload por quadro, arrastar arquivos)
 bench/             corpus de teste (gerado, licença livre) + medidas do original + verify-corpus.mjs
 ci/bench-compare.sh   guard de desempenho do CI (compare com a revisão anterior, piso de ruído 100 µs)
@@ -56,23 +56,13 @@ ci/bench-compare.sh   guard de desempenho do CI (compare com a revisão anterior
 
 ## Toolchain
 
-O Blood está **preso num commit** (`v0.0.21`, commit `37743b76`) em `toolchain/blood/versions.env`, e os dois sistemas compilam com builds do **mesmo commit**:
-
-- **Linux:** `bash toolchain/blood/linux-build.sh <destino>` — bootstrap a partir do seed oficial v0.0.19 com ponto fixo auto-hospedado (`B1==B2==B3`).
-- **Windows:** `toolchain/blood/linux-emit-ir.sh` (no Linux) + `toolchain/blood/windows-build.ps1` (bootstrap B0→B1→B2 com ponto fixo e MSVC).
-- **Patches locais:** `toolchain/blood/patches/` — hoje o `0001` (upload de textura persistente no host Windows). O build aplica a série e registra no `BUILD-INFO.json`; o README de cada patch explica o rebase quando o pin subir.
-
-Os artefatos prontos saem do workflow `blood-windows.yml` (jobs Linux + Windows em paralelo). O CI consome os artefatos do run indicado em `blood_g1_run_id` (default no `.github/workflows/ci.yml`), conferindo versão/commit e SHA-256 contra o `BUILD-INFO.json` — o seed oficial nunca é compilador do CI, só bootstrap.
-
-Para compilar local:
+O compilador é o binário oficial do Blood, preso por versão e SHA-256 em [`toolchain/blood/versions.env`](toolchain/blood/versions.env). O CI e a sua máquina usam o mesmo script (Linux ou Git Bash):
 
 ```bash
-# Windows: baixe o artefato e coloque no PATH
-gh run download <run-id> --repo PHSebastiao/mudae-crop --name blood-windows-x86_64 -D <pasta>
-
-# Linux/WSL: NÃO use /mnt/c (CRLF); clone o repositório dentro do Linux
-gh run download <run-id> --repo PHSebastiao/mudae-crop --name blood-linux-x86_64 -D <pasta>
+bash toolchain/blood/install.sh <pasta>   # imprime a pasta do executável; ponha no PATH
 ```
+
+No Windows também são necessários o LLVM (`clang` e `lld-link`) e o Windows SDK. No WSL, não use `/mnt/c` (CRLF): clone o repositório dentro do Linux.
 
 ## CI
 

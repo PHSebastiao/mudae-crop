@@ -18,10 +18,6 @@ on:
         description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
         required: false
         default: '1.0.0'
-      blood_g1_run_id:
-        description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51646866212)'
-        required: false
-        default: '51646866212'
 
 permissions:
   contents: read
@@ -32,7 +28,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
   PACKAGE_VERSION: ${{ inputs.version || '1.0.0' }}
   # appimagetool 1.9.1 e o runtime estático 20251108, conferidos por
   # SHA-256. O runtime antigo (AppImageKit) exigia libfuse.so.2, que as
@@ -67,37 +62,9 @@ jobs:
             echo "Blood needs Clang 16+ (found major '${major:-unknown}')" >&2; exit 1
           fi
 
-      - name: Download pinned Blood compiler from toolchain artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: blood-linux-x86_64
-          run-id: ${{ env.BLOOD_G1_RUN_ID }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/blood-linux
-
-      - name: Verify pinned Blood compiler
+      - name: Install pinned Blood compiler
         shell: bash
-        run: |
-          set -euo pipefail
-          . toolchain/blood/versions.env
-          dir="$RUNNER_TEMP/blood-linux"
-          blood="$dir/blood"
-          [ -f "$blood" ] || { echo "blood missing in artifact at $dir" >&2; exit 1; }
-          chmod +x "$blood"
-          python3 - "$dir/BUILD-INFO.json" "$blood" "$BLOOD_VERSION" "$BLOOD_COMMIT" <<'PY'
-          import hashlib, json, sys
-          info_path, binary_path, want_version, want_commit = sys.argv[1:5]
-          info = json.load(open(info_path, encoding="utf-8"))
-          def fail(m): raise SystemExit(f"BUILD-INFO.json: {m}")
-          if info.get("blood_version") != want_version: fail("blood_version mismatch")
-          if info.get("blood_commit") != want_commit: fail("blood_commit mismatch")
-          if info.get("target") != "x86_64-unknown-linux-gnu": fail("target mismatch")
-          h = hashlib.sha256(open(binary_path, "rb").read()).hexdigest()
-          if h != info.get("blood_exe_sha256"): fail(f"blood SHA-256 {h} != blood_exe_sha256")
-          PY
-          echo "BLOOD_VERSION=$BLOOD_VERSION" >> "$GITHUB_ENV"
-          echo "BLOOD_COMMIT=$BLOOD_COMMIT" >> "$GITHUB_ENV"
-          dirname "$blood" >> "$GITHUB_PATH"
+        run: bash toolchain/blood/install.sh "$RUNNER_TEMP/blood"
 
       - name: Build economical wgpu-native (8 MiB first blocks)
         shell: bash
@@ -212,7 +179,7 @@ jobs:
           {
             echo "### Pacote Linux $PACKAGE_VERSION"
             echo ""
-            echo "- Blood: $BLOOD_VERSION ($BLOOD_COMMIT), artefato do run $BLOOD_G1_RUN_ID"
+            echo "- Blood: $BLOOD_VERSION ($BLOOD_COMMIT)"
             echo "- wgpu: wgpu-native v29.0.1.1 recompilado com MemoryHints::MemoryUsage (8 MiB iniciais)"
             echo "- Artefato do run: \`mudae-crop-linux-$PACKAGE_VERSION\` (tar.gz + AppImage, basic e full, + SHA256SUMS.txt)"
             echo "- Auxiliares conferidos por SHA-256 no empacotamento e em execução (packaging/auxiliaries-linux.json)"

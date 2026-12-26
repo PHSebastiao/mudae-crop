@@ -14,7 +14,7 @@ O app original (Tauri/React, até a 0.4.1) é só referência e está na tag `ta
   - `anim`, `gif`, `net`, `chest` — GIF e quadros, rede e envio ao Image Chest;
   - `os` — serviços do sistema; o único lugar com C (`native/`).
 - `packages/ui/` — cópia LOCAL reduzida do pkg/ui v0.0.19 que o app compila. **Não dependa do `ui` externo.** Patches no pkg/ui do fonte do Blood precisam ser dobrados aqui também (o pkg/ui compila junto com o app).
-- `toolchain/blood/` — pin do compilador em `versions.env` (a fonte da verdade), scripts de build Windows/Linux (bootstrap do seed com ponto fixo) e `patches/` (série local, com README de rebase).
+- `toolchain/blood/` — `versions.env` (versão e SHA-256 do compilador, a fonte da verdade), `install.sh` e `patches/` (o que a cópia local do `ui` tem de diferente do upstream).
 - `tools/g2..g4/` — harnesses descartáveis dos portões (janela, upload por quadro, arrastar). Referência de como instrumentar.
 - `bench/` — corpus de teste (gerado, licença livre, com `manifest.json`), medidas do original e `verify-corpus.mjs`.
 - `ci/bench-compare.sh` — o guard de desempenho do CI (compare com a revisão anterior; piso de ruído de 100 µs).
@@ -27,8 +27,7 @@ O app original (Tauri/React, até a 0.4.1) é só referência e está na tag `ta
 
 ## Regras de ouro (cada uma custou um CI vermelho)
 
-1. **Dois compiladores, um commit.** O CI roda Linux e Windows com artefatos do MESMO run — o run id vigente está no default de `.github/workflows/ci.yml`. Para compilar local:
-   `gh run download <run-id> --repo PHSebastiao/mudae-crop -n blood-windows-x86_64 -D <pasta>` (e `-n blood-linux-x86_64` para o Linux). Precisa passar nos dois, sempre.
+1. **Dois sistemas, um compilador.** O CI roda Linux e Windows com o binário oficial preso em `toolchain/blood/versions.env`. Para compilar local: `bash toolchain/blood/install.sh <pasta>`. Precisa passar nos dois, sempre.
 2. **No WSL, nunca `/mnt/c`.** A árvore Windows tem CRLF e quebra scripts/sources. Dentro do WSL, faça `git clone` limpo da sua branch. Use clang 20+ (o 19 tem bug de linker TLS com o Blood).
 3. **Sem função livre com o nome de um método no mesmo namespace.** O compilador pode resolver o nome errado — foi o incidente `render` vs `Active.render`. Se colidir, renomeie a função livre.
 4. **Chave de i18n nova = seis catálogos + enum + contagens.** `packages/mudae_crop/i18n`: enum `Key`, os seis `messages_*.blood`, e as duas asserções de contagem em `i18n_tests.blood`. A compilação falha se faltar — é o desenho. Em trabalho paralelo, acrescente suas chaves em **bloco delimitado no fim** (molde: o bloco `// --- limites e nomes (issue #41) ---` e o mapa em `limits_map.blood`).

@@ -50,8 +50,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 
-!define MUI_ICON "mudae-crop.ico"
-!define MUI_UNICON "mudae-crop.ico"
+!define MUI_ICON "..\packages\mudae_crop\mudae-crop.ico"
+!define MUI_UNICON "..\packages\mudae_crop\mudae-crop.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\mudae_crop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir o Mudae Crop"

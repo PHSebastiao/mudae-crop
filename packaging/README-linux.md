@@ -16,10 +16,9 @@ Artefatos: `mudae_crop-<versão>-linux-<variante>.tar.gz` e
 Só `workflow_dispatch` (ou push para a branch do ticket) — aba Actions →
 "Pacote Linux (issue #69)" → Run workflow, com a versão (a mesma
 `VERSION` de `packages/mudae_crop/main.blood`; divergência falha o
-empacotamento) e o run do compilador pinado. O workflow:
+empacotamento). O workflow:
 
-1. baixa e verifica o `blood` do artefato `blood-linux-x86_64`
-   (run 51462803539, BUILD-INFO + SHA-256);
+1. instala o Blood preso (`toolchain/blood/install.sh`, com SHA-256);
 2. compila o wgpu-native econômico do fonte
    (`packaging/build-wgpu-economical.sh`, ver abaixo);
 3. roda `blood check/test/lint` e compila o `mudae_crop` contra esse

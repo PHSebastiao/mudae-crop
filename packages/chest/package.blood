@@ -13,6 +13,7 @@ Package {
     version: "0.1.0"
     caps: []
     test_caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
     deps: [
         Dep { name: "mudae_crop.net", caps: [] },
     ]

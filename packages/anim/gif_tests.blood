@@ -93,7 +93,7 @@ test "ida e volta: quadro decodificado reencodado decodifica igual" {
         let back = image.gif_next(encoded.view_of(), mut reader)?
         match back {
             .Some(_) => {
-                assert reader.frame.pixels == source.pixels
+                assert reader.frame().pixels == source.pixels
             },
             .None => assert false,
         }

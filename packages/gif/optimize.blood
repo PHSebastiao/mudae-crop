@@ -838,7 +838,7 @@ pub fn gif_optimize_to_target_watched<W: ?Discard + SearchWatch>(width: u32, hei
             let cand = cands[pi2]
             s.prepares += 1u64
             let made: Option<(Vec<u8>, u32)> = if cand.bytes.len() > 0u64 {
-                .Some((cand.bytes, cand.colors_used))
+                .Some((cand.bytes.clone(), cand.colors_used))
             } else {
                 .None
             }
