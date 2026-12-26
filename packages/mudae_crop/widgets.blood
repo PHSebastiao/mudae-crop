@@ -537,34 +537,64 @@ priv fn push_channel(c: u8, top: f32, gain: f32) -> u32 {
     std.num.clamp<f32>(top - (top - c.to_f32()) * gain + 0.5, 0.0, 255.0).to_u32()
 }
 
+/// Quantos anéis fazem a luz.
+pub const GLOW_RINGS: u64 = 6u64
+
 /// A luz ambiente: a paleta do card vaza para o palco como a luz de uma
 /// mesa de luz, forte atrás dele e nula na borda. São anéis de triângulos
 /// com cor por vértice; nada anima, então o repouso segue sem quadros.
-pub fn paint_glow(mut c: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, colors: [u32]) {
+///
+/// Um anel (`k`) por desenho: o canvas só guarda 128 triângulos e descarta
+/// o resto calado.
+pub fn paint_glow_ring(mut c: ui.canvas.Ctx, k: u64, cx: f32, cy: f32, rx: f32, ry: f32, colors: [u32]) {
     if colors.is_empty() { return }
-    let segs: u64 = 36u64
+    let segs: u64 = 48u64
     let n = colors.len()
+    // Distância do centro e força em cada anel: cai em curva, sem beirada.
+    let rings: [(f32, f32); 6] = [(0.4, 0.2), (0.55, 0.17), (0.68, 0.11), (0.8, 0.055), (0.9, 0.018), (1.0, 0.0)]
+    if k >= GLOW_RINGS { return }
+    let (r, force) = rings[k]
+    // No centro as cores se juntam numa só: com uma por fatia apareciam raios.
+    let core_ink = ui.Color.from_rgb(glow_mean(colors), 0.2)
+    let core = ui.canvas.Pt.new(cx, cy)
     let i: u64 = 0u64
     while i < segs {
         let a0: f32 = i.to_f32() / segs.to_f32()
         let a1: f32 = (i + 1u64).to_f32() / segs.to_f32()
         let ink0 = glow_ink(colors, n, a0)
         let ink1 = glow_ink(colors, n, a1)
-        let t0: f32 = a0 * 6.2831853
-        let t1: f32 = a1 * 6.2831853
-        let mid0 = ui.canvas.Pt.new(cx + std.f32.cos(t0) * rx * 0.5, cy + std.f32.sin(t0) * ry * 0.5)
-        let mid1 = ui.canvas.Pt.new(cx + std.f32.cos(t1) * rx * 0.5, cy + std.f32.sin(t1) * ry * 0.5)
-        let out0 = ui.canvas.Pt.new(cx + std.f32.cos(t0) * rx, cy + std.f32.sin(t0) * ry)
-        let out1 = ui.canvas.Pt.new(cx + std.f32.cos(t1) * rx, cy + std.f32.sin(t1) * ry)
-        let core = ui.canvas.Pt.new(cx, cy)
-        let strong0 = ui.Color.from_rgb(ink0, 0.17)
-        let strong1 = ui.Color.from_rgb(ink1, 0.17)
-        let none = ui.Color.clear()
-        ui.canvas.Ctx.tri(mut c, core, mid0, mid1, strong0, strong0, strong1, 0u32)
-        ui.canvas.Ctx.tri(mut c, mid0, out0, out1, strong0, none, none, 0u32)
-        ui.canvas.Ctx.tri(mut c, mid0, out1, mid1, strong0, none, strong1, 0u32)
+        let ux0: f32 = std.f32.cos(a0 * 6.2831853) * rx
+        let uy0: f32 = std.f32.sin(a0 * 6.2831853) * ry
+        let ux1: f32 = std.f32.cos(a1 * 6.2831853) * rx
+        let uy1: f32 = std.f32.sin(a1 * 6.2831853) * ry
+        let out0 = ui.canvas.Pt.new(cx + ux0 * r, cy + uy0 * r)
+        let out1 = ui.canvas.Pt.new(cx + ux1 * r, cy + uy1 * r)
+        let to0 = ui.Color.from_rgb(ink0, force)
+        let to1 = ui.Color.from_rgb(ink1, force)
+        if k == 0u64 {
+            ui.canvas.Ctx.tri(mut c, core, out0, out1, core_ink, to0, to1, 0u32)
+        } else {
+            let (inner, strong) = rings[k - 1u64]
+            let in0 = ui.canvas.Pt.new(cx + ux0 * inner, cy + uy0 * inner)
+            let in1 = ui.canvas.Pt.new(cx + ux1 * inner, cy + uy1 * inner)
+            let from0 = ui.Color.from_rgb(ink0, strong)
+            let from1 = ui.Color.from_rgb(ink1, strong)
+            ui.canvas.Ctx.tri(mut c, in0, out0, out1, from0, to0, to1, 0u32)
+            ui.canvas.Ctx.tri(mut c, in0, out1, in1, from0, to1, from1, 0u32)
+        }
         i += 1u64
     }
+}
+
+priv fn glow_mean(colors: [u32]) -> u32 {
+    let n: u32 = colors.len().to_u32()
+    let (r, g, b): (u32, u32, u32) = (0u32, 0u32, 0u32)
+    for ink in colors {
+        r += (ink >> 16u32) & 0xffu32
+        g += (ink >> 8u32) & 0xffu32
+        b += ink & 0xffu32
+    }
+    ((r / n) << 16u32) | ((g / n) << 8u32) | (b / n)
 }
 
 /// A cor da luz no ângulo `t` (0..1): passeia pelas cores sem emenda.

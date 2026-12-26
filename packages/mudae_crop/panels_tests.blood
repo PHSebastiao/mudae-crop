@@ -239,7 +239,7 @@ test "bloco pronto: barra viva com largura, HEX dos dois e paleta participada" {
     assert ui.Scene.rect_of(w, left_id.child("border-row").child("border-hex")) is .Some(_)
     assert ui.Scene.rect_of(w, left_id.child("pad-row").child("pad-hex")) is .Some(_)
     assert ui.Scene.rect_of(w, left_id.child("border-row").child("border-width")) is .Some(_)
-    let swatch_id = panels_id.child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
+    let swatch_id = panels_id.child("border-bar").child("palette-row").child("palette-strip").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
     assert ui.Scene.rect_of(w, swatch_id) is .Some(_)
 }
 
@@ -315,7 +315,7 @@ test "clique na cor pede a cópia do HEX e a Clip recebe o texto" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
     }
-    let swatch_id = ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
+    let swatch_id = ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-strip").child("palette-swatches").child("palette-entry-1").child("palette-swatch-1")
     let .Some(swatch) = ui.Scene.rect_of(w, swatch_id) else { assert false; return }
     let x = swatch.x + swatch.w * 0.5
     let y = swatch.y + swatch.h * 0.5

@@ -139,7 +139,7 @@ test "linha do tempo: o arrasto chega pela tela" {
     assert a == 5u32
 }
 
-test "cores da imagem: quadradinhos iguais, e a da borda encolhe no anel" {
+test "cores da imagem: quadradinhos iguais, e o anel fica na que está na borda" {
     let s = scr_ready(1u64)
     for step in 0u8..3u8 {
         s.pal.colors.push(mudae_crop.pixels.PaletteColor {
@@ -155,8 +155,23 @@ test "cores da imagem: quadradinhos iguais, e a da borda encolhe no anel" {
     let _ = mudae_crop.app.on(mut s, .PaletteSwatchClicked("#0A151E"), ui.Cmds.new())
     let w2 = scr_scene(s, 1200.0, 800.0)
     let picked = scr_rect(w2, mudae_crop.app.tip_target_id(mudae_crop.app.OUTPUT_TIPS + 1u64))
-    assert picked.w < second.w
-    assert ((picked.x + picked.w * 0.5) - (second.x + second.w * 0.5)).abs() < 0.6
+    assert picked.w == second.w && picked.x == second.x
+    let ring = scr_rect(w2, ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-strip").child("palette-ring-slot").child("palette-ring"))
+    assert ring.w == mudae_crop.app.SWATCH_CELL
+    assert ((ring.x + ring.w * 0.5) - (second.x + second.w * 0.5)).abs() < 0.1
+    // O anel fica por cima e não rouba o clique de cor nenhuma.
+    scr_drag(mut w2, mut s, first.x + 13.0, first.x + 13.0, first.y + 13.0)
+    assert s.tiles[0u64].doc.border.color.g == 20u8
+}
+
+test "luz ambiente: círculo no 1:1, oval na proporção do card, dentro do palco" {
+    let (rx, ry) = mudae_crop.app.glow_radii(300.0, 300.0, 2000.0)
+    assert rx == ry && rx > 150.0
+    let (tx, ty) = mudae_crop.app.glow_radii(270.0, 420.0, 2000.0)
+    assert (tx / ty - 270.0 / 420.0).abs() < 0.001
+    // Palco baixo: encolhe inteira, sem mudar de forma.
+    let (sx, sy) = mudae_crop.app.glow_radii(270.0, 420.0, 700.0)
+    assert sy <= 350.01 && (sx / sy - 270.0 / 420.0).abs() < 0.001
 }
 
 test "luz ambiente: o palco nunca apaga; foto pálida reforça o tom, preto e branco fica neutro" {

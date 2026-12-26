@@ -349,6 +349,17 @@ priv fn board_center_inset(s: State, view: mudae_crop.board.BoardView, vw: f32, 
     if content < vw.to_f64() { (vw.to_f64() - content) * 0.5 } else { 0.0 }
 }
 
+/// Altura do nome e das medidas embaixo da imagem, com os vãos.
+const CAPTION_H: f32 = 60.0
+
+/// Os raios da luz: a forma do card (círculo no 1:1), um pouco maior que ele
+/// e sem passar da altura do palco.
+pub fn glow_radii(card_w: f32, card_h: f32, area_h: f32) -> (f32, f32) {
+    let fit: f32 = if card_h > 0.0 { area_h * 0.5 / card_h } else { 0.95 }
+    let k: f32 = std.num.min<f32>(0.95, fit)
+    (card_w * k, card_h * k)
+}
+
 /// A luz ambiente atrás do card ativo. Some nos modos em que a cor precisa
 /// ser julgada no neutro (Ajustar, conta-gotas) e no destaque.
 priv fn draw_stage_glow(s: State, mut v: ui.View<Msg>) {
@@ -368,12 +379,22 @@ priv fn draw_stage_glow(s: State, mut v: ui.View<Msg>) {
     let card_w: f64 = widths[idx]
     let x: f64 = mudae_crop.board.tile_x(view, widths.view_of(), idx) + board_center_inset(s, view, vw, 0u64) + 8.0 * idx.to_f64()
     let cx: f32 = (x + card_w * view.zoom * 0.5 + 4.0).to_f32()
-    let cy: f32 = area_h * 0.5
-    v.canvas_static("stage-glow", ui.Size { w: vw, h: area_h }, |mut c| {
-        ui.canvas.Ctx.set_clip(mut c, ui.Rect.new(0.0, 0.0, vw, area_h))
-        paint_glow(mut c, cx, cy, card_w.to_f32() * zoom32 * 1.3 + 40.0, area_h * 0.5, colors.view_of())
-    })
-    v.decorative()
+    let (_, card_h) = match active_tile(s) {
+        .Some(tile) => mudae_crop.board.card_size_of(tile.doc),
+        .None => return,
+    }
+    let ch: f32 = card_h.to_f32() * zoom32
+    // O centro é o da imagem: os cards se alinham pela base, com o nome e as
+    // medidas embaixo dela.
+    let cy: f32 = (area_h - CAPTION_H + board_row_h(s).to_f32() * zoom32 - ch) * 0.5
+    let (rx, ry) = glow_radii(card_w.to_f32() * zoom32, ch, area_h)
+    for k in 0u64..GLOW_RINGS {
+        v.canvas_static("stage-glow-$k", ui.Size { w: vw, h: area_h }, |mut c| {
+            ui.canvas.Ctx.set_clip(mut c, ui.Rect.new(0.0, 0.0, vw, area_h))
+            paint_glow_ring(mut c, k, cx, cy, rx, ry, colors.view_of())
+        })
+        v.decorative()
+    }
 }
 
 /// Dica do modo corrente, em cima do palco: uma linha, sempre no mesmo

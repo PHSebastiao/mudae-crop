@@ -326,44 +326,36 @@ priv fn draw_color_fields(s: State, doc: mudae_crop.core.Doc, inner: f32, mut v:
 pub const SWATCH_CELL: f32 = 34.0
 pub const SWATCH_W: f32 = 26.0
 
-/// Tinta do visto sobre uma cor: a que contrasta mais com ela.
-priv fn check_ink(rgb: mudae_crop.core.Rgb) -> ui.Color {
-    let luma: f32 = 0.2126 * linear_channel(rgb.r) + 0.7152 * linear_channel(rgb.g) + 0.0722 * linear_channel(rgb.b)
-    ui.Color.from_rgb(if luma > 0.197 { mudae_crop.theme.ACCENT_INK_RGB } else { 0xffffffu32 }, 1.0)
+/// O deslize do anel e o crescer da amostra.
+priv fn swatch_motion(s: State) -> ui.Transition {
+    if s.reduced_motion { .Snap } else { .Curve(ui.motion.Spring { duration: 0.22, bounce: 0.0 }) }
 }
 
-priv fn linear_channel(value: u8) -> f32 {
-    let c: f32 = value.to_f32() / 255.0
-    // Gama 2,2: basta para decidir entre claro e escuro.
-    std.f32.pow(c, 2.2)
-}
-
-/// Uma cor da paleta como no app original: quadradinho que cresce sob o
-/// ponteiro; a que está na borda encolhe dentro de um anel violeta, com o
-/// visto por cima.
+/// Uma cor da paleta como no app original: um quadradinho que cresce sob o
+/// ponteiro.
 priv fn palette_swatch(s: State, mut v: ui.View<Msg>, index: u64, color: mudae_crop.pixels.PaletteColor, selected: bool) {
-    let side: f32 = if selected {
-        20.0
-    } else if v.hovered() == tip_target_id(OUTPUT_TIPS + index) {
-        29.0
-    } else {
-        SWATCH_W
-    }
+    let hot: bool = !selected && v.hovered() == tip_target_id(OUTPUT_TIPS + index)
+    let side: f32 = if hot { 29.0 } else { SWATCH_W }
     let inset: f32 = (SWATCH_CELL - side) * 0.5
-    let cell_style = v.style(ui.Style {
-        border_w: if selected { 1.5 } else { 0.0 }
-        border: if selected { .Some(mudae_crop.theme.focus()) } else { .None }
+    v.stack("palette-entry-$index", ui.Box { w: .Fixed { pt: SWATCH_CELL }, h: .Fixed { pt: SWATCH_CELL }, pad: ui.Insets.xy(inset, inset) }) { mut v =>
+        color_chip(mut v, "palette-swatch-$index", palette_share_text(s, color), rgb_ink(color.rgb), side, side, .PaletteSwatchClicked(mudae_crop.panels.swatch_hex(color)))
+        if selected { v.describe(ui.SELECTED, "") }
+    }
+}
+
+/// O anel da cor que está na borda. É um só, e muda de lugar: o motor o faz
+/// deslizar de uma cor até a outra.
+priv fn palette_ring(s: State, mut v: ui.View<Msg>, index: u64) {
+    let ring_style = v.style(ui.Style {
+        animate: true
+        transition: swatch_motion(s)
+        border_w: 1.5
+        border: .Some(mudae_crop.theme.focus())
         radius: 11.0
     })
-    v.stack("palette-entry-$index", ui.Box { w: .Fixed { pt: SWATCH_CELL }, h: .Fixed { pt: SWATCH_CELL }, pad: ui.Insets.xy(inset, inset), style: cell_style }) { mut v =>
-        color_chip(mut v, "palette-swatch-$index", palette_share_text(s, color), rgb_ink(color.rgb), side, side, .PaletteSwatchClicked(mudae_crop.panels.swatch_hex(color)))
-        if selected {
-            v.describe(ui.SELECTED, "")
-            let ink = check_ink(color.rgb)
-            v.canvas_static("palette-check-$index", ui.Size { w: side, h: side }, |mut c| {
-                paint_icon(mut c, .Check, (side - 16.0) * 0.5, (side - 16.0) * 0.5, ink)
-            })
-            v.decorative()
+    v.row("palette-ring-slot", ui.Box { w: .Hug, h: .Fixed { pt: SWATCH_CELL }, pad: ui.Insets { left: SWATCH_CELL * index.to_f32(), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("palette-ring", ui.Box { w: .Fixed { pt: SWATCH_CELL }, h: .Fixed { pt: SWATCH_CELL }, style: ring_style }) { mut v =>
+            let _ = v
         }
     }
 }
@@ -395,10 +387,19 @@ priv fn draw_panels(s: State, mut v: ui.View<Msg>) {
                             .Some(tile) => .Some(tile.doc.border.color),
                             .None => .None,
                         }
-                        v.row("palette-swatches", ui.Box { w: .Hug, h: .Fixed { pt: SWATCH_CELL }, align: .Center, gap: 0.0 }) { mut v =>
-                            for i in 0..s.pal.colors.len() {
-                                let color = s.pal.colors[i]
-                                palette_swatch(s, mut v, i, color, border == .Some(color.rgb))
+                        let chosen: Option<u64> = .None
+                        for i in 0..s.pal.colors.len() {
+                            if chosen is .None && border == .Some(s.pal.colors[i].rgb) { chosen = .Some(i) }
+                        }
+                        v.stack("palette-strip", ui.Box { w: .Hug, h: .Fixed { pt: SWATCH_CELL } }) { mut v =>
+                            v.row("palette-swatches", ui.Box { w: .Hug, h: .Fixed { pt: SWATCH_CELL }, align: .Center, gap: 0.0 }) { mut v =>
+                                for i in 0..s.pal.colors.len() {
+                                    palette_swatch(s, mut v, i, s.pal.colors[i], chosen == .Some(i))
+                                }
+                            }
+                            match chosen {
+                                .Some(i) => palette_ring(s, mut v, i),
+                                .None => {}
                             }
                         }
                     }
@@ -429,7 +430,7 @@ pub const OUTPUT_TIPS: u64 = 6u64
 pub fn tip_target_id(index: u64) -> ui.Id {
     if index >= OUTPUT_TIPS {
         let i: u64 = index - OUTPUT_TIPS
-        return ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-swatches").child("palette-entry-$i").child("palette-swatch-$i")
+        return ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-strip").child("palette-swatches").child("palette-entry-$i").child("palette-swatch-$i")
     }
     let options = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-panel-scroll").child("tile-export").child("tile-upload-options")
     match index {
@@ -507,11 +508,10 @@ priv fn draw_item_tip(s: State, mut v: ui.View<Msg>) {
 /// O texto à esquerda da faixa: a cor sob o ponteiro, a recém-copiada ou o
 /// nome da faixa.
 priv fn palette_info(s: State, mut v: ui.View<Msg>) -> (str, ui.Color) {
-    let swatches = ui.key("root").child("root-body").child("panels").child("border-bar").child("palette-row").child("palette-swatches")
     let hot = v.hovered()
     if !hot.is_none() {
         for i in 0..s.pal.colors.len() {
-            if hot == swatches.child("palette-entry-$i").child("palette-swatch-$i") {
+            if hot == tip_target_id(OUTPUT_TIPS + i) {
                 let color = s.pal.colors[i]
                 if s.copied_hex.len() == 0u64 || s.copied_hex != mudae_crop.panels.swatch_hex(color) {
                     return (palette_share_text(s, color), mudae_crop.theme.text())
