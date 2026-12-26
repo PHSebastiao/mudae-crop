@@ -652,6 +652,11 @@ pub struct State {
     pub drag_tile_id: u64
     pub drag_from: u64
     pub drag_to: u64
+    /// Onde o botão desceu e qual foi: o arrasto só vale depois de sair do
+    /// lugar (`DRAG_SLOP`), e termina com o mesmo botão.
+    pub drag_start_x: f64
+    pub drag_moved: bool
+    pub drag_button: ui.Button
     /// Destaque aberto (P6): o id do bloco em destaque (0 = fechado) e o
     /// instante da abertura em ms do relógio da janela, para a transição a
     /// partir do bloco caber nos 200 ms (`SPOTLIGHT_UNSTAMPED` = carimbar
@@ -855,6 +860,9 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         drag_tile_id: 0u64,
         drag_from: 0u64,
         drag_to: 0u64,
+        drag_start_x: 0.0,
+        drag_moved: false,
+        drag_button: .Left,
         spotlight_tile_id: 0u64,
         spotlight_start_ms: 0u64,
         now_ms: 0u64,
@@ -2304,30 +2312,48 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
         match ev.kind {
             ui.InputKind.Move => {
                 let _ = move_tile_drag(mut s, drag_board_x(s, index, ev))
+                return
             },
             ui.InputKind.Up { button } => {
-                if button is .Left {
-                    let _ = end_tile_drag(mut s)
-                }
+                if button == s.drag_button { let _ = end_tile_drag(mut s) }
+                return
             },
-            _ => {}
+            // Um Down aqui quer dizer que o Up se perdeu (outra janela tomou
+            // o ponteiro): larga o arrasto sem mover nada e segue o clique.
+            ui.InputKind.Down { .. } => cancel_tile_drag(mut s),
+            _ => return,
         }
-        return
     }
-    // Palco de bloco que não é o ativo: o clique só ativa (o gesto de
-    // recorte é do ativo). Arrastar reordena apenas no modo Reordenar, como
-    // no original: escolher um card nunca muda a ordem. A roda sobre outro
+    // Botão do meio: arrasta qualquer card, ativo ou não, sem ligar o modo
+    // Reordenar e sem trocar o ativo. No Ajustar o card não está na fileira.
+    match ev.kind {
+        ui.InputKind.Down { button, .. } => {
+            if button is .Middle {
+                if !s.tiles[index].adjust {
+                    let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev), .Middle)
+                }
+                return
+            }
+        },
+        _ => {}
+    }
+    // Palco de bloco que não é o ativo: o clique ativa (o gesto de
+    // recorte é do ativo) e, se o ponteiro andar, arrasta o card; só clicar
+    // nunca muda a ordem. A roda sobre outro
     // bloco também só aproxima o foco, sem mexer no recorte dele por tabela.
     let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
     if index != idx {
         match ev.kind {
             ui.InputKind.Down { button, clicks } => {
                 if button is .Left {
+                    // Antes de ativar: a fileira pode mudar de tamanho com
+                    // os controles do novo ativo.
+                    let at: f64 = drag_board_x(s, index, ev)
                     activate_tile(mut s, index)
                     if clicks >= 2u32 {
                         let _ = enter_spotlight(mut s, index, SPOTLIGHT_UNSTAMPED)
-                    } else if s.reorder_mode {
-                        let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev))
+                    } else {
+                        let _ = begin_tile_drag(mut s, index, at, .Left)
                     }
                 }
             },
@@ -2350,7 +2376,7 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
         match ev.kind {
             ui.InputKind.Down { button, .. } => {
                 if button is .Left {
-                    let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev))
+                    let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev), .Left)
                 }
             },
             ui.InputKind.Move => {
@@ -2939,6 +2965,7 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
     }
     sync_core_board(mut s)
     let id = s.tiles[index].id
+    let active_id: u64 = s.tiles[mudae_crop.board.clamp_active(s.active, s.tiles.len())].id
     let history = s.history
     let board = s.core_board
     let depot = s.depot
@@ -2960,8 +2987,10 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
     for tile in ordered.view_of() {
         s.tiles.push(tile.clone())
     }
-    if s.active == index {
-        s.active = to
+    // O ativo é o mesmo card, onde quer que ele tenha ido parar.
+    match find_by_id(s, active_id) {
+        .Some(at) => s.active = at,
+        .None => {}
     }
     clamp_active(mut s)
     true
@@ -3123,21 +3152,22 @@ pub fn reorder_active_step(mut s: State, delta: i64) -> bool {
     step_tile_recorded(mut s, idx, delta)
 }
 
+/// Quanto o ponteiro anda, em pontos, até um clique virar arrasto.
+pub const DRAG_SLOP: f64 = 8.0
+
 /// Começa o arrasto de reordenar do bloco `index` com o ponteiro em
-/// `board_x` (conteúdo): guarda origem e slot insinuado. Um arrasto já em
-/// curso do mesmo bloco só atualiza o alvo.
-pub fn begin_tile_drag(mut s: State, index: u64, board_x: f64) -> bool {
+/// `board_x` (conteúdo). O alvo nasce no próprio slot: soltar sem sair do
+/// lugar não move nada.
+pub fn begin_tile_drag(mut s: State, index: u64, board_x: f64, button: ui.Button) -> bool {
     if index >= s.tiles.len() {
         return false
     }
-    let id = s.tiles[index].id
-    if s.drag_tile_id == id && id != 0u64 {
-        s.drag_to = mudae_crop.board.target_index_for_x(drawn_board_view(s), board_widths(s).view_of(), board_x)
-        return true
-    }
-    s.drag_tile_id = id
+    s.drag_tile_id = s.tiles[index].id
     s.drag_from = index
-    s.drag_to = mudae_crop.board.target_index_for_x(drawn_board_view(s), board_widths(s).view_of(), board_x)
+    s.drag_to = index
+    s.drag_start_x = board_x
+    s.drag_moved = false
+    s.drag_button = button
     true
 }
 
@@ -3146,6 +3176,8 @@ pub fn move_tile_drag(mut s: State, board_x: f64) -> Option<u64> {
     if s.drag_tile_id == 0u64 {
         return .None
     }
+    if !s.drag_moved && (board_x - s.drag_start_x).abs() < DRAG_SLOP { return .Some(s.drag_to) }
+    s.drag_moved = true
     s.drag_to = mudae_crop.board.target_index_for_x(drawn_board_view(s), board_widths(s).view_of(), board_x)
     .Some(s.drag_to)
 }
@@ -3177,6 +3209,7 @@ pub fn cancel_tile_drag(mut s: State) {
     s.drag_tile_id = 0u64
     s.drag_from = 0u64
     s.drag_to = 0u64
+    s.drag_moved = false
 }
 
 /// O destaque (P6) está aberto no bloco `index`?

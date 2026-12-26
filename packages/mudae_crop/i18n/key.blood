@@ -801,6 +801,8 @@ pub enum Key {
     OptimizeWaiting,
     // --- resultado à vista ---
     UploadCopyAll,
+    ShortcutsDragCardKey,
+    ShortcutsDragCard,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1601,5 +1603,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.OptimizeWaiting)
     // --- resultado à vista ---
     keys.push(Key.UploadCopyAll)
+    keys.push(Key.ShortcutsDragCardKey)
+    keys.push(Key.ShortcutsDragCard)
     keys
 }

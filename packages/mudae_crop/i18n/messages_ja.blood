@@ -797,5 +797,7 @@ priv fn ja(key: Key) -> str {
         .OptimizeWaiting => "最適化の順番待ち",
         // --- resultado à vista ---
         .UploadCopyAll => "{count} 件のリンクをコピー",
+        .ShortcutsDragCardKey => "中ボタン",
+        .ShortcutsDragCard => "タイルをドラッグして並べ替え",
     }
 }

@@ -797,5 +797,7 @@ priv fn es(key: Key) -> str {
         .OptimizeWaiting => "Optimización en cola",
         // --- resultado à vista ---
         .UploadCopyAll => "Copiar {count} enlaces",
+        .ShortcutsDragCardKey => "Botón central",
+        .ShortcutsDragCard => "Arrastrar el bloque a otro lugar",
     }
 }

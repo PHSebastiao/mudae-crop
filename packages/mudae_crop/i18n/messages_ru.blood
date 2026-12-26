@@ -797,5 +797,7 @@ priv fn ru(key: Key) -> str {
         .OptimizeWaiting => "Оптимизация в очереди",
         // --- resultado à vista ---
         .UploadCopyAll => "Копировать ссылки ({count})",
+        .ShortcutsDragCardKey => "Средняя кнопка",
+        .ShortcutsDragCard => "Перетащить плитку на другое место",
     }
 }

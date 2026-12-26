@@ -797,5 +797,7 @@ priv fn en(key: Key) -> str {
         .OptimizeWaiting => "Optimization queued",
         // --- resultado à vista ---
         .UploadCopyAll => "Copy {count} links",
+        .ShortcutsDragCardKey => "Middle button",
+        .ShortcutsDragCard => "Drag the Tile to another place",
     }
 }

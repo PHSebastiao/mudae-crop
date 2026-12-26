@@ -797,5 +797,7 @@ priv fn pt_br(key: Key) -> str {
         .OptimizeWaiting => "Otimização na fila",
         // --- resultado à vista ---
         .UploadCopyAll => "Copiar {count} links",
+        .ShortcutsDragCardKey => "Botão do meio",
+        .ShortcutsDragCard => "Arrastar o card para outro lugar",
     }
 }

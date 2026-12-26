@@ -797,5 +797,7 @@ priv fn zh_hans(key: Key) -> str {
         .OptimizeWaiting => "优化排队中",
         // --- resultado à vista ---
         .UploadCopyAll => "复制 {count} 个链接",
+        .ShortcutsDragCardKey => "鼠标中键",
+        .ShortcutsDragCard => "拖动磁贴调整顺序",
     }
 }

@@ -466,6 +466,7 @@ pub fn draw_shortcuts_panel(s: State, mut v: ui.View<Msg>) {
                     shortcut_row(mut v, "nudge-far", s.i18n.text(.ShortcutsNudgeFarKey), s.i18n.text(.ShortcutsNudgeFar), body_style)
                 } else {
                     shortcut_row(mut v, "drag", s.i18n.text(.ShortcutsDragKey), s.i18n.text(.ShortcutsDrag), body_style)
+                    shortcut_row(mut v, "drag-card", s.i18n.text(.ShortcutsDragCardKey), s.i18n.text(.ShortcutsDragCard), body_style)
                     shortcut_row(mut v, "wheel-crop", s.i18n.text(.ShortcutsWheelCropKey), s.i18n.text(.ShortcutsWheelCrop), body_style)
                     shortcut_row(mut v, "wheel-board", s.i18n.text(.ShortcutsWheelBoardKey), s.i18n.text(.ShortcutsWheelBoard), body_style)
                     shortcut_row(mut v, "wheel-zoom", s.i18n.text(.ShortcutsWheelBoardZoomKey), s.i18n.text(.ShortcutsWheelBoardZoom), body_style)

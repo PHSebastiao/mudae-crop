@@ -30,6 +30,9 @@ no fonte do Blood. Refaça-as ao atualizar a cópia:
 - `packages/ui/step.blood`: `Scene.reveal(id)` pública (issue #87). É o corpo de
   `reveal_focused_scroll` recebendo o alvo, para o tour trazer à vista um item
   rolado para fora.
+- `packages/ui/win/shell_win.c` e `packages/ui/linux/{shell,wayland,x11}_linux.*`:
+  o botão do meio chega ao app (issue #88), nos bits 16–17 de `mods` que o
+  `button_from_mods` já lia. Só o esquerdo era enviado.
 
 ## Contexto (medido no G3, issue #31)
 
