@@ -153,13 +153,26 @@ test "faixa de cores: largura segue a participação, com piso clicável e soma 
     assert (tight[0u64] - 15.0).abs() < 0.01
 }
 
-test "luz ambiente: imagem sem cor não acende nada" {
+test "luz ambiente: o palco nunca apaga; foto pálida reforça o tom, preto e branco fica neutro" {
     let gray = mudae_crop.core.Rgb { r: 128u8, g: 128u8, b: 128u8 }
     let red = mudae_crop.core.Rgb { r: 220u8, g: 30u8, b: 40u8 }
     let role = mudae_crop.pixels.PaletteRole.White
     let grays: [mudae_crop.pixels.PaletteColor; 1] = [mudae_crop.pixels.PaletteColor { rgb: gray, role, count: 10u64, share: 1.0 }]
     let reds: [mudae_crop.pixels.PaletteColor; 1] = [mudae_crop.pixels.PaletteColor { rgb: red, role: mudae_crop.pixels.PaletteRole.Dominant, count: 10u64, share: 1.0 }]
-    assert mudae_crop.app.glow_colors(grays).is_empty()
+    let pale = mudae_crop.core.Rgb { r: 240u8, g: 205u8, b: 210u8 }
+    let pales: [mudae_crop.pixels.PaletteColor; 2] = [
+        mudae_crop.pixels.PaletteColor { rgb: gray, role, count: 10u64, share: 0.5 },
+        mudae_crop.pixels.PaletteColor { rgb: pale, role, count: 10u64, share: 0.5 },
+    ]
+    let soft = mudae_crop.app.glow_colors(pales)
+    assert soft.len() == 1u64
+    // O rosa continua rosa, mais forte: 240 fica, o verde desce.
+    assert (soft[0u64] >> 16u32) == 240u32
+    assert ((soft[0u64] >> 8u32) & 0xffu32) < 175u32
+    let neutral = mudae_crop.app.glow_colors(grays)
+    assert neutral.len() == 1u64
+    let none: Vec<mudae_crop.pixels.PaletteColor> = []
+    assert mudae_crop.app.glow_colors(none.view_of()).is_empty()
     assert !mudae_crop.app.glow_colors(reds).is_empty()
 }
 

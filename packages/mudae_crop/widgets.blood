@@ -140,9 +140,11 @@ pub fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, x: f32, y: f32, ink: ui.Colo
             icon_line(mut c, x, y, 11.5, 4.5, 11.5, 14.5, ink)
         },
         .Rotate => {
-            icon_arc(mut c, x, y, 8.0, 8.5, 5.0, -0.9, 3.9, ink)
-            icon_line(mut c, x, y, 11.1, 4.6, 11.1, 1.6, ink)
-            icon_line(mut c, x, y, 11.1, 4.6, 8.1, 4.6, ink)
+            // Volta quase inteira, com a ponta da seta emendada no arco.
+            icon_arc(mut c, x, y, 8.0, 8.0, 6.0, 0.25, 5.4978, ink)
+            icon_line(mut c, x, y, 12.24, 3.76, 14.0, 5.5, ink)
+            icon_line(mut c, x, y, 14.0, 5.5, 14.0, 2.0, ink)
+            icon_line(mut c, x, y, 14.0, 5.5, 10.5, 5.5, ink)
         },
         .Dropper => {
             icon_line(mut c, x, y, 2.5, 13.5, 3.5, 10.5, ink)
@@ -504,16 +506,35 @@ priv fn rgb_chroma(rgb: mudae_crop.core.Rgb) -> f64 {
     (hi - lo) / 255.0
 }
 
-/// As cores que acendem o palco: até quatro tons vivos da paleta do card
-/// ativo, na ordem da paleta. Imagem em preto e branco não acende nada.
+/// As cores que acendem o palco: até quatro tons da paleta do card ativo,
+/// na ordem dela. Os vivos têm preferência; foto pálida usa os tons suaves
+/// que tiver, com a cor reforçada, e preto e branco acende uma luz neutra —
+/// o palco nunca apaga ao trocar de card.
 pub fn glow_colors(colors: [mudae_crop.pixels.PaletteColor]) -> Vec<u32> {
     let out: Vec<u32> = []
-    for color in colors {
-        if out.len() < 4u64 && rgb_chroma(color.rgb) >= 0.28 {
-            out.push((color.rgb.r.to_u32() << 16u32) | (color.rgb.g.to_u32() << 8u32) | color.rgb.b.to_u32())
+    for floor in [0.28f32, 0.08f32] {
+        for color in colors {
+            let chroma: f32 = rgb_chroma(color.rgb).to_f32()
+            if out.len() < 4u64 && chroma >= floor { out.push(glow_tone(color.rgb, chroma)) }
         }
+        if !out.is_empty() { return out }
     }
+    if colors.len() > 0u64 { out.push(GLOW_NEUTRAL) }
     out
+}
+
+/// A luz de quem não tem cor: um cinza-azulado claro.
+const GLOW_NEUTRAL: u32 = 0x9aa0b4u32
+
+/// Afasta os canais do mais claro deles até a cor ter a força mínima.
+priv fn glow_tone(rgb: mudae_crop.core.Rgb, chroma: f32) -> u32 {
+    let gain: f32 = if chroma < 0.28 { 0.28 / chroma } else { 1.0 }
+    let top: f32 = std.num.max<u8>(rgb.r, std.num.max<u8>(rgb.g, rgb.b)).to_f32()
+    (push_channel(rgb.r, top, gain) << 16u32) | (push_channel(rgb.g, top, gain) << 8u32) | push_channel(rgb.b, top, gain)
+}
+
+priv fn push_channel(c: u8, top: f32, gain: f32) -> u32 {
+    std.num.clamp<f32>(top - (top - c.to_f32()) * gain + 0.5, 0.0, 255.0).to_u32()
 }
 
 /// A luz ambiente: a paleta do card vaza para o palco como a luz de uma

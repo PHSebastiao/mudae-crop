@@ -2849,8 +2849,9 @@ priv fn reconcile_after_history(mut s: State) {
             .None => {}
         }
     }
-    for tile in s.tiles.view_of() {
-        ordered.push(tile.clone())
+    let left: Vec<Tile> = std.mem.replace(mut s.tiles, [])
+    for tile in move left {
+        ordered.push(move tile)
     }
     s.tiles = ordered
     match find_by_id(s, active_id) {
@@ -2984,8 +2985,8 @@ pub fn reorder_tile_recorded(mut s: State, index: u64, to: u64) -> bool {
             .None => {}
         }
     }
-    for tile in ordered.view_of() {
-        s.tiles.push(tile.clone())
+    for tile in move ordered {
+        s.tiles.push(move tile)
     }
     // O ativo é o mesmo card, onde quer que ele tenha ido parar.
     match find_by_id(s, active_id) {
@@ -3077,11 +3078,11 @@ pub fn apply_all_to_others(mut s: State, choice: mudae_crop.core.ApplyChoice) ->
     let board = mudae_crop.core.Board.new()
     let sources: Vec<mudae_crop.core.SourceInfo> = []
     board.tiles.push(s.core_board.tiles[active_idx].clone())
-    sources.push(tile_source_full(s.tiles[active_idx].clone()))
+    sources.push(tile_source_full(s.tiles[active_idx]))
     for i in 0..s.tiles.len() {
-        if i != active_idx && tile_ready(s.tiles[i].clone()) {
+        if i != active_idx && tile_ready(s.tiles[i]) {
             board.tiles.push(s.core_board.tiles[i].clone())
-            sources.push(tile_source_full(s.tiles[i].clone()))
+            sources.push(tile_source_full(s.tiles[i]))
         }
     }
     let patches = mudae_crop.core.apply_all_patches(
@@ -5593,10 +5594,12 @@ pub fn release_tile_textures(mut s: State, index: u64, move ids: Vec<ui.ImageId>
 /// Selo do bloco do índice (P7): falhou, na fila (importando ou com o
 /// envio aguardando), enviado ou grande, por esta ordem.
 pub fn tile_badge(s: State, index: u64) -> Option<mudae_crop.board.Badge> {
-    if index >= s.tiles.len() {
-        return .None
+    // Sem clonar: o bloco carrega todos os pixels (e os quadros do GIF), e
+    // isto roda a cada montagem da tela.
+    let tile = match tile_at(s, index) {
+        .Some(found) => found,
+        .None => return .None,
     }
-    let tile = s.tiles[index].clone()
     let failed: bool = (tile.phase is .Failed) || tile.up_block.state is .Failed
     // `Queued` é o estado inicial de todo bloco recém-criado: selo de
     // fila só quando o envio de fato começou (preparando/enviando).
@@ -7117,6 +7120,7 @@ pub struct RenderJob {
     pub seq: u64
     pub full: bool
     pub doc: mudae_crop.core.Doc
+    /// Vazio quando a origem é a do pedido anterior: o trabalhador a guarda.
     pub pixels: Vec<u8>
     pub src_w: u32
     pub src_h: u32
@@ -7136,7 +7140,10 @@ priv fn render_worker(
     move stop: std.sync.Shared<std.sync.Atomic<u64>>,
 ) needs { HostPostSys } {
     // Worker permanente (um fork só, como o da importação): cada pedido
-    // chega pelo canal e sai pelo canal de resultados com o acorde.
+    // chega pelo canal e sai pelo canal de resultados com o acorde. A
+    // última origem fica aqui com os níveis reduzidos já feitos: arrastar
+    // uma imagem grande custa o mesmo que arrastar uma pequena.
+    let held = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.empty(1u32, 1u32))
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
         let job: RenderJob = match got_job {
@@ -7154,8 +7161,11 @@ priv fn render_worker(
         if !gen_is_current(live_gen, job.generation) {
             continue
         }
-        let preview = mudae_crop.import.render_pixels_preview_bordered(
-            job.pixels,
+        if !job.pixels.is_empty() {
+            held = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.new(job.src_w, job.src_h, job.pixels))
+        }
+        let preview = mudae_crop.import.render_pyramid_preview(
+            mut held,
             job.src_w,
             job.src_h,
             job.doc,
@@ -8466,21 +8476,25 @@ pub fn plan_export_all(mut s: State, existing: Vec<str>) -> bool needs { std.sys
     let stamp = local_export_stamp()
     let entries: Vec<mudae_crop.export_all.PlanEntry> = []
     for i in 0..s.tiles.len() {
-        let tile = s.tiles[i].clone()
-        if tile_ready(tile) {
-            let info = mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h)
-            let clean = tile.doc.clone().normalize(info)
-            entries.push(mudae_crop.export_all.PlanEntry {
-                generation: tile.generation,
-                source_name: tile.name.clone(),
-                source_path: tile.source_path.clone(),
-                card: mudae_crop.core.ExportCard {
-                    source_name: tile.name.clone(),
-                    ratio: clean.ratio.normalized(),
-                    stamp,
-                    format: if tile_outputs_gif(s, tile) && !gif_plan(tile).0.indices.is_empty() { .Gif } else { .Png },
-                },
-            })
+        match tile_at(s, i) {
+            .Some(tile) => {
+                if tile_ready(tile) {
+                    let info = mudae_crop.core.SourceInfo.still(tile.src_w, tile.src_h)
+                    let clean = tile.doc.clone().normalize(info)
+                    entries.push(mudae_crop.export_all.PlanEntry {
+                        generation: tile.generation,
+                        source_name: tile.name.clone(),
+                        source_path: tile.source_path.clone(),
+                        card: mudae_crop.core.ExportCard {
+                            source_name: tile.name.clone(),
+                            ratio: clean.ratio.normalized(),
+                            stamp,
+                            format: if tile_outputs_gif(s, tile) && !gif_plan(tile).0.indices.is_empty() { .Gif } else { .Png },
+                        },
+                    })
+                }
+            },
+            .None => {}
         }
     }
     if entries.is_empty() {
@@ -8628,6 +8642,9 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     let anim_sent_key: u64 = 0u64
     let render_outcomes = std.sync.Channel.unbounded<RenderOutcome>()
     let render_jobs = std.sync.Channel.unbounded<RenderJob>()
+    // Geração cuja origem o trabalhador do render já tem em mãos. A origem
+    // de uma geração nunca muda, e os pedidos chegam em ordem.
+    let render_source_gen: u64 = 0u64
     let palette_outcomes = std.sync.Channel.unbounded<mudae_crop.panels.PaletteOutcome>()
     let palette_jobs = std.sync.Channel.unbounded<mudae_crop.panels.PaletteJob>()
     let export_outcomes = std.sync.Channel.unbounded<ExportOutcome>()
@@ -9885,13 +9902,14 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                         seq: r_seq,
                                         full: picked_full,
                                         doc: r_doc,
-                                        pixels: tile.source_pixels.clone(),
+                                        pixels: if render_source_gen == r_gen { [] } else { tile.source_pixels.clone() },
                                         src_w: tile.src_w,
                                         src_h: tile.src_h,
                                         out_w: r_out_w,
                                         out_h: r_out_h,
                                         quality: quality_r,
                                     }
+                                    render_source_gen = r_gen
                                     match take_at(mut state, idx_r) {
                                         .Some(taken_tile) => {
                                             let taken_tile = taken_tile
@@ -9922,7 +9940,13 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // mudança do Doc, pela fila (prioridade abaixo da prévia) e pelo
             // trabalhador permanente — nunca na thread do ponteiro.
             let pal_now_ms = ui.WindowHost.now_ns() / 1000000u64
-            if panels_live(state) && state.queue.can_dispatch() {
+            // Durante o arrasto ela espera: clonar a fonte a cada parada do
+            // ponteiro atrasava o quadro.
+            let gesture_live = match active_tile(state) {
+                .Some(tile) => tile.gesture is .Some(_),
+                .None => false,
+            }
+            if !gesture_live && panels_live(state) && state.queue.can_dispatch() {
                 let pal_panel = state.pal
                 if pal_panel.due(pal_now_ms) {
                     let p_gen: u64 = match active_tile(state) {
@@ -9974,8 +9998,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // despacho lê o Doc corrente.
             sync_estimate(mut state)
             let est_ready = match active_tile(state) {
-                // Em GIF a estimativa decodifica quadros: espera o gesto acabar.
-                .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight && !(tile_outputs_gif(state, tile) && tile.gesture is .Some(_)),
+                // A estimativa codifica a imagem inteira: espera o gesto acabar.
+                .Some(tile) => tile.phase is .Ready && tile.est_dirty && !tile.est_in_flight && !(tile.gesture is .Some(_)),
                 .None => false,
             }
             if est_ready && state.queue.can_dispatch() && !active_waifu_waits(mut state) {

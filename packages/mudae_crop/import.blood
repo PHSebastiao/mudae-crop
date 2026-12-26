@@ -397,10 +397,24 @@ pub fn render_pixels_preview_bordered(
     quality: mudae_crop.pixels.RenderQuality,
     border: bool,
 ) -> PreviewPixels {
+    let pyramid = mudae_crop.pixels.Pyramid.new(mudae_crop.pixels.Pixels.new(width, height, move pixels))
+    render_pyramid_preview(mut pyramid, width, height, doc, out_w, out_h, quality, border)
+}
+
+/// O mesmo desenho sobre uma pirâmide que o chamador guarda: num gesto, os
+/// níveis reduzidos da origem são feitos uma vez, não a cada passo.
+pub fn render_pyramid_preview(
+    mut pyramid: mudae_crop.pixels.Pyramid,
+    width: u32,
+    height: u32,
+    doc: mudae_crop.core.Doc,
+    out_w: u32,
+    out_h: u32,
+    quality: mudae_crop.pixels.RenderQuality,
+    border: bool,
+) -> PreviewPixels {
     let info = mudae_crop.core.SourceInfo.still(width, height)
     let clean = doc.normalize(info)
-    let src = mudae_crop.pixels.Pixels.new(width, height, move pixels)
-    let pyramid = mudae_crop.pixels.Pyramid.new(src)
     let pl = mudae_crop.pixels.plan_quality_with_border(clean, info, out_w, out_h, quality, border)
     pyramid.ensure(pl.lod)
     let view = pyramid.view_at(pl.lod)
