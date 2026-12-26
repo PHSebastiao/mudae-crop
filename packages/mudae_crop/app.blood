@@ -8607,6 +8607,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
     let diag = diag_enabled()
     let detected_locale = startup_locale()
     let settings_path = settings_file_path()
+    if legacy_config_dir(std.sys.Env.var("LOCALAPPDATA")) is .Some(legacy_dir) {
+        let imported = import_legacy_config(legacy_dir, settings_path.clone(), output_history_file_path(), token_file_path())
+        diag_log(diag, "legacy import=$imported")
+    }
     let raw_settings = read_settings_file(settings_path.clone())
     let loaded_settings = match raw_settings {
         .Some(text) => mudae_crop.core.parse_settings(text.clone()),

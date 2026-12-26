@@ -10,7 +10,7 @@
 #
 # Uso (a partir da raiz do repo, com LF):
 #   ./packaging/package-windows.ps1 -ExePath <mudae_crop.exe> `
-#     -Version 0.1.0 -OutDir <dir> -WorkDir <dir> `
+#     -Version 1.0.0 -OutDir <dir> -WorkDir <dir> `
 #     -BloodVersion <v> -BloodCommit <c> -GitSha <sha> -RunId <id>
 param(
     [Parameter(Mandatory = $true)][string]$ExePath,
@@ -236,7 +236,7 @@ foreach ($variant in @('basic', 'full')) {
         if (-not $makensis) { throw "makensis not found (instale o NSIS: choco install nsis)" }
         $setupName = "mudae_crop-$Version-windows-$variant-setup.exe"
         $setupPath = Join-Path $OutDir $setupName
-        & $makensis /V2 `
+        & $makensis /V2 /INPUTCHARSET UTF8 `
             "/DSTAGE_DIR=$stage" `
             "/DOUTFILE=$setupPath" `
             "/DVERSION=$Version" `
@@ -253,5 +253,6 @@ $sums = foreach ($a in $artifacts) {
     $h = (Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash.ToLowerInvariant()
     "$h  $(Split-Path -Leaf $a)"
 }
-Set-Content -LiteralPath (Join-Path $OutDir 'SHA256SUMS.txt') -Value $sums -Encoding utf8
+# Em LF: com CRLF o `sha256sum -c` do Linux não acha os arquivos.
+[System.IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
 Write-Host "done: $($artifacts.Count) artifacts in $OutDir"

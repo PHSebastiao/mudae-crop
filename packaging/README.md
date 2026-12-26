@@ -28,14 +28,18 @@ o run do compilador pinado. O workflow:
 4. fumaça: extrai o zip basic (conteúdo + `--version`) e instala o
    setup full em silêncio (`/S`), confere a árvore instalada, roda o
    exe e desinstala em silêncio;
-5. publica um artefato do run com os 4 pacotes + `SHA256SUMS.txt`.
+5. instala a 0.4.1 original, passa por cima com o setup novo e confere a
+   migração (`packaging/test-migration.ps1`);
+6. assina o setup full e escreve o `latest.json` (ver abaixo);
+7. publica um artefato do run com os 4 pacotes, `SHA256SUMS.txt`, o
+   `.sig` e o `latest.json`.
 
 Quem roda local com um `mudae_crop.exe` em mãos pode chamar o script
 direto (PowerShell, a partir da raiz, com arquivos em LF):
 
 ```powershell
 ./packaging/package-windows.ps1 -ExePath <mudae_crop.exe> `
-  -Version 0.1.0 -OutDir <saída> -WorkDir <trabalho> `
+  -Version 1.0.0 -OutDir <saída> -WorkDir <trabalho> `
   -BloodVersion <v> -BloodCommit <c> -GitSha <sha> -RunId <id>
 ```
 
@@ -105,12 +109,24 @@ Atualizações nas Configurações):
 - **Pular:** grava a versão em `skipped_update_version` (já persistido
   pelo core); o botão manual continua reavisando.
 
-Ressalva honesta: enquanto a primeira release da reescrita em Blood não
-for a `latest` do repositório, a checagem aponta a release mais nova
-que existir lá (hoje, a do app original). Isso é o mecanismo pedido —
-avisar e abrir a página — e se resolve publicando a release do Blood
-como latest, sem mudar código. O número comparado é o `tag_name`
-(`vX.Y.Z`) contra o `VERSION` compilado (`0.1.0`).
+O número comparado é o `tag_name` (`vX.Y.Z`) contra o `VERSION` compilado.
+
+## Quem vem da 0.4.1 (app original)
+
+A 0.4.1 consulta `releases/latest/download/latest.json` ao abrir e só
+aceita arquivo assinado com a chave do atualizador dela. Por isso **toda
+release marcada como Latest precisa levar o `latest.json` e o `.sig`** do
+artefato, enquanto houver quem use a 0.4.1; sem eles a busca dela falha.
+
+- `update-manifest.mjs` confere a assinatura contra a chave pública da
+  0.4.1 antes de escrever o manifesto.
+- As duas entradas (instalado e portátil) apontam para o instalador full.
+  O portátil antigo troca o próprio `.exe` pelo arquivo baixado e o abre:
+  a pessoa cai no instalador, e o executável antigo fica ao lado como `.old`.
+- O instalador oferece remover o app antigo. O app novo, sem
+  `settings.json` próprio, importa preferências, histórico e token de
+  `%LOCALAPPDATA%\Mudae Crop` (`import_legacy_config`), sem alterar os
+  arquivos antigos.
 
 ## Verificação manual pendente (máquina limpa)
 

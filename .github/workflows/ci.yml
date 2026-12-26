@@ -7,16 +7,14 @@ name: CI
 # artefatos do workflow blood-windows.yml (Blood toolchain), construídos do
 # mesmo commit preso: blood-linux-x86_64 e blood-windows-x86_64. O seed oficial
 # v0.0.19 é usado só como bootstrap da construção do compilador, não aqui no CI.
-# O workflow de release do original foi removido nesta branch; este CI não
-# reage a tags.
+# Não reage a tags.
 on:
   push:
     branches:
-      - blood-rewrite
-      - blood-skeleton
+      - master
   pull_request:
     branches:
-      - blood-rewrite
+      - master
   workflow_dispatch:
     inputs:
       blood_g1_run_id:

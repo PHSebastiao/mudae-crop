@@ -8,19 +8,12 @@ name: Pacote Windows (issue #68)
 # Os artefatos do run são a entrega desta issue (nenhum release é
 # publicado aqui).
 on:
-  # O dispatch manual exige o workflow na branch default; o push restrito
-  # à branch deste ticket permite disparar da própria branch (G1 fez o
-  # mesmo molde com blood-g1). Após o merge na blood-rewrite este push
-  # não dispara mais nada — volta a ser só dispatch manual.
-  push:
-    branches:
-      - blood-pkgwin
   workflow_dispatch:
     inputs:
       version:
         description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
         required: false
-        default: '0.5.2'
+        default: '1.0.0'
       blood_g1_run_id:
         description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-windows-x86_64 (padrão: 51646866212)'
         required: false
@@ -36,7 +29,7 @@ concurrency:
 
 env:
   BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
-  PACKAGE_VERSION: ${{ inputs.version || '0.5.2' }}
+  PACKAGE_VERSION: ${{ inputs.version || '1.0.0' }}
 
 jobs:
   package:
@@ -180,6 +173,23 @@ jobs:
           if ($up.ExitCode -ne 0) { throw "uninstaller exited with $($up.ExitCode)" }
           if (Test-Path -LiteralPath $installDir) { throw "install dir remained after uninstall" }
           Write-Host "smoke ok: zip basic extrai e roda; instalador full instala, roda e desinstala"
+
+      - name: Upgrade from the original 0.4.1
+        run: ./packaging/test-migration.ps1 -Setup (Join-Path $env:RUNNER_TEMP "pkg-out/mudae_crop-$env:PACKAGE_VERSION-windows-full-setup.exe")
+
+      # A 0.4.1 se atualiza pelo latest.json da release "Latest", assinado com
+      # a chave do atualizador dela. A mesma versão do assinador daquela release.
+      - name: Sign the update for the original app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP "pkg-out/mudae_crop-$env:PACKAGE_VERSION-windows-full-setup.exe"
+          npx --yes '@tauri-apps/cli@2.12.4' signer sign --app-version $env:PACKAGE_VERSION $setup
+          if ($LASTEXITCODE -ne 0) { throw "signer failed (exit $LASTEXITCODE)" }
+          node packaging/update-manifest.mjs $setup "$setup.sig" $env:PACKAGE_VERSION (Join-Path $env:RUNNER_TEMP 'pkg-out/latest.json')
+          if ($LASTEXITCODE -ne 0) { throw "update manifest failed (exit $LASTEXITCODE)" }
 
       - name: Upload packages
         uses: actions/upload-artifact@v7

@@ -2,20 +2,19 @@
 
 Reescrita do [mudae-crop](https://github.com/PHSebastiao/mudae-crop) em [Blood](https://blood-lang.org) para Windows e Linux. Este arquivo acompanha o checkout: todo agente (você) o recebe ao abrir a árvore. As regras abaixo foram todas pagas com incidentes reais de CI — leia antes de tocar em qualquer coisa.
 
-Se a árvore à sua frente tem `package.json`, `src/` e `src-tauri/`, você está na `master` (o app original Tauri, congelado como referência) — nada deste guia se aplica lá.
+O app original (Tauri/React, até a 0.4.1) é só referência e está na tag `tauri-original`. Se a árvore à sua frente tem `package.json`, `src/` e `src-tauri/`, você está nela — nada deste guia se aplica lá.
 
 ## Mapa do repositório
 
-- `master` — o app ORIGINAL (Tauri/React/TS), congelado como referência e baseline. **Nunca recebe push.**
-- `blood-rewrite` — o projeto novo. Todo trabalho acontece em branches filhas que o orquestrador mescla aqui.
+- `master` — o app publicado. Todo trabalho acontece em branches filhas que o orquestrador mescla aqui; apague a branch depois de mesclada.
 - `packages/*` — os oito pacotes da spec (seção 4 da issue #27):
   - `mudae_crop` — o app: entry único (sem argumentos abre a janela; `render <args>` é o CLI), telas, tema, fila, i18n;
   - `core` — Doc, proporções (M1), modos de escala (M2), geometria com gesto (M3/M5), histórico, nomes, settings, limites — **caps: nenhuma; nada de relógio, disco ou rede: injete** (moldes: `DateParts`, `SettingsIo`, `SourceDepot`);
   - `pixels` — render (Lanczos/bicúbica/LOD), nitidez, borda, paleta — caps: `.Scheduler`;
-  - `anim`, `gif`, `net`, `chest` — reservados para as etapas 3 e 5 do PLANO;
+  - `anim`, `gif`, `net`, `chest` — GIF e quadros, rede e envio ao Image Chest;
   - `os` — serviços do sistema; o único lugar com C (`native/`).
 - `packages/ui/` — cópia LOCAL reduzida do pkg/ui v0.0.19 que o app compila. **Não dependa do `ui` externo.** Patches no pkg/ui do fonte do Blood precisam ser dobrados aqui também (o pkg/ui compila junto com o app).
-- `toolchain/blood/` — pin do compilador em `versions.env` (v0.0.19 @ `0154c82c`), scripts de build Windows/Linux (bootstrap do seed com ponto fixo) e `patches/` (série local, com README de rebase).
+- `toolchain/blood/` — pin do compilador em `versions.env` (a fonte da verdade), scripts de build Windows/Linux (bootstrap do seed com ponto fixo) e `patches/` (série local, com README de rebase).
 - `tools/g2..g4/` — harnesses descartáveis dos portões (janela, upload por quadro, arrastar). Referência de como instrumentar.
 - `bench/` — corpus de teste (gerado, licença livre, com `manifest.json`), medidas do original e `verify-corpus.mjs`.
 - `ci/bench-compare.sh` — o guard de desempenho do CI (compare com a revisão anterior; piso de ruído de 100 µs).
@@ -36,7 +35,7 @@ Se a árvore à sua frente tem `package.json`, `src/` e `src-tauri/`, você est�
 5. **Core nunca depende do app.** O `Key` de idioma mora no pacote app; o core carrega códigos de erro próprios e o mapeamento código→chave vive no app.
 6. **Bench determinístico.** O retorno de `bench_*` não pode depender do número de iterações (a calibração do Bencher varia com máquina e carga). Consuma no laço via `.black_box()` e devolva o hash do quadro final ou uma constante (molde: `packages/pixels/bench.blood`).
 7. **Território por ticket.** Tickets em paralelo têm donos: não edite os arquivos do outro; prefira módulo novo a mexer no pipeline alheio. O orquestrador resolve os merges.
-8. **Push só na sua branch.** Nunca `master`, nunca `blood-rewrite`. Sem PR. Comente a evidência (números, decisões, ressalvas) na SUA issue — **não a feche**; o orquestrador revisa e fecha.
+8. **Push só na sua branch.** Nunca direto na `master`: quem mescla é o orquestrador, com o ok do usuário. Sem PR. Comente a evidência (números, decisões, ressalvas) na SUA issue — **não a feche**; o orquestrador revisa e fecha.
 9. **Faça o trabalho até o fim.** Não encerre o turno no meio de uma validação; se uma pipeline/CI estiver correndo, acompanhe até o veredito e itere sobre falhas antes de reportar.
 
 ## Comandos do dia a dia

@@ -87,6 +87,11 @@ pub fn OutputHistory.new() -> OutputHistory {
     OutputHistory { items: [] }
 }
 
+/// Um histórico já pronto, do mais recente ao mais antigo.
+pub fn OutputHistory.from_items(move items: Vec<OutputItem>) -> OutputHistory {
+    OutputHistory { items }
+}
+
 pub fn OutputHistory.len(history: OutputHistory) -> u64 {
     history.items.len()
 }

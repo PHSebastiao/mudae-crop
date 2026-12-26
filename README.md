@@ -1,10 +1,42 @@
-# Mudae Crop
+<p align="center">
+  <img src="packaging/mudae_crop.svg" width="88" height="88" alt="Mudae Crop">
+</p>
 
-Editor de cards para [Mudae](https://mudae.fandom.com/wiki/Mudae) — traga imagens, GIFs ou vídeos, enquadre cada um na proporção do card, ajuste borda e nitidez, e exporte um PNG ou GIF pronto para o `$ai`, salvo em disco.
+<h1 align="center">Mudae Crop</h1>
 
-Este repositório abriga a **reescrita nativa em [Blood](https://blood-lang.org)** do app original (Tauri 2 + React/TypeScript, que permanece congelado na branch `master` como referência e baseline). O objetivo: um executável nativo com interface desenhada na GPU, **sem WebView**, rodando em Windows e Linux com o mesmo núcleo — e com desempenho melhor que o original em cada etapa (a prévia de 0,5 MP já renderiza em ~2,6 ms contra a meta de 4 ms; a troca de textura por quadro no Windows caiu de ~2,9 ms para ~0,13 ms com o patch local do `pkg/ui`).
+<p align="center">
+  Editor local que transforma imagens, GIFs e vídeos em cards para o <a href="https://mudae.fandom.com/wiki/Mudae">Mudae</a>.<br>
+  <strong>Windows 10/11</strong> · <strong>Linux</strong> (Wayland e X11)
+</p>
 
-**Estado:** etapa 1 do plano completa (núcleo sem janela: documento, proporções, geometria com gesto, histórico, render Lanczos/LOD, paleta Oklab, configurações/nomes/limites) e a primeira tela no Windows (janela, tema, tela vazia, diálogo nativo). A spec completa e o plano de etapas estão na issue [#27](https://github.com/PHSebastiao/mudae-crop/issues/27); os tickets são sub-issues dela. Regras de trabalho para agentes: [`AGENTS.md`](AGENTS.md).
+## O que faz
+
+- **Traz** imagens, GIFs e vídeos por arquivo, arrastar e soltar ou Ctrl+V, vários de uma vez.
+- **Enquadra** cada um na proporção do card, com zoom, rotação e moldura ajustável.
+- **Ajusta** borda (com a paleta de cores tirada da própria imagem) e nitidez, e amplia com waifu2x.
+- **Edita GIFs**: trecho, velocidade, quadros e otimização para caber num tamanho.
+- **Exporta** PNG ou GIF, um card ou todos, ou **envia** ao Image Chest e copia os links prontos para o `$ai`.
+
+Em português, inglês, espanhol, russo, japonês e chinês. Tudo roda no seu computador: a rede só é usada para enviar ao Image Chest, e para procurar versão nova quando você aperta o botão.
+
+## Instalação
+
+Baixe em [Releases](https://github.com/PHSebastiao/mudae-crop/releases/latest):
+
+| Sistema | Arquivo |
+|---|---|
+| Windows | `mudae_crop-<versão>-windows-full-setup.exe` (instalador) ou `…-full.zip` (portátil) |
+| Linux | `mudae_crop-<versão>-linux-full.AppImage` ou `…-full.tar.gz` |
+
+- As variantes `basic` são menores e vêm sem ffmpeg: sem ele instalado no sistema, não abrem vídeos.
+- O instalador não é assinado, então o SmartScreen do Windows pode avisar.
+- Requer processador x86-64 com AVX2. No Linux, também um driver Vulkan.
+
+**Vindo da 0.4.1 ou anterior:** o instalador oferece remover o app antigo. Na primeira abertura, as configurações, o histórico e o token do Image Chest passam para a versão nova.
+
+## O projeto
+
+É um executável nativo escrito em [Blood](https://blood-lang.org), com interface desenhada na GPU e sem WebView. A versão original (Tauri 2 + React), até a 0.4.1, está na tag [`tauri-original`](https://github.com/PHSebastiao/mudae-crop/tree/tauri-original). A spec da reescrita está na issue [#27](https://github.com/PHSebastiao/mudae-crop/issues/27); as regras de trabalho para agentes, em [`AGENTS.md`](AGENTS.md).
 
 ## Mapa
 
@@ -13,10 +45,10 @@ packages/
   mudae_crop/   o app: entry único (sem args abre a janela; `render` é o CLI), telas, tema, i18n (6 idiomas)
   core/         Doc, M1/M2, geometria com gesto, histórico, nomes, settings, limites — caps: nenhuma
   pixels/       render (Lanczos/bicúbica/LOD), nitidez, borda, paleta — caps: .Scheduler
-  anim/ gif/ net/ chest/   reservados para as etapas 3 e 5
+  anim/ gif/ net/ chest/   GIF e quadros, rede e envio ao Image Chest
   os/           serviços do sistema; o único lugar com C (native/)
   ui/           cópia local reduzida do pkg/ui v0.0.19 que o app compila (com o upload persistente)
-toolchain/blood/   compilador preso (v0.0.19 @ 0154c82c), builds Windows/Linux, patches/ com README de rebase
+toolchain/blood/   compilador preso (v0.0.21 @ 37743b76), builds Windows/Linux, patches/ com README de rebase
 tools/g2..g4/      harnesses descartáveis dos portões (janela, upload por quadro, arrastar arquivos)
 bench/             corpus de teste (gerado, licença livre) + medidas do original + verify-corpus.mjs
 ci/bench-compare.sh   guard de desempenho do CI (compare com a revisão anterior, piso de ruído 100 µs)
@@ -24,7 +56,7 @@ ci/bench-compare.sh   guard de desempenho do CI (compare com a revisão anterior
 
 ## Toolchain
 
-O Blood está **preso num commit** (`v0.0.19`, commit `0154c82c`) em `toolchain/blood/versions.env`, e os dois sistemas compilam com builds do **mesmo commit**:
+O Blood está **preso num commit** (`v0.0.21`, commit `37743b76`) em `toolchain/blood/versions.env`, e os dois sistemas compilam com builds do **mesmo commit**:
 
 - **Linux:** `bash toolchain/blood/linux-build.sh <destino>` — bootstrap a partir do seed oficial v0.0.19 com ponto fixo auto-hospedado (`B1==B2==B3`).
 - **Windows:** `toolchain/blood/linux-emit-ir.sh` (no Linux) + `toolchain/blood/windows-build.ps1` (bootstrap B0→B1→B2 com ponto fixo e MSVC).
@@ -44,7 +76,7 @@ gh run download <run-id> --repo PHSebastiao/mudae-crop --name blood-linux-x86_64
 
 ## CI
 
-Três jobs a cada push da `blood-rewrite` (e via `workflow_dispatch`):
+Três jobs a cada push da `master` (e via `workflow_dispatch`):
 
 - **Linux** e **Windows** (`check`, `test`, `lint`, `build`): `blood pkg fetch`, suíte completa, build do executável, `--version` e `bench/verify-corpus.mjs` contra o corpus.
 - **Bench compare:** `ci/bench-compare.sh` gera o baseline da revisão anterior num worktree e roda `blood bench --compare`; regressão acima de 10% em `median_ns` falha o job (medianas abaixo de 100 µs ficam fora — piso de ruído). Os benches guardam as metas da spec (§15): prévia 0,5 MP ≤ 4 ms, filtro final do card, custo de nitidez constante por raio.

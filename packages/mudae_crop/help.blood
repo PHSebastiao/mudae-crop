@@ -118,6 +118,52 @@ pub fn persist_output_history_file(path: str, history: mudae_crop.core.OutputHis
     }
 }
 
+/// Pasta de dados do app original (Tauri, até a 0.4.1), só no Windows.
+/// `.None` quando não há `LOCALAPPDATA`, como no Linux.
+pub fn legacy_config_dir(local_app_data: Option<str>) -> Option<str> {
+    match local_app_data {
+        .Some(dir) => if dir.len() > 0u64 { .Some("$dir/Mudae Crop") } else { .None },
+        .None => .None,
+    }
+}
+
+/// Traz preferências, histórico e token do app original na primeira abertura:
+/// só roda sem `settings.json` nosso, e nunca altera os arquivos antigos. O
+/// token vai direto para o cofre do sistema. Devolve se importou.
+pub fn import_legacy_config(legacy_dir: str, settings_path: str, history_path: str, token_path: str) -> bool needs { std.sys.Fs, mudae_crop.os.Secrets } {
+    if read_settings_file(settings_path).is_some() { return false }
+    let raw: str = match read_settings_file("$legacy_dir/settings.json") {
+        .Some(text) => text,
+        .None => return false,
+    }
+    if !persist_settings_file(settings_path, mudae_crop.core.parse_legacy_settings(raw)) { return false }
+    if read_settings_file(history_path).is_none() {
+        match read_settings_file("$legacy_dir/history.json") {
+            .Some(text) => {
+                let history = mudae_crop.core.parse_legacy_history(text)
+                if !history.is_empty() {
+                    let _ = persist_output_history_file(history_path, history)
+                }
+            },
+            .None => {}
+        }
+    }
+    match mudae_crop.core.legacy_token(raw) {
+        .Some(token) => {
+            let _ = try {
+                if mudae_crop.os.Secrets.load("imgchest-token", token_path)?.is_none() {
+                    let _ = mudae_crop.os.Secrets.store("imgchest-token", token, token_path)?
+                }
+                true
+            } catch {
+                mudae_crop.os.SecretError.Unsupported | mudae_crop.os.SecretError.Invalid | mudae_crop.os.SecretError.Failed => false,
+            }
+        },
+        .None => {}
+    }
+    true
+}
+
 /// Aplica as configurações carregadas na abertura: espelha no estado e liga o
 /// movimento reduzido. O tour do primeiro lançamento abre pouco depois, em
 /// `tour_tick`.

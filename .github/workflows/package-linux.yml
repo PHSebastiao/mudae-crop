@@ -12,18 +12,12 @@ name: Pacote Linux (issue #69)
 # exigida pelos binários e grava tudo no BUILD-INFO.json de cada pacote;
 # o lançador das duas formas confere a glibc na abertura.
 on:
-  # Molde do pacote Windows (#68): push restrito à branch deste ticket
-  # permite disparar da própria branch; após o merge na blood-rewrite
-  # volta a ser só workflow_dispatch manual.
-  push:
-    branches:
-      - blood-pkglinux
   workflow_dispatch:
     inputs:
       version:
         description: 'Versão do pacote (tem de ser a VERSION de packages/mudae_crop/main.blood)'
         required: false
-        default: '0.5.2'
+        default: '1.0.0'
       blood_g1_run_id:
         description: 'Run ID do workflow Blood toolchain (blood-windows.yml) com blood-linux-x86_64 (padrão: 51646866212)'
         required: false
@@ -39,7 +33,7 @@ concurrency:
 
 env:
   BLOOD_G1_RUN_ID: ${{ inputs.blood_g1_run_id || '51646866212' }}
-  PACKAGE_VERSION: ${{ inputs.version || '0.5.2' }}
+  PACKAGE_VERSION: ${{ inputs.version || '1.0.0' }}
   # appimagetool 1.9.1 e o runtime estático 20251108, conferidos por
   # SHA-256. O runtime antigo (AppImageKit) exigia libfuse.so.2, que as
   # distribuições atuais não instalam: o AppImage nem abria (issue #88).

@@ -1,0 +1,144 @@
+/// Leitura dos arquivos do app original (Tauri, até a 0.4.1), para trazer
+/// preferências, histórico e token na primeira abertura da versão nova.
+///
+/// Só leitura e só texto: quem chama passa o conteúdo de
+/// `%LOCALAPPDATA%\Mudae Crop\settings.json` e `history.json`. As mesmas
+/// regras lenientes do resto do núcleo valem aqui: campo ruim cai no padrão,
+/// item ruim é pulado.
+namespace mudae_crop.core
+
+/// Quanto a proporção gravada como número pode diferir de uma predefinida.
+const LEGACY_RATIO_TOLERANCE: f64 = 0.0005
+
+/// O original gravava a proporção como número (largura ÷ altura).
+pub fn legacy_ratio(value: f64) -> Ratio {
+    if !std.f64.is_finite(value) || value < 0.01 || value > 100.0 { return .Mudae }
+    let presets: [Ratio; 13] = [
+        .Mudae, .MudaeLandscape, .R4x5, .R5x4, .R3x4, .R4x3, .R2x3, .R3x2,
+        .Square, .R16x9, .R9x16, .R21x9, .R9x21,
+    ]
+    for preset in presets {
+        let gap: f64 = preset.value() - value
+        if gap < LEGACY_RATIO_TOLERANCE && gap > -LEGACY_RATIO_TOLERANCE { return preset }
+    }
+    Ratio.from_sides(std.f64.round(value * 1000.0).to_u32(), 1000u32)
+}
+
+/// As preferências do original. Os nomes dos campos são os mesmos; só a
+/// proporção muda de formato. O token não sai daqui: ver `legacy_token`.
+pub fn parse_legacy_settings(raw: str) -> Settings {
+    let settings = parse_settings(raw)
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return settings,
+    }
+    match parsed.get_view("frameRatio") {
+        .Some(value) => match value.as_f64() {
+            .Some(ratio) => { settings.frame_ratio = legacy_ratio(ratio) },
+            .None => {}
+        },
+        .None => {}
+    }
+    settings
+}
+
+/// O token do Image Chest, que o original guardava dentro do `settings.json`.
+pub fn legacy_token(raw: str) -> Option<str> {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let token: str = read_str_field(parsed, "token").trim().clone()
+    if token.len() == 0u64 { .None } else { .Some(token) }
+}
+
+/// Dias desde 1970-01-01 (calendário gregoriano; anos a partir de 1970).
+priv fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+    let y: u64 = if month <= 2u64 { year - 1u64 } else { year }
+    let era: u64 = y / 400u64
+    let yoe: u64 = y - era * 400u64
+    let shifted: u64 = if month > 2u64 { month - 3u64 } else { month + 9u64 }
+    let doy: u64 = (153u64 * shifted + 2u64) / 5u64 + day - 1u64
+    let doe: u64 = yoe * 365u64 + yoe / 4u64 - yoe / 100u64 + doy
+    era * 146097u64 + doe - 719468u64
+}
+
+priv fn digits_at(raw: str, from: u64, count: u64) -> Option<u64> {
+    if raw.len() < from + count { return .None }
+    let out: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let b: u8 = raw.byte(from + i)
+        if b < 48u8 || b > 57u8 { return .None }
+        out = out * 10u64 + (b - 48u8).to_u64()
+        i += 1u64
+    }
+    .Some(out)
+}
+
+/// `2026-11-15T21:10:33.123Z` (o `toISOString` do original, sempre em UTC)
+/// em milissegundos desde 1970. Outro formato é `.None`.
+pub fn iso_to_ms(raw: str) -> Option<u64> {
+    let year = digits_at(raw, 0u64, 4u64)?
+    let month = digits_at(raw, 5u64, 2u64)?
+    let day = digits_at(raw, 8u64, 2u64)?
+    let hour = digits_at(raw, 11u64, 2u64)?
+    let minute = digits_at(raw, 14u64, 2u64)?
+    let second = digits_at(raw, 17u64, 2u64)?
+    if year < 1970u64 || month < 1u64 || month > 12u64 || day < 1u64 || day > 31u64 { return .None }
+    if hour > 23u64 || minute > 59u64 || second > 59u64 { return .None }
+    let millis: u64 = digits_at(raw, 20u64, 3u64).unwrap_or(0u64)
+    let days: u64 = days_from_civil(year, month, day)
+    .Some((((days * 24u64 + hour) * 60u64 + minute) * 60u64 + second) * 1000u64 + millis)
+}
+
+priv fn legacy_item(raw: std.json.Value) -> Option<OutputItem> {
+    let item: OutputItem = parse_output_item(raw.clone())?
+    item.at_ms = iso_to_ms(read_str_field(raw.clone(), "createdAt"))?
+    match item.kind {
+        .Upload => if item.link.len() == 0u64 { return .None },
+        .Export => {
+            if item.path.len() == 0u64 { return .None }
+            let w: u64 = read_count_field(raw.clone(), "width")
+            let h: u64 = read_count_field(raw, "height")
+            if w > 0u64 && h > 0u64 { item.detail = "$w×$h" }
+        },
+    }
+    .Some(item)
+}
+
+priv fn read_count_field(root: std.json.Value, key: str) -> u64 {
+    match root.get_view(key) {
+        .Some(value) => match value.as_f64() {
+            .Some(n) => if std.f64.is_finite(n) && n > 0.0 && n < 1000000.0 { n.to_u64() } else { 0u64 },
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+}
+
+/// O histórico do original: uma lista solta, do mais recente ao mais antigo.
+pub fn parse_legacy_history(raw: str) -> OutputHistory {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return OutputHistory.new(),
+    }
+    let items: Vec<OutputItem> = []
+    match parsed {
+        std.json.Value.List { items: raw_items } => {
+            for raw_item in raw_items.view_of() {
+                if items.len() < MAX_OUTPUT_ITEMS {
+                    match legacy_item(raw_item.clone()) {
+                        .Some(item) => items.push(item),
+                        .None => {}
+                    }
+                }
+            }
+        },
+        _ => {}
+    }
+    OutputHistory.from_items(items)
+}

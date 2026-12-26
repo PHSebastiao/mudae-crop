@@ -1,0 +1,67 @@
+/// Testes da leitura dos arquivos do app original (0.4.1).
+namespace mudae_crop.core.tests
+
+test "legacy settings keep every preference and read the numeric ratio" {
+    let raw = "{\"token\":\" segredo \",\"defaultPrivacy\":\"secret\",\"language\":\"pt-BR\",\"saveFolder\":null,\"borderColor\":\"#aabbcc\",\"borderWidth\":3,\"exportFormat\":\"png\",\"frameRatio\":0.6428571428571429,\"snapRatios\":false,\"uploadCredit\":true,\"importMode\":\"replace\",\"imageChestGold\":true,\"samePost\":true,\"skippedUpdateVersion\":\"\",\"tourSeen\":true,\"editorTourSeen\":true}"
+    let s = mudae_crop.core.parse_legacy_settings(raw)
+    assert s.language == "pt-BR"
+    assert s.default_privacy == .Secret
+    assert s.border_color == mudae_crop.core.Rgb { r: 170u8, g: 187u8, b: 204u8 }
+    assert s.border_width == 3u32
+    assert s.export_format == .Png
+    assert s.frame_ratio == .Mudae
+    assert !s.snap_ratios
+    assert s.upload_credit
+    assert s.import_mode == .Replace
+    assert s.image_chest_gold == .Some(true)
+    assert s.same_post
+    assert s.tour_seen
+    assert mudae_crop.core.legacy_token(raw) == .Some("segredo")
+    let encoded: str = mudae_crop.core.encode_settings(s)
+    assert !encoded.contains("segredo")
+}
+
+test "legacy ratio maps presets, keeps free values and rejects nonsense" {
+    assert mudae_crop.core.legacy_ratio(1.0) == .Square
+    assert mudae_crop.core.legacy_ratio(1.7777777777777777) == .R16x9
+    assert mudae_crop.core.legacy_ratio(0.42857142857142855) == .R9x21
+    assert mudae_crop.core.legacy_ratio(1.1) == .Custom { w: 11u32, h: 10u32 }
+    assert mudae_crop.core.legacy_ratio(0.0) == .Mudae
+    assert mudae_crop.core.legacy_ratio(-3.0) == .Mudae
+    assert mudae_crop.core.legacy_ratio(1.0e12) == .Mudae
+}
+
+test "legacy token is absent when empty, missing or unreadable" {
+    assert mudae_crop.core.legacy_token("{\"token\":\"  \"}").is_none()
+    assert mudae_crop.core.legacy_token("{}").is_none()
+    assert mudae_crop.core.legacy_token("{\"token\":7}").is_none()
+    assert mudae_crop.core.legacy_token("quebrado").is_none()
+    assert mudae_crop.core.parse_legacy_settings("quebrado") == mudae_crop.core.Settings.default()
+}
+
+test "iso dates convert to milliseconds" {
+    assert mudae_crop.core.iso_to_ms("1970-01-01T00:00:00.000Z") == .Some(0u64)
+    assert mudae_crop.core.iso_to_ms("2000-02-29T12:30:15.250Z") == .Some(951827415250u64)
+    assert mudae_crop.core.iso_to_ms("2026-12-26T00:00:00Z") == .Some(1798243200000u64)
+    assert mudae_crop.core.iso_to_ms("2026-13-01T00:00:00Z").is_none()
+    assert mudae_crop.core.iso_to_ms("ontem").is_none()
+}
+
+test "legacy history keeps valid entries in order and skips broken ones" {
+    let raw = "[{\"kind\":\"upload\",\"title\":\"gato · 450×700\",\"format\":\"gif\",\"size\":10,\"createdAt\":\"2000-02-29T12:30:15.250Z\",\"link\":\"https://cdn.imgchest.com/files/a.gif\",\"postId\":\"p1\",\"imageId\":\"i\"},{\"kind\":\"upload\",\"title\":\"sem link\",\"createdAt\":\"2000-02-29T12:30:15.250Z\"},{\"kind\":\"outro\"},7,{\"kind\":\"export\",\"title\":\"cao\",\"format\":\"png\",\"size\":5,\"createdAt\":\"1970-01-01T00:00:01.000Z\",\"path\":\"C:\\\\x\\\\cao.png\",\"fileName\":\"cao.png\",\"width\":450,\"height\":700}]"
+    let h = mudae_crop.core.parse_legacy_history(raw)
+    assert h.len() == 2u64
+    let items = h.items()
+    assert items[0u64].kind == .Upload
+    assert items[0u64].link == "https://cdn.imgchest.com/files/a.gif"
+    assert items[0u64].post_id == "p1"
+    assert items[0u64].at_ms == 951827415250u64
+    assert items[1u64].kind == .Export
+    assert items[1u64].path == "C:\\x\\cao.png"
+    assert items[1u64].detail == "450×700"
+    assert items[1u64].at_ms == 1000u64
+    // O que foi lido volta igual do formato novo.
+    assert mudae_crop.core.parse_output_history(mudae_crop.core.encode_output_history(h.clone())) == h
+    assert mudae_crop.core.parse_legacy_history("{}").is_empty()
+    assert mudae_crop.core.parse_legacy_history("").is_empty()
+}
