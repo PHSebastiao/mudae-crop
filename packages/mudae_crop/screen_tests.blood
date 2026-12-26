@@ -383,7 +383,7 @@ test "saída na janela mínima: as opções do Image Chest aparecem inteiras, em
             assert mudae_crop.app.apply_import_outcome(mut s, scr_done(gen, if gif { .Gif } else { .Png }))
             if gif { scr_anim(mut s, gen, 20u32) }
         }
-        assert (s.export_format is .Gif) == gif
+        assert mudae_crop.app.tile_outputs_gif(s, s.tiles[0u64]) == gif
         s.viewport_w = 960.0
         s.viewport_h = 640.0
         assert mudae_crop.app.output_compact(s)

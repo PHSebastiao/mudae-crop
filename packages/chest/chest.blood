@@ -1269,6 +1269,27 @@ pub fn SendAllBatch.next_pending(batch: SendAllBatch) -> Option<u64> {
     .None
 }
 
+/// O próximo bloco a despachar agora: um por vez. Com um pedido no ar não
+/// há próximo — numa publicação só, o bloco seguinte precisa do id que a
+/// resposta traz; sem esperar, cada um criaria a sua.
+pub fn SendAllBatch.next_to_send(batch: SendAllBatch) -> Option<u64> {
+    for block in batch.blocks.view_of() {
+        match block.state {
+            .Preparing | .Sending => return .None,
+            _ => {}
+        }
+    }
+    SendAllBatch.next_pending(batch)
+}
+
+/// A publicação que o lote já criou ou tocou; vazio se nenhuma.
+pub fn SendAllBatch.shared_post(batch: SendAllBatch) -> str {
+    for block in batch.blocks.view_of() {
+        if block.state is .Uploaded && block.post_id.len() > 0u64 { return block.post_id.clone() }
+    }
+    ""
+}
+
 /// Marca o bloco da posição como despachado (preparando → enviando pela
 /// máquina do bloco). `false` fora da fila, já resolvido ou após o
 /// cancelamento — um não confirmado jamais é reenviado por aqui.

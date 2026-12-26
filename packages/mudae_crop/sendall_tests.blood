@@ -103,6 +103,59 @@ test "modo uma por bloco troca pelo botão e vale para o lote seguinte" {
     assert s.sendall.mode is mudae_crop.chest.SendMode.PerBlock
 }
 
+test "uma publicação só: um card por vez, e os seguintes entram no post do primeiro" {
+    let (s, gens) = ready3()
+    // Um envio anterior da sessão não puxa o lote para o post dele.
+    s.upload_session_post_id = "ANTIGO"
+    send(mut s, .UploadAll)
+    assert s.sendall_post_id == ""
+    assert mudae_crop.chest.SendAllBatch.next_to_send(s.sendall.clone()) == .Some(0u64)
+    assert mudae_crop.chest.SendAllBatch.begin_at(mut s.sendall, 0u64)
+    mark_sending_at(mut s, 0u64)
+    // Com o primeiro no ar, o segundo espera: ainda não há id.
+    assert mudae_crop.chest.SendAllBatch.next_to_send(s.sendall.clone()) is .None
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[0u64], true, "https://i.imgchest.com/a.png", .None))
+    assert s.sendall_post_id == "POST63X"
+    assert mudae_crop.chest.SendAllBatch.next_to_send(s.sendall.clone()) == .Some(1u64)
+    // O segundo falha, o terceiro sobe; repetir manda só o que faltou, no mesmo post.
+    mark_sending_at(mut s, 1u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[1u64], false, "", .Some(.Offline)))
+    mark_sending_at(mut s, 2u64)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_result(gens[2u64], true, "https://i.imgchest.com/c.png", .None))
+    send(mut s, .UploadAll)
+    assert s.sendall.generations == [gens[1u64]]
+    assert s.sendall_post_id == "POST63X"
+}
+
+test "lote novo cria post novo, a não ser com Mesma publicação" {
+    for same in [false, true] {
+        let (s, _) = ready3()
+        s.upload_session_post_id = "ANTIGO"
+        if same { send(mut s, .UploadSamePostToggle) }
+        send(mut s, .UploadAll)
+        assert s.sendall_post_id == (if same { "ANTIGO" } else { "" })
+    }
+    // Uma por card nunca se junta a outra.
+    let (s, _) = ready3()
+    s.upload_session_post_id = "ANTIGO"
+    send(mut s, .UploadSamePostToggle)
+    send(mut s, .UploadAllModeToggle)
+    send(mut s, .UploadAll)
+    assert s.sendall_post_id == ""
+    assert mudae_crop.app.sendall_title("a · 225×350", .OnePost, 3u64) == "a · 225×350 +2"
+    assert mudae_crop.app.sendall_title("a · 225×350", .PerBlock, 3u64) == "a · 225×350"
+}
+
+test "card removido com o envio no ar não trava o lote" {
+    let (s, _) = ready3()
+    send(mut s, .UploadAll)
+    assert mudae_crop.chest.SendAllBatch.begin_at(mut s.sendall, 0u64)
+    let _ = s.tiles.remove(0u64)?
+    assert mudae_crop.chest.SendAllBatch.next_to_send(s.sendall.clone()) is .None
+    mudae_crop.app.drop_gone_sendall(mut s)
+    assert mudae_crop.chest.SendAllBatch.next_to_send(s.sendall.clone()) == .Some(1u64)
+}
+
 test "elegíveis excluem enviado e não confirmado: não confirmado nunca reenvia" {
     let (s, gens) = ready3()
     s.tiles[1u64].up_block.state = .Unconfirmed

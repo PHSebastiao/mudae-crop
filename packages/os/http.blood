@@ -143,6 +143,9 @@ priv fn header_value_in(headers: Vec<mudae_crop.net.HttpHeader>, name: str) -> O
 /// Analisa o arquivo de cabeçalhos que o curl despeja (`dump-header`):
 /// a linha de status e os `Nome: valor` seguintes. Texto torto vira
 /// status 0 e poucos cabeçalhos — quem decide é a camada `net`.
+/// O arquivo pode trazer mais de uma resposta: corpo acima de 1 MiB faz o
+/// curl esperar um `100 Continue` antes da resposta de verdade, e um proxy
+/// põe a dele na frente. Vale a última.
 pub fn parse_response_head(text: str) -> (u32, Vec<mudae_crop.net.HttpHeader>) {
     let headers: Vec<mudae_crop.net.HttpHeader> = []
     let status: u32 = 0u32
@@ -150,8 +153,10 @@ pub fn parse_response_head(text: str) -> (u32, Vec<mudae_crop.net.HttpHeader>) {
     for raw_line in text.lines() {
         let line: str = raw_line.trim().clone()
         if line.len() == 0u64 { continue }
-        if first {
+        if first || line.starts_with("HTTP/") {
             first = false
+            status = 0u32
+            headers = []
             let parts: Vec<str> = line.split(" ")
             if parts.len() >= 2u64 {
                 let parsed: Option<u64> = try {

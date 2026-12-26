@@ -579,6 +579,12 @@ test "cabeçalhos despejados pelo curl viram status e valores" {
     assert http_header_value(headers.clone(), "content-length") == .Some("12")
     assert http_header_value(headers, "x-custom") == .Some("valor")
     assert content_length_of("HTTP/1.1 200 OK\ncontent-length: 99\n") == 99u64
+    // Envio acima de 1 MiB: o `100 Continue` vem antes e não é a resposta.
+    let (after, rest) = parse_response_head("HTTP/1.1 100 Continue\r\nX-Meio: 1\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n")
+    assert after == 200u32
+    assert rest.len() == 1u64
+    let (refused, _) = parse_response_head("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 422 Unprocessable\r\n\r\n")
+    assert refused == 422u32
     assert content_length_of("HTTP/1.1 200 OK\n") == 0u64
     assert content_length_of("HTTP/1.1 200 OK\ncontent-length: doze\n") == 0u64
     let (zero, none_headers) = parse_response_head("")

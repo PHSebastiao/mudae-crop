@@ -723,6 +723,8 @@ pub struct State {
     /// (uma publicação só ou uma por bloco), cancelar e a máquina pura
     /// do lote espelhando os blocos pela geração.
     pub sendall_one_post: bool
+    /// Publicação que recebe o lote de uma publicação só; vazio cria uma.
+    pub sendall_post_id: str
     pub sendall_requested: bool
     pub sendall_cancel_requested: bool
     /// A barra do app é a da janela (Windows)? Se está maximizada, e o
@@ -887,6 +889,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         upload_session_post_id: "",
         upload_copy_link: "",
         sendall_one_post: true,
+        sendall_post_id: "",
         sendall_requested: false,
         sendall_cancel_requested: false,
         window_chrome: false,
@@ -920,7 +923,7 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         update_pending_seq: 0u64,
         update_check_requested: false,
         update_open_link: "",
-        export_format: .Png,
+        export_format: .Gif,
         ratio_menu_open: false,
         toast_text: "",
         toast_until_ms: 0u64,
@@ -1015,26 +1018,6 @@ pub fn activate_tile(mut s: State, index: u64) {
         let _ = exit_spotlight(mut s)
         s.active = index
         s.pal_snapshot = .None
-        // Bloco animado ativado: o formato da sessão passa a GIF (issue
-        // #84 rodada 2/3); o segmentado ainda permite voltar para PNG.
-        match active_tile(s) {
-            .Some(tile) => {
-                if gif_export_ok(tile) {
-                    s.export_format = .Gif
-                }
-            },
-            .None => {}
-        }
-    }
-    // O formato GIF da sessão só vale num GIF animado ativo (rodada 2):
-    // trocou para uma parada, o segmentado volta para PNG sozinho.
-    match active_tile(s) {
-        .Some(tile) => {
-            if !gif_export_ok(tile) && s.export_format is .Gif {
-                s.export_format = .Png
-            }
-        },
-        .None => {}
     }
 }
 
@@ -1529,19 +1512,16 @@ pub fn gif_export_ok(tile: Tile) -> bool {
     }
 }
 
-/// Formato de saída da sessão (issue #84): GIF sem origem GIF animada não
-/// se seleciona; a escolha persiste nas Settings do core.
+/// Formato de saída dos GIFs da sessão (issue #84), GIF por padrão. Quem
+/// decide o arquivo é `tile_outputs_gif`, bloco a bloco: parada sai sempre
+/// em PNG e, por isso, com uma parada ativa não há o que escolher — o
+/// bloco ativo nunca muda o formato dos outros num lote.
 pub fn set_export_format(mut s: State, format: mudae_crop.core.ExportFormat) {
-    match format {
-        .Gif => {
-            match active_tile(s) {
-                .Some(tile) => {
-                    if !gif_export_ok(tile) { return }
-                },
-                .None => return,
-            }
+    match active_tile(s) {
+        .Some(tile) => {
+            if !gif_export_ok(tile) { return }
         },
-        .Png => {}
+        .None => return,
     }
     s.export_format = format
     s.core_settings.export_format = format
@@ -2334,8 +2314,9 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
         }
         return
     }
-    // Palco de bloco que não é o ativo: o clique ativa (o gesto de recorte
-    // é do ativo) e já começa o arrasto de reordenar; a roda sobre outro
+    // Palco de bloco que não é o ativo: o clique só ativa (o gesto de
+    // recorte é do ativo). Arrastar reordena apenas no modo Reordenar, como
+    // no original: escolher um card nunca muda a ordem. A roda sobre outro
     // bloco também só aproxima o foco, sem mexer no recorte dele por tabela.
     let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
     if index != idx {
@@ -2345,7 +2326,7 @@ priv fn handle_tile_input(mut s: State, index: u64, ev: ui.InputEvent) {
                     activate_tile(mut s, index)
                     if clicks >= 2u32 {
                         let _ = enter_spotlight(mut s, index, SPOTLIGHT_UNSTAMPED)
-                    } else {
+                    } else if s.reorder_mode {
                         let _ = begin_tile_drag(mut s, index, drag_board_x(s, index, ev))
                     }
                 }
@@ -4234,18 +4215,6 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     if idx == s.active {
                         s.pal_snapshot = .None
                     }
-                    // Bloco novo parado derruba o GIF da sessão; GIF
-                    // mantém (o índice da animação chega no AnimReady).
-                    // Só o ativo decide: uma parada que termina depois não
-                    // derruba o GIF que está na tela.
-                    match tile.kind {
-                        .Some(.Gif) => {}
-                        _ => {
-                            if idx == s.active && s.export_format is .Gif {
-                                s.export_format = .Png
-                            }
-                        },
-                    }
                     show_toast(mut s, s.i18n.text(.AppImageLoaded), false)
                 },
                 .Failed { error, detail, link_error, .. } => {
@@ -4299,9 +4268,6 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             ffmpeg: "",
                             ffprobe: "",
                         })
-                        if idx == s.active && gif_export_ok(tile) {
-                            s.export_format = .Gif
-                        }
                     }
                 },
                 .VideoReady { merged, fps_milli, source_fps_milli, duration_ms, start_ms, path, ffmpeg, ffprobe, .. } => {
@@ -8172,9 +8138,41 @@ pub fn begin_sendall(mut s: State) -> bool {
         return false
     }
     let mode: mudae_crop.chest.SendMode = if s.sendall_one_post { .OnePost } else { .PerBlock }
+    s.sendall_post_id = if mode is .OnePost { sendall_target(s, generations) } else { "" }
     s.sendall = mudae_crop.chest.SendAllBatch.new(mode, generations)
     s.sendall_requested = true
     true
+}
+
+/// Para onde vai um lote de uma publicação só: repetir só o que faltou do
+/// lote anterior volta à publicação dele; "Mesma publicação" ligada soma à
+/// última da sessão; fora isso, vazio: publicação nova.
+priv fn sendall_target(s: State, generations: Vec<u64>) -> str {
+    if s.sendall.mode is .OnePost {
+        let resume: bool = true
+        for generation in generations.view_of() {
+            if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall, generation) is .None { resume = false }
+        }
+        let before: str = mudae_crop.chest.SendAllBatch.shared_post(s.sendall)
+        if resume && before.len() > 0u64 { return before }
+    }
+    if s.upload_same_post { s.upload_session_post_id.clone() } else { "" }
+}
+
+/// Título da publicação do lote (molde do original): o do primeiro card e
+/// quantos mais vão junto.
+pub fn sendall_title(title: str, mode: mudae_crop.chest.SendMode, count: u64) -> str {
+    if mode is .OnePost && count > 1u64 { "$title +${count - 1u64}" } else { title.clone() }
+}
+
+/// Bloco removido com o envio no ar: o resultado não tem mais dono e nunca
+/// chegaria ao lote. Sai como cancelado, para o lote seguir.
+pub fn drop_gone_sendall(mut s: State) {
+    for i in 0u64..s.sendall.generations.len() {
+        if s.sendall.blocks[i].state is .Sending && find_generation(s, s.sendall.generations[i]) is .None {
+            let _ = mudae_crop.chest.SendAllBatch.apply_at(mut s.sendall, i, .Err(.Cancelled))
+        }
+    }
 }
 
 /// Cancela o lote: a máquina marca os que faltam como cancelados (os já
@@ -8233,6 +8231,7 @@ pub fn sync_sendall_outcome(mut s: State, generation: u64, ok: bool, post_id: st
                             // resultado já é só dele. Nos dois casos a
                             // primeira imagem é a deste bloco no despacho
                             // sequencial do laço.
+                            if s.sendall.mode is .OnePost { s.sendall_post_id = done.post_id.clone() }
                             if s.sendall.mode is .OnePost && done.images.len() > 0u64 {
                                 let _ = mudae_crop.chest.SendAllBatch.apply_image_at(mut s.sendall, index, done.post_id.clone(), done.images[0u64].clone())
                             } else {
@@ -10355,12 +10354,14 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // Despacha o Enviar todos (issue #63): um bloco por vez pela
             // fila única e pelo trabalhador de envio da #62, na ordem da
             // prancheta. No modo uma publicação só, o primeiro bloco cria
-            // a publicação e os seguintes somam a ela (/add à sessão);
+            // a publicação e os seguintes somam a ela (/add), só depois que
+            // a resposta trouxe o id dela;
             // uma por bloco cria a sua. O POST com N imagens de uma vez
             // é o motor puro do pacote chest. Falha ou cancelamento num
             // bloco não perde os já enviados (máquina do lote).
             if state.sendall_requested {
-                match mudae_crop.chest.SendAllBatch.next_pending(state.sendall.clone()) {
+                drop_gone_sendall(mut state)
+                match mudae_crop.chest.SendAllBatch.next_to_send(state.sendall.clone()) {
                     .Some(batch_index) => {
                         let batch_gen: u64 = state.sendall.generations[batch_index]
                         match find_generation(state, batch_gen) {
@@ -10384,11 +10385,10 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                                         let stem_b: str = upload_stem(tile.name.clone())
                                                         let (out_w_b, out_h_b) = tile.doc.output_size()
                                                         let one_post_b: bool = state.sendall.mode is .OnePost
-                                                        let appending_b: bool = one_post_b && state.upload_session_post_id.len() > 0u64
-                                                        let target_b: str = if appending_b { state.upload_session_post_id.clone() } else { "" }
+                                                        let target_b: str = state.sendall_post_id.clone()
                                                         let credit_b: bool = state.upload_credit && target_b.len() == 0u64
                                                         let opts_b = mudae_crop.chest.UploadOptions {
-                                                            title: "$stem_b · ${out_w_b}×${out_h_b}".clone(),
+                                                            title: sendall_title("$stem_b · ${out_w_b}×${out_h_b}", state.sendall.mode, mudae_crop.chest.SendAllBatch.len(state.sendall.clone())),
                                                             privacy: state.upload_privacy,
                                                             sensitive: state.upload_sensitive,
                                                             description: if credit_b { mudae_crop.chest.UPLOAD_CREDIT.clone() } else { "" },

@@ -381,9 +381,8 @@ test "estimativa do vídeo é a do PNG de um quadro, em qualquer taxa" {
     assert reduced.est_bytes == 1000u64
 }
 
-test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 2)" {
+test "cada bloco sai no formato da sua origem, seja qual for o ativo" {
     let s = ready_anim_state()
-    // AnimReady no bloco ativo promove a sessao para GIF sozinho.
     assert s.export_format is .Gif
     match mudae_crop.app.active_tile(s) {
         .Some(tile) => assert mudae_crop.app.gif_export_ok(tile),
@@ -391,7 +390,7 @@ test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 
     }
     let _ = mudae_crop.app.on(mut s, .SetFormatGif, ui.Cmds.new())
     assert s.export_format is .Gif
-    // Trocar para um bloco parado devolve a sessão para PNG.
+    // Com a parada ativa, ela sai em PNG e o GIF ao lado continua em GIF.
     let gen2 = mudae_crop.app.begin_import_path(mut s, "/fotos/parada.png")
     assert mudae_crop.app.apply_import_outcome(mut s, mudae_crop.app.ImportOutcome.Done {
         generation: gen2,
@@ -403,10 +402,23 @@ test "GIF animado ativa o formato GIF e parada volta para PNG (issue #84 rodada 
         pixels: Vec.filled(270u64 * 420u64 * 4u64, 128u8),
         source_pixels: Vec.filled(64u64, 200u8),
     })
-    assert s.export_format is .Png
-    // Reativar o bloco GIF promove a sessao de novo (issue #84 rodada 3).
+    assert s.active == 1u64
+    assert mudae_crop.app.tile_outputs_gif(s, s.tiles[0u64])
+    assert !mudae_crop.app.tile_outputs_gif(s, s.tiles[1u64])
+    match mudae_crop.app.gif_dispatch(s, s.tiles[0u64], 0u64) {
+        .Some(job) => assert job.work.indices.len() > 1u64,
+        .None => assert false,
+    }
+    // Clicar no PNG já marcado da parada não troca o formato do GIF.
+    let _ = mudae_crop.app.on(mut s, .SetFormatPng, ui.Cmds.new())
+    assert mudae_crop.app.tile_outputs_gif(s, s.tiles[0u64])
+    // PNG escolhido no próprio GIF vale, e continua valendo ao trocar de bloco.
     mudae_crop.app.activate_tile(mut s, 0u64)
-    assert s.export_format is .Gif
+    let _ = mudae_crop.app.on(mut s, .SetFormatPng, ui.Cmds.new())
+    assert !mudae_crop.app.tile_outputs_gif(s, s.tiles[0u64])
+    mudae_crop.app.activate_tile(mut s, 1u64)
+    mudae_crop.app.activate_tile(mut s, 0u64)
+    assert !mudae_crop.app.tile_outputs_gif(s, s.tiles[0u64])
 }
 
 priv fn view_frame(s: mudae_crop.app.State, frame: u32, rev: u64, full: bool, tag: u8) -> mudae_crop.app.ImportOutcome {

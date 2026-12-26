@@ -343,16 +343,14 @@ pub fn slide_x_at(view: BoardView, widths: [f64], from: u64, to: u64, index: u64
 /// — o alvo que o arrastar insinua e onde o soltar deposita o bloco.
 pub fn target_index_for_x(view: BoardView, widths: [f64], x: f64) -> u64 {
     if !std.f64.is_finite(x) { return 0u64 }
-    let best: u64 = 0u64
-    let best_d: f64 = std.f64.MAX
-    for i in 0..widths.len() {
-        let d = (tile_x(view, widths, i) + view.scroll_x - x).abs()
-        if d < best_d {
-            best_d = d
-            best = i
-        }
+    // Cada slot vai até o meio do vão com o seguinte: um ponto dentro do
+    // card é sempre o slot dele, inclusive na metade direita.
+    for i in 1u64..widths.len() {
+        let left = tile_x(view, widths, i) + view.scroll_x
+        let before = tile_x(view, widths, i - 1u64) + view.scroll_x + widths[i - 1u64] * view.zoom
+        if x < (left + before) * 0.5 { return i - 1u64 }
     }
-    best
+    if widths.is_empty() { 0u64 } else { widths.len() - 1u64 }
 }
 
 /// A caixa do destaque (P6): a origem inteira encaixada em `fit_w × fit_h`
