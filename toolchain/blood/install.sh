@@ -23,7 +23,8 @@ curl -fsSL --retry 3 -o "$dest/$file" \
 echo "$want  $dest/$file" | sha256sum -c - >&2
 
 case "$file" in
-    *.zip) unzip -qo "$dest/$file" -d "$dest"; bin="$dest/bin"; exe="$bin/blood.exe" ;;
+    # O tar do Windows abre zip; o runner não tem unzip.
+    *.zip) "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$dest/$file")" -C "$(cygpath -w "$dest")"; bin="$dest/bin"; exe="$bin/blood.exe" ;;
     *) tar -xzf "$dest/$file" -C "$dest"; bin="$dest"; exe="$bin/blood" ;;
 esac
 rm -f "$dest/$file"
