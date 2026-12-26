@@ -21,8 +21,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-
 jobs:
   linux:
     name: Linux (check, test, build)
