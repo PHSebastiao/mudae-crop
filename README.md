@@ -36,7 +36,7 @@ Baixe em [Releases](https://github.com/PHSebastiao/mudae-crop/releases/latest):
 
 ## O projeto
 
-É um executável nativo escrito em [Blood](https://blood-lang.org), com interface desenhada na GPU e sem WebView. A versão original (Tauri 2 + React), até a 0.4.1, está na tag [`tauri-original`](https://github.com/PHSebastiao/mudae-crop/tree/tauri-original). A spec da reescrita está na issue [#27](https://github.com/PHSebastiao/mudae-crop/issues/27); as regras de trabalho para agentes, em [`AGENTS.md`](AGENTS.md).
+É um executável nativo escrito em [Blood](https://blood-lang.org), com interface desenhada na GPU e sem WebView. A versão original (Tauri 2 + React), até a 0.4.1, está na tag [`tauri-original`](https://github.com/PHSebastiao/mudae-crop/tree/tauri-original). A spec da reescrita está na issue [#27](https://github.com/PHSebastiao/mudae-crop/issues/27).
 
 ## Mapa
 
