@@ -6518,13 +6518,10 @@ priv fn anim_worker(
 ) needs { std.sys.Fs, HostPostSys, mudae_crop.os.VideoTool } {
     // Worker permanente (issue #49, molde da integração #46): laço com
     // recv_timeout + flag de parada, um fork só por sessão.
-    let producer: Option<mudae_crop.anim.GifProducer> = .None
-    let webp_producer: Option<mudae_crop.anim.WebpProducer> = .None
-    let apng_producer: Option<mudae_crop.anim.ApngProducer> = .None
     let video_producer: Option<mudae_crop.anim.VideoProducer> = .None
     // Quadros já decodificados: o recorte novo e a volta do laço só
     // redesenham, sem abrir o arquivo de novo.
-    let raws = mudae_crop.anim.FrameCache.new(mudae_crop.anim.CACHE_CAP_BYTES, std.u32.MAX)
+    let reel = mudae_crop.anim.FrameReel.none()
     let cur_key: u64 = 0u64
     loop {
         let got_job = std.sync.Channel.recv_timeout(jobs, 5_000_000u64)
@@ -6545,7 +6542,6 @@ priv fn anim_worker(
                     if cur_key != job.source_key {
                         cur_key = job.source_key
                         video_producer = .None
-                        raws = mudae_crop.anim.FrameCache.new(mudae_crop.anim.CACHE_CAP_BYTES, std.u32.MAX)
                         let loaded: Option<Vec<u8>> = if job.is_video {
                             .None
                         } else if job.bytes.len() > 0u64 {
@@ -6559,27 +6555,9 @@ priv fn anim_worker(
                                 std.sys.IoError { .. } => .None
                             }
                         }
-                        match loaded {
-                            .Some(bytes) => {
-                                if job.anim_kind == 1u8 {
-                                    webp_producer = .Some(mudae_crop.anim.WebpProducer.new(move bytes))
-                                    producer = .None
-                                    apng_producer = .None
-                                } else if job.anim_kind == 2u8 {
-                                    apng_producer = .Some(mudae_crop.anim.ApngProducer.new(move bytes))
-                                    producer = .None
-                                    webp_producer = .None
-                                } else {
-                                    producer = .Some(mudae_crop.anim.GifProducer.new(move bytes))
-                                    webp_producer = .None
-                                    apng_producer = .None
-                                }
-                            },
-                            .None => {
-                                producer = .None
-                                webp_producer = .None
-                                apng_producer = .None
-                            },
+                        reel = match loaded {
+                            .Some(bytes) => mudae_crop.anim.FrameReel.open(job.anim_kind, move bytes),
+                            .None => mudae_crop.anim.FrameReel.none(),
                         }
                     }
                     if job.is_video {
@@ -6673,82 +6651,14 @@ priv fn anim_worker(
                             },
                         }
                     } else {
-                        let decoded: Option<mudae_crop.anim.RawFrame> = .None
-                        let src_w: u32 = job.src_w
-                        let src_h: u32 = job.src_h
-                        let kept: Option<Vec<u8>> = raws.clone_pixels(job.source_index)
-                        let had: bool = kept is .Some(_)
-                        match kept {
-                            .Some(px) => { decoded = .Some(mudae_crop.anim.RawFrame { pixels: px, delay_ms: 0u32 }) },
-                            .None => {}
-                        }
-                        if had {
-                        } else if job.anim_kind == 1u8 {
-                            let taken_w: Option<mudae_crop.anim.WebpProducer> = std.mem.replace(mut webp_producer, .None)
-                            match taken_w {
-                                .Some(producer_in) => {
-                                    let producer_in = producer_in
-                                    decoded = try {
-                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
-                                    } catch {
-                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
-                                    }
-                                    src_w = producer_in.width
-                                    src_h = producer_in.height
-                                    webp_producer = .Some(producer_in)
-                                },
-                                .None => {}
-                            }
-                        } else if job.anim_kind == 2u8 {
-                            let taken_a: Option<mudae_crop.anim.ApngProducer> = std.mem.replace(mut apng_producer, .None)
-                            match taken_a {
-                                .Some(producer_in) => {
-                                    let producer_in = producer_in
-                                    decoded = try {
-                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
-                                    } catch {
-                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
-                                    }
-                                    src_w = producer_in.width
-                                    src_h = producer_in.height
-                                    apng_producer = .Some(producer_in)
-                                },
-                                .None => {}
-                            }
-                        } else {
-                            let taken_g: Option<mudae_crop.anim.GifProducer> = std.mem.replace(mut producer, .None)
-                            match taken_g {
-                                .Some(producer_in) => {
-                                    let producer_in = producer_in
-                                    decoded = try {
-                                        mudae_crop.anim.decode_at(mut producer_in, job.source_index)?
-                                    } catch {
-                                        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
-                                    }
-                                    src_w = producer_in.width
-                                    src_h = producer_in.height
-                                    producer = .Some(producer_in)
-                                },
-                                .None => {}
-                            }
-                        }
-                        if !had {
-                            match decoded {
-                                .Some(raw) => {
-                                    raws.insert(job.source_index, raw.pixels.clone())
-                                    raws.evict_around(job.source_index)
-                                },
-                                .None => {}
-                            }
-                        }
-                        match decoded {
+                        match reel.frame(job.source_index) {
                             .Some(raw) => {
                                 if gen_is_current(live_gen, generation) {
                                     let keep: Vec<u8> = if job.want_raw { raw.pixels.clone() } else { [] }
                                     let preview = mudae_crop.import.render_pixels_preview_bordered(
                                         raw.pixels,
-                                        src_w,
-                                        src_h,
+                                        raw.width,
+                                        raw.height,
                                         job.doc,
                                         job.tex_w,
                                         job.tex_h,

@@ -1,0 +1,107 @@
+/// O arquivo animado que o trabalhador da prévia tem aberto, com os quadros
+/// já decodificados. A medida sai sempre junto do quadro: a do card não
+/// serve, porque a prévia do GIF otimizado toca um arquivo de outro tamanho.
+namespace mudae_crop.anim
+
+/// Um quadro inteiro e a medida dele.
+pub struct SizedFrame {
+    pub pixels: Vec<u8>
+    pub width: u32
+    pub height: u32
+}
+
+pub struct FrameReel {
+    priv gif: Option<GifProducer>
+    priv webp: Option<WebpProducer>
+    priv apng: Option<ApngProducer>
+    priv raws: FrameCache
+    priv width: u32
+    priv height: u32
+}
+
+/// Sem arquivo: todo pedido volta `None`.
+pub fn FrameReel.none() -> FrameReel {
+    FrameReel {
+        gif: .None,
+        webp: .None,
+        apng: .None,
+        raws: FrameCache.new(CACHE_CAP_BYTES, std.u32.MAX),
+        width: 0u32,
+        height: 0u32,
+    }
+}
+
+/// `kind`: 1 = WebP, 2 = APNG, outro = GIF.
+pub fn FrameReel.open(kind: u8, move bytes: Vec<u8>) -> FrameReel {
+    let reel = FrameReel.none()
+    if kind == 1u8 {
+        reel.webp = .Some(WebpProducer.new(move bytes))
+    } else if kind == 2u8 {
+        reel.apng = .Some(ApngProducer.new(move bytes))
+    } else {
+        reel.gif = .Some(GifProducer.new(move bytes))
+    }
+    reel
+}
+
+/// O quadro `index` da origem, do cache ou do arquivo.
+pub fn FrameReel.frame(mut reel: FrameReel, index: u32) -> Option<SizedFrame> {
+    match reel.raws.clone_pixels(index) {
+        .Some(pixels) => return .Some(SizedFrame { pixels, width: reel.width, height: reel.height }),
+        .None => {}
+    }
+    let decoded: Option<RawFrame> = .None
+    let taken_g: Option<GifProducer> = std.mem.replace(mut reel.gif, .None)
+    match taken_g {
+        .Some(source) => {
+            let source = source
+            decoded = try {
+                decode_at(mut source, index)?
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+            }
+            reel.width = source.width
+            reel.height = source.height
+            reel.gif = .Some(source)
+        },
+        .None => {}
+    }
+    let taken_w: Option<WebpProducer> = std.mem.replace(mut reel.webp, .None)
+    match taken_w {
+        .Some(source) => {
+            let source = source
+            decoded = try {
+                decode_at(mut source, index)?
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+            }
+            reel.width = source.width
+            reel.height = source.height
+            reel.webp = .Some(source)
+        },
+        .None => {}
+    }
+    let taken_a: Option<ApngProducer> = std.mem.replace(mut reel.apng, .None)
+    match taken_a {
+        .Some(source) => {
+            let source = source
+            decoded = try {
+                decode_at(mut source, index)?
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+            }
+            reel.width = source.width
+            reel.height = source.height
+            reel.apng = .Some(source)
+        },
+        .None => {}
+    }
+    match decoded {
+        .Some(raw) => {
+            reel.raws.insert(index, raw.pixels.clone())
+            reel.raws.evict_around(index)
+            .Some(SizedFrame { pixels: raw.pixels, width: reel.width, height: reel.height })
+        },
+        .None => .None,
+    }
+}

@@ -1,0 +1,29 @@
+/// O quadro que volta do cache traz a medida do próprio arquivo: com a do
+/// card, a prévia do GIF otimizado derrubava o app na segunda volta.
+namespace mudae_crop.anim
+
+test "o quadro repetido volta do cache com a medida do arquivo" {
+    provide { std.sys.SystemFs } {
+        let reel = FrameReel.open(0u8, std.sys.Fs.read("bench/corpus/gif-card-450x700-150f.gif")?)
+        for index in [0u32, 1u32, 0u32, 1u32] {
+            match reel.frame(index) {
+                .Some(got) => {
+                    assert got.width == 450u32
+                    assert got.height == 700u32
+                    assert got.pixels.len() == 450u64 * 700u64 * 4u64
+                },
+                .None => assert false,
+            }
+        }
+        assert reel.raws.frame_count() == 2u64
+    }
+}
+
+test "sem arquivo ou com arquivo quebrado não há quadro" {
+    let empty = FrameReel.none()
+    assert empty.frame(0u32) is .None
+    for kind in [0u8, 1u8, 2u8] {
+        let broken = FrameReel.open(kind, [1u8, 2u8, 3u8])
+        assert broken.frame(0u32) is .None
+    }
+}
