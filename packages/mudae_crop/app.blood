@@ -430,6 +430,9 @@ pub struct Tile {
     pub up_seq: u64
     pub up_applied_seq: u64
     pub up_check_empty: bool
+    /// As linhas do último envio e da última exportação (somem sozinhas).
+    pub sent_row: ResultRow
+    pub saved_row: ResultRow
 }
 
 priv fn fresh_tile(move name: str, generation: u64) -> Tile {
@@ -523,6 +526,8 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         up_seq: 0u64,
         up_applied_seq: 0u64,
         up_check_empty: false,
+        sent_row: ResultRow.new(),
+        saved_row: ResultRow.new(),
     }
 }
 
@@ -8761,6 +8766,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // Tour (issue #87): acordar para abrir sozinho e enquanto o
             // holofote ainda não assentou no alvo.
             let wait_ms: u64 = tour_wait_ms(state, now_poll_ms, wait_ms)
+            let wait_ms: u64 = result_row_wait_ms(state, now_poll_ms, wait_ms)
             // Busca do GIF em andamento (issue #85): o progresso anda sem
             // evento de janela, então a espera encurta.
             let wait_ms: u64 = if opt_any_running(state) && wait_ms > 200u64 { 200u64 } else { wait_ms }
@@ -9111,6 +9117,8 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // debounce da paleta e acerta os textos dos painéis.
             let pal_sync_now_ms = ui.WindowHost.now_ns() / 1000000u64
             state.now_ms = pal_sync_now_ms
+            let on_result: bool = is_result_button(ui.Scene.hovered(w)) || is_result_button(ui.Scene.focused(w))
+            if sync_result_rows(mut state, pal_sync_now_ms, on_result) { ui.Scene.invalidate(mut w) }
             state.wall_ms = (std.sys.Clock.wall().ns / 1000000i64).to_u64()
             // Destaque aberto pelo gesto/botão (sem relógio confiável no
             // `on`): carimba o início da transição aqui e redesenha

@@ -1,0 +1,129 @@
+/// A linha "✓ enviado · link" (e a do arquivo exportado) no rodapé da saída:
+/// some sozinha depois de um tempo e na hora em que uma opção muda, porque o
+/// link já não é o do que está na tela. Ele continua no Histórico.
+namespace mudae_crop.app
+
+/// Quanto tempo a linha fica.
+pub const RESULT_ROW_MS: u64 = 10_000u64
+/// Folga depois que o ponteiro sai dela.
+const RESULT_ROW_GRACE_MS: u64 = 1_500u64
+
+/// As opções com que a saída foi feita.
+@derive(Eq)
+pub struct ResultKey {
+    pub look: OptKey
+    pub gif: bool
+    pub optimize: bool
+    pub privacy: mudae_crop.chest.Privacy
+    pub sensitive: bool
+    pub credit: bool
+    pub same_post: bool
+}
+
+pub struct ResultRow {
+    pub key: Option<ResultKey>
+    /// Zero até a saída terminar.
+    pub until_ms: u64
+    pub gone: bool
+}
+
+pub fn ResultRow.new() -> ResultRow {
+    ResultRow { key: .None, until_ms: 0u64, gone: false }
+}
+
+/// A publicação só interessa ao envio; mexer nela não apaga a exportação.
+priv fn result_key_of(s: State, tile: Tile, sent: bool) -> ResultKey {
+    ResultKey {
+        look: opt_key_of(s, tile),
+        gif: tile_outputs_gif(s, tile),
+        optimize: s.opt.enabled,
+        privacy: if sent { s.upload_privacy } else { .Hidden },
+        sensitive: sent && s.upload_sensitive,
+        credit: sent && s.upload_credit,
+        same_post: sent && s.upload_same_post,
+    }
+}
+
+/// Um passo da linha. `running`: a saída está sendo feita; `ready`: terminou.
+/// Devolve `true` quando a linha acabou de sumir.
+priv fn step_result_row(s: State, tile: Tile, mut row: ResultRow, sent: bool, running: bool, ready: bool, now_ms: u64, held: bool) -> bool {
+    if running {
+        // A chave é a do pedido: mudar uma opção no meio já vence o link.
+        if row.key is .None || row.until_ms != 0u64 || row.gone {
+            row = ResultRow { key: .Some(result_key_of(s, tile, sent)), until_ms: 0u64, gone: false }
+        }
+        return false
+    }
+    if !ready {
+        if row.key is .Some(_) || row.gone { row = ResultRow.new() }
+        return false
+    }
+    if row.gone { return false }
+    let now_key: ResultKey = result_key_of(s, tile, sent)
+    let same: bool = match row.key {
+        .Some(key) => key == now_key,
+        .None => true,
+    }
+    if row.key is .None { row.key = .Some(now_key) }
+    if row.until_ms == 0u64 { row.until_ms = now_ms + RESULT_ROW_MS }
+    // Com o ponteiro nos botões ela espera: o Enviar que volta ao lugar não
+    // pode receber o clique que era do Copiar.
+    if held { row.until_ms = std.num.max<u64>(row.until_ms, now_ms + RESULT_ROW_GRACE_MS) }
+    row.gone = !same || now_ms >= row.until_ms
+    row.gone
+}
+
+/// Anda as linhas de todos os cards. `held`: o ponteiro ou o foco está num
+/// botão delas. Devolve se a tela mudou.
+pub fn sync_result_rows(mut s: State, now_ms: u64, held: bool) -> bool {
+    let changed: bool = false
+    for i in 0..s.tiles.len() {
+        match take_at(mut s, i) {
+            .Some(tile) => {
+                let tile = tile
+                let here: bool = held && i == s.active
+                let sent = std.mem.replace(mut tile.sent_row, ResultRow.new())
+                let up_ready: bool = tile.up_block.state is .Uploaded
+                if step_result_row(s, tile, mut sent, true, upload_is_sending(tile), up_ready, now_ms, here) { changed = true }
+                tile.sent_row = sent
+                let saved = std.mem.replace(mut tile.saved_row, ResultRow.new())
+                if step_result_row(s, tile, mut saved, false, tile.exp_status == 1u8, tile.exp_status == 2u8, now_ms, here) { changed = true }
+                tile.saved_row = saved
+                put_at(mut s, i, move tile)
+            },
+            .None => {}
+        }
+    }
+    changed
+}
+
+/// O laço acorda quando a próxima linha vence.
+pub fn result_row_wait_ms(s: State, now_ms: u64, wait_ms: u64) -> u64 {
+    let wait: u64 = wait_ms
+    for tile in s.tiles.view_of() {
+        for (until, gone) in [(tile.sent_row.until_ms, tile.sent_row.gone), (tile.saved_row.until_ms, tile.saved_row.gone)] {
+            if until != 0u64 && !gone {
+                let left: u64 = if until > now_ms { until - now_ms } else { 1u64 }
+                if left < wait { wait = left }
+            }
+        }
+    }
+    wait
+}
+
+/// Copiar e abrir do envio (0, 1) e da exportação (2, 3).
+pub fn result_button_id(index: u64) -> ui.Id {
+    let foot = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions")
+    let name: str = if index < 2u64 { "tile-upload-done" } else { "tile-export-saved" }
+    let button: str = if index % 2u64 == 0u64 { "$name-copy" } else { "$name-open" }
+    foot.child("$name-row").child("$button-box").child(button)
+}
+
+/// O controle é um botão de uma dessas linhas?
+pub fn is_result_button(id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    for i in 0u64..4u64 {
+        if result_button_id(i) == id { return true }
+    }
+    false
+}

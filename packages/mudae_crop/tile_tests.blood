@@ -117,6 +117,8 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 up_check_empty: false,
 
                 opt: mudae_crop.app.TileOpt.new(),
+                sent_row: mudae_crop.app.ResultRow.new(),
+                saved_row: mudae_crop.app.ResultRow.new(),
             }
         },
     }

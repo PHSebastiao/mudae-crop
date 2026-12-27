@@ -173,3 +173,76 @@ test "bloco pronto desenha Enviar, sensível e privacidade oculta" {
     let upload_id = ui.key("root").child("root-body").child("stage-all").child("stage").child("output-panel").child("output-footer").child("tile-export-actions")
     assert ui.Scene.rect_of(w, upload_id.child("tile-upload-row").child("tile-upload-btn-box").child("tile-upload-btn")) is .Some(_)
 }
+
+priv fn sent_state() -> mudae_crop.app.State {
+    let (s, gen) = ready_state()
+    mark_sending(mut s)
+    assert !mudae_crop.app.sync_result_rows(mut s, 1_000u64, false)
+    assert mudae_crop.app.apply_upload_outcome(mut s, upload_outcome(gen, 1u64, true, .None))
+    assert !mudae_crop.app.sync_result_rows(mut s, 2_000u64, false)
+    s
+}
+
+test "a linha do link some no prazo e espera o ponteiro sair dela" {
+    let s = sent_state()
+    assert mudae_crop.app.result_row_wait_ms(s, 2_000u64, 60_000u64) == mudae_crop.app.RESULT_ROW_MS
+    assert !mudae_crop.app.sync_result_rows(mut s, 11_999u64, false)
+    assert !mudae_crop.app.sync_result_rows(mut s, 12_000u64, true)
+    assert !mudae_crop.app.sync_result_rows(mut s, 13_000u64, false)
+    assert mudae_crop.app.sync_result_rows(mut s, 13_500u64, false)
+    assert s.tiles[0u64].sent_row.gone
+    assert !mudae_crop.app.sync_result_rows(mut s, 14_000u64, false)
+    assert mudae_crop.app.result_row_wait_ms(s, 14_000u64, 60_000u64) == 60_000u64
+    // O link continua valendo para o Copiar links da prancheta.
+    assert mudae_crop.app.board_links(s).len() == 1u64
+}
+
+test "mudar uma opção apaga a linha do link na hora, e enviar de novo a traz" {
+    for change in 0u8..3u8 {
+        let s = sent_state()
+        if change == 0u8 {
+            s.tiles[0u64].doc.out = .Card { scale: 1u8 }
+        } else if change == 1u8 {
+            send(mut s, .OptToggle)
+        } else {
+            send(mut s, .UploadSensitiveToggle)
+        }
+        assert mudae_crop.app.sync_result_rows(mut s, 2_001u64, true)
+        assert s.tiles[0u64].sent_row.gone
+        send(mut s, .UploadSend)
+        assert !mudae_crop.app.sync_result_rows(mut s, 2_100u64, false)
+        assert !s.tiles[0u64].sent_row.gone
+    }
+}
+
+test "a linha do arquivo exportado segue a mesma regra, sem ligar para a publicação" {
+    let (s, _) = ready_state()
+    s.tiles[0u64].exp_status = 2u8
+    assert !mudae_crop.app.sync_result_rows(mut s, 1_000u64, false)
+    send(mut s, .UploadSensitiveToggle)
+    assert !mudae_crop.app.sync_result_rows(mut s, 1_100u64, false)
+    s.tiles[0u64].doc.border.width += 1u32
+    assert mudae_crop.app.sync_result_rows(mut s, 1_200u64, false)
+    assert s.tiles[0u64].saved_row.gone
+}
+
+test "a tela troca a linha do link pelo Enviar quando ela vence" {
+    let s = sent_state()
+    s.tiles[0u64].exp_status = 2u8
+    let w = ui.Scene.open<mudae_crop.app.Msg>(64u64, 1200.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    for i in 0u64..4u64 {
+        assert ui.Scene.rect_of(w, mudae_crop.app.result_button_id(i)) is .Some(_)
+    }
+    assert !decl_text(w)?.contains("Enviar e copiar link")
+    s.tiles[0u64].doc.border.width += 1u32
+    assert mudae_crop.app.sync_result_rows(mut s, 2_001u64, false)
+    ui.Scene.invalidate(mut w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, mudae_crop.app.draw)
+    for i in 0u64..2u64 {
+        assert ui.Scene.rect_of(w, mudae_crop.app.result_button_id(i)) is .None
+    }
+    assert decl_text(w)?.contains("Enviar e copiar link")
+}

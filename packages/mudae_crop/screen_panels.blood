@@ -837,7 +837,7 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
         v.row("tile-export-row", ui.Box { w: .Fixed { pt: meta_w }, h: .Fixed { pt: main_h }, align: .Center }) { mut v =>
             action_button(mut v, "tile-export-btn", .Download, export_label, if busy { "" } else { estimate }, meta_w, main_h, .Primary, .ExportPng)
         }
-        if tile.exp_status == 2u8 {
+        if tile.exp_status == 2u8 && !tile.saved_row.gone {
             // O caminho inteiro já saiu no aviso e fica no histórico.
             draw_result_row(mut v, "tile-export-saved", "✓ ${file_name_of(tile.exp_path.clone())}", s.i18n.text(.ExportCopyPathTitle), .ExportCopyPath, .Folder, s.i18n.text(.HistoryReveal), .ExportReveal, meta_w)
         }
@@ -865,7 +865,9 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
                 .None => {}
             }
         }
-        match tile.up_block.state {
+        // Vencida a linha do link, o Enviar volta ao lugar.
+        let send_state = if tile.up_block.state is .Uploaded && tile.sent_row.gone { mudae_crop.chest.UploadState.Queued } else { tile.up_block.state }
+        match send_state {
             .Queued | .Cancelled | .Failed => {
                 let send_label = if tile.up_block.state is .Failed && tile.up_block.retry_after > 0u64 {
                     s.i18n.render(
