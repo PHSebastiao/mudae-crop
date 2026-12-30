@@ -1,0 +1,59 @@
+/// Testes do comando `$ai`: um por personagem, vários links juntos.
+namespace mudae_crop.core.tests
+
+priv fn named(character: str, link: str) -> mudae_crop.core.NamedLink {
+    mudae_crop.core.NamedLink { character: character.clone(), link: link.clone() }
+}
+
+test "comando de uma imagem, e o link puro quando não há nome" {
+    assert mudae_crop.core.ai_command("Rem", "https://x/1.png") == "$$ai Rem $$ https://x/1.png"
+    assert mudae_crop.core.ai_command("  Rem ", "https://x/1.png") == "$$ai Rem $$ https://x/1.png"
+    assert mudae_crop.core.ai_command("", "https://x/1.png") == "https://x/1.png"
+    assert mudae_crop.core.ai_command("Rem", "") == ""
+}
+
+test "o mesmo personagem vai num comando só; sem nome fica por último" {
+    let all = mudae_crop.core.ai_commands([
+        named("", "https://x/0.png"),
+        named("Rem", "https://x/1.png"),
+        named("Emilia", "https://x/2.png"),
+        named("rem ", "https://x/3.png"),
+        named("", "https://x/4.png"),
+    ])
+    assert all.len() == 3u64
+    assert all[0u64].text == "$$ai Rem $$ https://x/1.png $$ https://x/3.png" && all[0u64].links == 2u64
+    assert all[1u64].text == "$$ai Emilia $$ https://x/2.png"
+    assert all[2u64].text == "https://x/0.png$$https://x/4.png" && all[2u64].character == ""
+    assert mudae_crop.core.ai_commands([]).is_empty()
+}
+
+test "links demais para uma mensagem viram mais de um comando, sem perder nenhum" {
+    let items: Vec<mudae_crop.core.NamedLink> = []
+    for i in 0..90 { items.push(named("Rem", "https://cdn.imgchest.com/files/0123456789ab$i.png")) }
+    let all = mudae_crop.core.ai_commands(items.view_of())
+    assert all.len() > 1u64
+    let total: u64 = 0u64
+    for one in all.view_of() {
+        assert one.text.len() <= mudae_crop.core.COMMAND_MAX_BYTES
+        assert one.text.starts_with("$$ai Rem $$ https://")
+        total += one.links
+    }
+    assert total == 90u64
+}
+
+test "o nome perde o que quebraria o comando" {
+    assert mudae_crop.core.typed_character(" Rem$$ \n(Re) ") == "Rem (Re) "
+    assert mudae_crop.core.clean_character(" Rem$$ (Re) ") == "Rem (Re)"
+    let long: str = ""
+    for _i in 0..150 { long.push("é") }
+    let cut: str = mudae_crop.core.clean_character(long)
+    assert cut.len() == 200u64
+}
+
+test "a comparação ignora caixa e acento" {
+    assert mudae_crop.core.fold_text("Órfã ÇEDILHA Ñ") == "orfa cedilha n"
+    assert mudae_crop.core.fold_text("РЕМ") == "рем"
+    assert mudae_crop.core.fold_text("レム") == "レム"
+    assert mudae_crop.core.same_character("Pokémon", "pokemon ")
+    assert !mudae_crop.core.same_character("Rem", "Ram")
+}

@@ -337,9 +337,20 @@ pub fn draw_history_panel(s: State, mut v: ui.View<Msg>) {
                 v.text("history-empty", s.i18n.text(.ExportHistoryNone), meta_style)
             }
         } else {
-            let list_h: f32 = std.num.min<f32>(items.len().to_f32() * 68.0 - 4.0, 416.0)
+            let search_style = field_box_style(mut v)
+            v.field(
+                "history-search",
+                s.i18n.text(.HistorySearchLabel),
+                s.history_query.clone(),
+                ui.FieldSpec { w: .Fixed { pt: inner }, h: .Fixed { pt: 32.0 }, style: search_style },
+                |move text: str| -> Msg { .HistorySearch(text) },
+            )
+            let found: Vec<u64> = history_matches(s)
+            // A altura é a da lista inteira: buscar não faz o painel pular.
+            let list_h: f32 = std.num.min<f32>(items.len().to_f32() * 68.0 - 4.0, 380.0)
             v.scroll("history-list", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: list_h }, align: .Start, gap: 4.0 }) { mut v =>
-                for i in 0..items.len() {
+                if found.is_empty() { v.text("history-none", s.i18n.text(.HistorySearchNone), meta_style) }
+                for i in found.view_of() {
                     draw_history_row(s, items[i], i, inner - 10.0, mut v)
                 }
             }

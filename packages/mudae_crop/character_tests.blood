@@ -1,0 +1,107 @@
+/// O personagem do card: campo, sugestões, comandos copiados e busca.
+namespace mudae_crop.character_tests
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+/// Três cards; `sent` marca quais já subiram.
+priv fn three(sent: [bool; 3]) -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    let _ = mudae_crop.app.begin_import_paths(mut s, ["/a.png", "/b.png", "/c.png"], .Append)
+    for i in 0u64..3u64 {
+        if sent[i] {
+            s.tiles[i].up_block.state = .Uploaded
+            s.tiles[i].up_block.images = [mudae_crop.chest.UploadedImage { image_id: "$i", link: "https://x/$i.png" }]
+        }
+    }
+    s.active = 0u64
+    s
+}
+
+test "o nome vale só para o card ativo, vira o título e o Enter passa ao próximo" {
+    let s = three([false, false, false])
+    assert mudae_crop.app.tile_title(s.tiles[0u64]) == s.tiles[0u64].name
+    send(mut s, .CharacterChanged("Rem$$"))
+    assert s.tiles[0u64].character == "Rem" && s.tiles[1u64].character == ""
+    assert mudae_crop.app.tile_title(s.tiles[0u64]) == "Rem"
+    send(mut s, .CharacterNext)
+    assert s.active == 1u64
+    send(mut s, .CharacterChanged("Ram"))
+    assert s.tiles[0u64].character == "Rem" && s.tiles[1u64].character == "Ram"
+}
+
+test "usar em todos só aparece quando muda algum card" {
+    let s = three([false, false, false])
+    assert !mudae_crop.app.character_all_offered(s)
+    send(mut s, .CharacterChanged("Rem"))
+    assert mudae_crop.app.character_all_offered(s)
+    send(mut s, .CharacterForAll)
+    assert s.tiles[2u64].character == "Rem"
+    assert !mudae_crop.app.character_all_offered(s)
+}
+
+test "sugestões: prancheta antes do histórico, sem repetir, seguindo o que se digita" {
+    let s = three([false, false, false])
+    for name in ["Emilia", "Rem", "Ram", "rem"] {
+        mudae_crop.app.record_upload_history(mut s, "x", "https://x/$name.png", "P", "")
+        mudae_crop.core.OutputHistory.name_top(mut s.out_history, name)
+    }
+    s.tiles[1u64].character = "Beatrice"
+    let all = mudae_crop.app.character_suggestions(s)
+    assert all.len() == 3u64
+    assert all[0u64] == "Beatrice" && all[1u64] == "rem" && all[2u64] == "Ram"
+    send(mut s, .CharacterChanged("em"))
+    let some = mudae_crop.app.character_suggestions(s)
+    assert some.len() == 2u64 && some[0u64] == "rem" && some[1u64] == "Emilia"
+    send(mut s, .CharacterPicked("Emilia"))
+    assert s.tiles[0u64].character == "Emilia"
+    assert mudae_crop.app.character_suggestions(s).is_empty()
+}
+
+test "copiar: um comando por clique, na ordem, e volta ao primeiro" {
+    let s = three([true, true, true])
+    s.tiles[0u64].character = "Rem"
+    s.tiles[1u64].character = "Emilia"
+    s.tiles[2u64].character = "rem"
+    send(mut s, .UploadCopyLink)
+    assert s.history_copy_link == "$$ai Rem $$ https://x/0.png"
+    assert mudae_crop.app.copy_all_label(s, mudae_crop.app.board_commands(s).view_of()) == "Copiar comando 1/2 · Rem"
+    send(mut s, .CopyBoardLinks)
+    assert s.history_copy_link == "$$ai Rem $$ https://x/0.png $$ https://x/2.png"
+    assert mudae_crop.app.copied_words(s, s.history_copy_link) == "Comando de Rem copiado · imagens: 2"
+    assert mudae_crop.app.copy_all_label(s, mudae_crop.app.board_commands(s).view_of()) == "Copiar comando 2/2 · Emilia"
+    send(mut s, .CopyBoardLinks)
+    assert s.history_copy_link == "$$ai Emilia $$ https://x/1.png"
+    send(mut s, .CopyBoardLinks)
+    assert s.history_copy_link.starts_with("$$ai Rem")
+}
+
+test "abrir continua usando o link puro" {
+    let s = three([true, false, false])
+    s.tiles[0u64].character = "Rem"
+    send(mut s, .UploadOpenLink)
+    assert s.history_open_link == "https://x/0.png"
+}
+
+test "histórico: busca sem acento, pelo nome ou arquivo, e copia o comando" {
+    let s = mudae_crop.app.State.new(.PtBr)
+    mudae_crop.app.record_upload_history(mut s, "praia.png", "https://x/1.png", "P", "")
+    mudae_crop.core.OutputHistory.name_top(mut s.out_history, "Pokémon")
+    mudae_crop.app.record_upload_history(mut s, "foto.png", "https://x/2.png", "P", "")
+    assert mudae_crop.app.history_matches(s).len() == 2u64
+    send(mut s, .HistorySearch("pokemon"))
+    let hit = mudae_crop.app.history_matches(s)
+    assert hit.len() == 1u64 && hit[0u64] == 1u64
+    send(mut s, .HistoryCopy(hit[0u64]))
+    assert s.history_copy_link == "$$ai Pokémon $$ https://x/1.png"
+    send(mut s, .HistorySearch("FOTO"))
+    assert mudae_crop.app.history_matches(s)[0u64] == 0u64
+    send(mut s, .HistorySearch("zzz"))
+    assert mudae_crop.app.history_matches(s).is_empty()
+    let back = mudae_crop.core.parse_output_history(mudae_crop.core.encode_output_history(s.out_history.clone()))
+    assert back == s.out_history
+    // Reabrir começa sem busca.
+    send(mut s, .OpenHistory)
+    assert s.history_query == ""
+}

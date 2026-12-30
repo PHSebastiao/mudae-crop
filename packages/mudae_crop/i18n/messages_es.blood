@@ -799,5 +799,15 @@ priv fn es(key: Key) -> str {
         .UploadCopyAll => "Copiar {count} enlaces",
         .ShortcutsDragCardKey => "Botón central",
         .ShortcutsDragCard => "Arrastrar el bloque a otro lugar",
+        // --- personagem e comando $ai ---
+        .CharacterLabel => "Personaje",
+        .CharacterUseAll => "Usar este nombre en todas las tarjetas",
+        .CharacterNone => "sin nombre",
+        .CommandCopied => "Comando de {name} copiado · imágenes: {count}",
+        .CommandCopy => "Copiar comando · {count} enlaces",
+        .CommandCopyTurn => "Copiar comando {index}/{count} · {name}",
+        .HistoryCopyCommand => "Copiar comando $$ai",
+        .HistorySearchLabel => "Buscar por personaje o archivo",
+        .HistorySearchNone => "No se encontró nada.",
     }
 }

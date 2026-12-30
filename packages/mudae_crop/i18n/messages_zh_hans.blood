@@ -799,5 +799,15 @@ priv fn zh_hans(key: Key) -> str {
         .UploadCopyAll => "复制 {count} 个链接",
         .ShortcutsDragCardKey => "鼠标中键",
         .ShortcutsDragCard => "拖动磁贴调整顺序",
+        // --- personagem e comando $ai ---
+        .CharacterLabel => "角色",
+        .CharacterUseAll => "所有卡片都用这个名字",
+        .CharacterNone => "未命名",
+        .CommandCopied => "已复制 {name} 的命令 · {count} 张图片",
+        .CommandCopy => "复制命令 · {count} 个链接",
+        .CommandCopyTurn => "复制命令 {index}/{count} · {name}",
+        .HistoryCopyCommand => "复制 $$ai 命令",
+        .HistorySearchLabel => "按角色或文件搜索",
+        .HistorySearchNone => "未找到任何内容。",
     }
 }

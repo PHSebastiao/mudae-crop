@@ -89,14 +89,16 @@ priv fn draw_history_row(s: State, item: mudae_crop.core.OutputItem, index: u64,
     let when: str = history_when(s, item.at_ms)
     let third: str = if when.len() > 0u64 { "$facts · $when" } else { facts }
     let open_name: str = if has_link { s.i18n.text(.HistoryOpenLink) } else { s.i18n.text(.HistoryReveal) }
-    let copy_name: str = if has_link { s.i18n.text(.HistoryCopyLink) } else { s.i18n.text(.ExportCopyPathTitle) }
+    let named: bool = item.character.len() > 0u64
+    let shown_title: str = if named { item.character.clone() } else { item.title.clone() }
+    let copy_name: str = if has_link && named { s.i18n.text(.HistoryCopyCommand) } else if has_link { s.i18n.text(.HistoryCopyLink) } else { s.i18n.text(.ExportCopyPathTitle) }
     let main_style = tone_style(mut v, .Ghost, .Left, 0.0, 0.0, true)
-    let line1: str = fit_words(mut v, item.title, mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, words_w)
+    let line1: str = fit_words(mut v, shown_title, mudae_crop.theme.FONT_BODY, ui.FACE_REGULAR, words_w)
     let line2: str = if has_link { fit_words(mut v, short_link(item.link), mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, words_w) } else { fit_path(mut v, item.path, mudae_crop.theme.FONT_LABEL, words_w) }
     let line3: str = fit_words(mut v, third, mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, words_w)
     v.row("history-row-$index", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: HISTORY_ROW_H }, align: .Center, gap: 0.0 }) { mut v =>
         v.stack("history-main-$index", ui.Box { w: .Fixed { pt: main_w }, h: .Fixed { pt: HISTORY_ROW_H } }) { mut v =>
-            v.button_box("history-item-$index", "$open_name: ${item.title}", .Fixed { pt: main_w }, .Fixed { pt: HISTORY_ROW_H }, main_style, if has_link { Msg.HistoryOpen(index) } else { Msg.HistoryReveal(index) })
+            v.button_box("history-item-$index", "$open_name: $shown_title", .Fixed { pt: main_w }, .Fixed { pt: HISTORY_ROW_H }, main_style, if has_link { Msg.HistoryOpen(index) } else { Msg.HistoryReveal(index) })
             v.row("history-face-$index", ui.Box { w: .Fixed { pt: main_w }, h: .Fixed { pt: HISTORY_ROW_H }, align: .Center, gap: 10.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 draw_history_thumb(s, item, "history-thumb-$index", mut v)
                 v.col("history-words-$index", ui.Box { w: .Fixed { pt: words_w }, h: .Hug, align: .Start, gap: 2.0 }) { mut v =>

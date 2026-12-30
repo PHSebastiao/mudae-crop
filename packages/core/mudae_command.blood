@@ -1,0 +1,123 @@
+/// O comando do Mudae que põe imagens num personagem:
+/// `$ai Nome $ link $ link…` (`$addimg` por extenso; vários links do mesmo
+/// personagem vão separados por `$`, wiki do Mudae, List of Commands).
+namespace mudae_crop.core
+
+/// O Discord recusa mensagem acima de 2000 caracteres; a folga cobre acentos.
+pub const COMMAND_MAX_BYTES: u64 = 1900u64
+/// Nenhum nome do Mudae chega perto disto.
+pub const CHARACTER_MAX_CHARS: u64 = 100u64
+
+/// Uma saída já enviada e o personagem dela (vazio: sem nome).
+@derive(Eq, Show)
+pub struct NamedLink {
+    pub character: str
+    pub link: str
+}
+
+/// O comando de um personagem e quantas imagens ele leva.
+@derive(Eq, Show)
+pub struct AiCommand {
+    pub character: str
+    pub text: str
+    pub links: u64
+}
+
+/// O nome como o comando aceita: sem `$` (que separa as partes) nem quebra
+/// de linha. Espaço no fim fica, para dar para digitar o próximo.
+pub fn typed_character(raw: str) -> str {
+    let out: str = ""
+    let kept: u64 = 0u64
+    for ch in raw.chars() {
+        if kept >= CHARACTER_MAX_CHARS { break }
+        if ch < 32u32 || ch == '$' { continue }
+        if ch == 32u32 && kept == 0u64 { continue }
+        out.push(std.text.from_scalar(ch))
+        kept += 1u64
+    }
+    out
+}
+
+/// O nome pronto para comparar e copiar.
+pub fn clean_character(raw: str) -> str {
+    let typed: str = typed_character(raw)
+    let out: str = typed.trim().clone()
+    out
+}
+
+/// Minúsculas e sem os acentos do latim, para a busca e para "Rem" e "rem"
+/// serem o mesmo personagem.
+pub fn fold_text(raw: str) -> str {
+    let out: str = ""
+    for ch in raw.chars() {
+        let c: u32 = if (ch >= 65u32 && ch <= 90u32) || (ch >= 0xC0u32 && ch <= 0xDEu32 && ch != 0xD7u32) || (ch >= 0x410u32 && ch <= 0x42Fu32) { ch + 32u32 } else { ch }
+        let plain: u32 = if c >= 0xE0u32 && c <= 0xE5u32 { 97u32 }
+            else if c == 0xE7u32 { 99u32 }
+            else if c >= 0xE8u32 && c <= 0xEBu32 { 101u32 }
+            else if c >= 0xECu32 && c <= 0xEFu32 { 105u32 }
+            else if c == 0xF1u32 { 110u32 }
+            else if c >= 0xF2u32 && c <= 0xF6u32 { 111u32 }
+            else if c >= 0xF9u32 && c <= 0xFCu32 { 117u32 }
+            else { c }
+        out.push(std.text.from_scalar(plain))
+    }
+    out
+}
+
+pub fn same_character(a: str, b: str) -> bool {
+    fold_text(clean_character(a)) == fold_text(clean_character(b))
+}
+
+/// Um comando por personagem, na ordem em que aparecem. Quem não tem nome vai
+/// no fim, só com os links unidos por `$`, como sempre foi. Um personagem com
+/// links demais para uma mensagem do Discord vira mais de um comando.
+pub fn ai_commands(items: [NamedLink]) -> Vec<AiCommand> {
+    let names: Vec<str> = []
+    let unnamed: bool = false
+    for item in items {
+        let name: str = clean_character(item.character)
+        if name.len() == 0u64 { unnamed = true; continue }
+        let known: bool = false
+        for have in names.view_of() { if same_character(have, name) { known = true } }
+        if !known { names.push(name) }
+    }
+    if unnamed { names.push("") }
+    let out: Vec<AiCommand> = []
+    for name in names.view_of() {
+        let links: Vec<str> = []
+        for item in items {
+            if item.link.len() > 0u64 && same_character(item.character, name) { links.push(item.link.clone()) }
+        }
+        push_commands(mut out, name, links.view_of())
+    }
+    out
+}
+
+priv fn push_commands(mut out: Vec<AiCommand>, name: str, links: [str]) {
+    let text: str = ""
+    let count: u64 = 0u64
+    for link in links {
+        let named: bool = name.len() > 0u64
+        if named && count > 0u64 && text.len() + link.len() + 3u64 > COMMAND_MAX_BYTES {
+            out.push(AiCommand { character: name.clone(), text, links: count })
+            text = ""
+            count = 0u64
+        }
+        if named {
+            if count == 0u64 { text = "$$ai $name" }
+            text.push(" $$ ")
+        } else if count > 0u64 {
+            text.push("$$")
+        }
+        text.push(link)
+        count += 1u64
+    }
+    if count > 0u64 { out.push(AiCommand { character: name.clone(), text, links: count }) }
+}
+
+/// O texto a copiar de uma saída só: o comando, ou o link puro sem nome.
+pub fn ai_command(character: str, link: str) -> str {
+    if link.len() == 0u64 { return "" }
+    let all = ai_commands([NamedLink { character: character.clone(), link: link.clone() }])
+    if all.is_empty() { "" } else { all[0u64].text.clone() }
+}

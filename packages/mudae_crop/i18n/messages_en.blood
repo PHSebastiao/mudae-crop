@@ -799,5 +799,15 @@ priv fn en(key: Key) -> str {
         .UploadCopyAll => "Copy {count} links",
         .ShortcutsDragCardKey => "Middle button",
         .ShortcutsDragCard => "Drag the Tile to another place",
+        // --- personagem e comando $ai ---
+        .CharacterLabel => "Character",
+        .CharacterUseAll => "Use this name on every Tile",
+        .CharacterNone => "no name",
+        .CommandCopied => "Command for {name} copied · images: {count}",
+        .CommandCopy => "Copy command · {count} links",
+        .CommandCopyTurn => "Copy command {index}/{count} · {name}",
+        .HistoryCopyCommand => "Copy $$ai command",
+        .HistorySearchLabel => "Search by character or file",
+        .HistorySearchNone => "Nothing found.",
     }
 }

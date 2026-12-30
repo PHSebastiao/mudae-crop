@@ -799,5 +799,15 @@ priv fn pt_br(key: Key) -> str {
         .UploadCopyAll => "Copiar {count} links",
         .ShortcutsDragCardKey => "Botão do meio",
         .ShortcutsDragCard => "Arrastar o card para outro lugar",
+        // --- personagem e comando $ai ---
+        .CharacterLabel => "Personagem",
+        .CharacterUseAll => "Usar este nome em todos os cards",
+        .CharacterNone => "sem nome",
+        .CommandCopied => "Comando de {name} copiado · imagens: {count}",
+        .CommandCopy => "Copiar comando · {count} links",
+        .CommandCopyTurn => "Copiar comando {index}/{count} · {name}",
+        .HistoryCopyCommand => "Copiar comando $$ai",
+        .HistorySearchLabel => "Buscar por personagem ou arquivo",
+        .HistorySearchNone => "Nada encontrado.",
     }
 }

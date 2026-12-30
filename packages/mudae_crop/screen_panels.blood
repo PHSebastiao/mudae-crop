@@ -897,7 +897,7 @@ priv fn draw_output_actions(s: State, tile: Tile, meta_w: f32, mut v: ui.View<Ms
             .Uploaded => {
                 let badge_word = s.i18n.text(.BoardBadgeUploaded)
                 let link_text = if tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
-                draw_result_row(mut v, "tile-upload-done", "✓ $badge_word · ${file_name_of(link_text)}", s.i18n.text(.HistoryCopyLink), .UploadCopyLink, .Expand, s.i18n.text(.HistoryOpenLink), .UploadOpenLink, meta_w)
+                draw_result_row(mut v, "tile-upload-done", "✓ $badge_word · ${file_name_of(link_text)}", if mudae_crop.core.clean_character(tile.character).len() > 0u64 { s.i18n.text(.HistoryCopyCommand) } else { s.i18n.text(.HistoryCopyLink) }, .UploadCopyLink, .Expand, s.i18n.text(.HistoryOpenLink), .UploadOpenLink, meta_w)
             },
             .Unconfirmed => {
                 if tile.up_block.post_id.len() > 0u64 {
@@ -976,9 +976,11 @@ priv fn draw_batch_actions(s: State, meta_w: f32, small_style: ui.StyleId, meta_
                 if !output_compact(s) {
                     switch_row(mut v, "tile-upload-all-mode-row", "tile-upload-all-mode", s.i18n.text(.SendAllOnePost), s.sendall_one_post, true, meta_w, .UploadAllModeToggle)
                 }
-                let links: u64 = board_links(s).len()
+                let commands = board_commands(s)
+                let links: u64 = 0u64
+                for one in commands.view_of() { links += one.links }
                 if links >= 2u64 {
-                    let copy_label = s.i18n.render(mudae_crop.i18n.TextRef.new(.UploadCopyAll).uint("count", links))
+                    let copy_label: str = copy_all_label(s, commands.view_of())
                     action_button(mut v, "tile-upload-copy-all", .Copy, copy_label, "", meta_w, 30.0, .Ghost, .CopyBoardLinks)
                 }
             }
@@ -1004,12 +1006,17 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
             match active_tile(s) {
                 .Some(tile) => {
                     if live {
+                        draw_character(s, tile, inner_w, mut v)
                         let gif_ok = gif_export_ok(tile)
                         let eff_gif: bool = s.export_format is .Gif && gif_ok
                         let track = segment_track(mut v)
-                        v.row("output-format-row", ui.Box { w: .Fixed { pt: inner_w }, h: .Fixed { pt: if compact { 30.0 } else { 36.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
-                            segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
-                            segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
+                        let format_w: f32 = if compact { 100.0 } else { inner_w }
+                        v.row("output-top", ui.Box { w: .Fixed { pt: inner_w }, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.row("output-format-row", ui.Box { w: .Fixed { pt: format_w }, h: .Fixed { pt: if compact { 30.0 } else { 36.0 } }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 2.0), style: track }) { mut v =>
+                                segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
+                                segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
+                            }
+                            if compact { draw_character_field(s, tile, inner_w - format_w - 8.0, true, mut v) }
                         }
                         draw_export_section(s, tile, inner_w, mut v)
                     } else {

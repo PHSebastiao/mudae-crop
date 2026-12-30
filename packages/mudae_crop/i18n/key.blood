@@ -803,6 +803,16 @@ pub enum Key {
     UploadCopyAll,
     ShortcutsDragCardKey,
     ShortcutsDragCard,
+    // --- personagem e comando $ai ---
+    CharacterLabel,
+    CharacterUseAll,
+    CharacterNone,
+    CommandCopied,
+    CommandCopy,
+    CommandCopyTurn,
+    HistoryCopyCommand,
+    HistorySearchLabel,
+    HistorySearchNone,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1605,5 +1615,15 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.UploadCopyAll)
     keys.push(Key.ShortcutsDragCardKey)
     keys.push(Key.ShortcutsDragCard)
+    // --- personagem e comando $ai ---
+    keys.push(Key.CharacterLabel)
+    keys.push(Key.CharacterUseAll)
+    keys.push(Key.CharacterNone)
+    keys.push(Key.CommandCopied)
+    keys.push(Key.CommandCopy)
+    keys.push(Key.CommandCopyTurn)
+    keys.push(Key.HistoryCopyCommand)
+    keys.push(Key.HistorySearchLabel)
+    keys.push(Key.HistorySearchNone)
     keys
 }

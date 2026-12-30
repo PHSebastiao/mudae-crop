@@ -169,6 +169,13 @@ pub enum Msg {
     ExportCopyPath
     ExportReveal
     CopyBoardLinks
+    /// O personagem do card ativo (digitado, escolhido, em todos) e o Enter
+    /// que passa ao próximo card.
+    CharacterChanged(str)
+    CharacterPicked(str)
+    CharacterForAll
+    CharacterNext
+    HistorySearch(str)
     HistoryCopy(u64)
     HistoryOpen(u64)
     HistoryReveal(u64)
@@ -306,6 +313,8 @@ pub const ANIM_IN_FLIGHT: u32 = 3u32
 /// prévia renderizada com suas três texturas rotativas.
 pub struct Tile {
     pub name: str
+    /// Personagem do Mudae a quem a imagem vai; vazio enquanto não há um.
+    pub character: str
     pub phase: TilePhase
     pub generation: u64
     /// Identidade na prancheta e no depósito do histórico: os dois nascem
@@ -438,6 +447,7 @@ pub struct Tile {
 priv fn fresh_tile(move name: str, generation: u64) -> Tile {
     Tile {
         name,
+        character: "",
         phase: .Importing,
         generation,
         id: generation,
@@ -766,6 +776,9 @@ pub struct State {
     pub zone_offset_s: i64
     pub history_open: bool
     pub history_clear_confirm: bool
+    pub history_query: str
+    /// O próximo comando do botão de copiar.
+    pub command_at: u64
     pub history_copy_link: str
     pub history_open_link: str
     pub history_reveal_path: str
@@ -926,6 +939,8 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         zone_offset_s: 0i64,
         history_open: false,
         history_clear_confirm: false,
+        history_query: "",
+        command_at: 0u64,
         history_copy_link: "",
         history_open_link: "",
         history_reveal_path: "",
@@ -1363,7 +1378,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.history_clear_confirm = false
         },
         .UploadCopyLink => {
-            s.history_copy_link = active_link(s)
+            s.history_copy_link = active_command(s)
         },
         .UploadOpenLink => {
             s.history_open_link = active_link(s)
@@ -1374,7 +1389,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ExportReveal => {
             s.history_reveal_path = active_export(s)
         },
-        .CopyBoardLinks => copy_board_links(mut s),
+        .CopyBoardLinks => copy_board_command(mut s),
+        .CharacterChanged(text) => set_character(mut s, text),
+        .CharacterPicked(name) => set_character(mut s, name),
+        .CharacterForAll => character_for_all(mut s),
+        .CharacterNext => activate_tile(mut s, mudae_crop.board.cycle_active(s.active, s.tiles.len(), 1i64)),
+        .HistorySearch(text) => s.history_query = text,
         .HistoryCopy(index) => history_copy_at(mut s, index),
         .HistoryOpen(index) => history_open_at(mut s, index),
         .HistoryReveal(index) => history_reveal_at(mut s, index),
@@ -8092,7 +8112,7 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                         if outcome.images.len() > 0u64 {
                             record_tile_upload(mut s, tile, outcome.images[0u64].link.clone(), outcome.post_id.clone())
                             if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
-                                s.upload_copy_link = outcome.images[0u64].link.clone()
+                                s.upload_copy_link = mudae_crop.core.ai_command(tile.character, outcome.images[0u64].link)
                             }
                         }
                     } else if outcome.error is .None {
@@ -8106,7 +8126,7 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                         if outcome.images.len() > 0u64 {
                             record_tile_upload(mut s, tile, outcome.images[0u64].link.clone(), outcome.post_id.clone())
                             if mudae_crop.chest.SendAllBatch.index_of_generation(s.sendall.clone(), outcome.generation) is .None {
-                                s.upload_copy_link = outcome.images[0u64].link.clone()
+                                s.upload_copy_link = mudae_crop.core.ai_command(tile.character, outcome.images[0u64].link)
                             }
                         }
                     } else {
@@ -8119,11 +8139,12 @@ pub fn apply_upload_outcome(mut s: State, move outcome: UploadOutcome) -> bool {
                     }
                 }
             }
+            // O card volta antes de o lote fechar: o comando do lote lê o nome.
+            put_at(mut s, idx, move tile)
             if same {
                 sync_sendall_outcome(mut s, outcome.generation, outcome.ok, outcome.post_id.clone(), outcome.images.clone(), outcome.described, outcome.demoted, outcome.error)
                 let _ = finish_sendall_if_done(mut s)
             }
-            put_at(mut s, idx, move tile)
             s.queue.finish(outcome.generation)
             same
         },
@@ -8207,8 +8228,8 @@ pub fn cancel_sendall(mut s: State) {
     mudae_crop.chest.SendAllBatch.cancel(mut s.sendall)
 }
 
-/// Se o lote terminou, copia os links unidos por `$` (na ordem da
-/// prancheta) ao fim e encerra o pedido. Devolve se concluiu.
+/// Se o lote terminou, copia o primeiro comando `$ai` (ou os links unidos
+/// por `$`, sem personagem) ao fim e encerra o pedido. Devolve se concluiu.
 pub fn finish_sendall_if_done(mut s: State) -> bool {
     if !s.sendall_requested {
         return false
@@ -8216,7 +8237,7 @@ pub fn finish_sendall_if_done(mut s: State) -> bool {
     if !mudae_crop.chest.SendAllBatch.is_finished(s.sendall.clone()) {
         return false
     }
-    let joined: str = mudae_crop.chest.sendall_joined_links(s.sendall.clone()).clone()
+    let joined: str = batch_command(mut s)
     if joined.len() > 0u64 {
         s.upload_copy_link = joined
     }
@@ -8302,6 +8323,7 @@ pub fn record_export_history(mut s: State, title: str, path: str) {
 /// Abre o painel do histórico, fechando os demais painéis.
 pub fn open_history(mut s: State) {
     s.history_open = true
+    s.history_query = ""
     s.history_clear_confirm = false
     s.settings_open = false
     s.shortcuts_open = false
@@ -8312,7 +8334,7 @@ pub fn history_copy_at(mut s: State, index: u64) {
     match mudae_crop.core.OutputHistory.at(s.out_history.clone(), index) {
         .Some(item) => {
             if item.link.len() > 0u64 {
-                s.history_copy_link = item.link.clone()
+                s.history_copy_link = mudae_crop.core.ai_command(item.character, item.link)
             } else if item.path.len() > 0u64 {
                 s.history_copy_link = item.path.clone()
             }

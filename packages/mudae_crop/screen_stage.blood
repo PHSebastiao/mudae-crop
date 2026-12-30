@@ -216,7 +216,7 @@ priv fn draw_tile(s: State, tile: Tile, index: u64, is_active: bool, zoom: f64, 
         let eff_w: f32 = if solo_mode(s) { std.num.max<f32>(shown_w, 160.0) } else { shown_w }
         let max_chars: u64 = std.num.max<f32>((eff_w - 40.0) / 7.5, 5.0).to_u64()
         v.row("tile-name-row", ui.Box { w: .Fixed { pt: eff_w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text_box("tile-name", ellipsis_name(tile.name.clone(), max_chars), .Fill, .Hug, name_style)
+            v.text_box("tile-name", ellipsis_name(tile_title(tile), max_chars), .Fill, .Hug, name_style)
             if is_active { v.describe(ui.SELECTED, "") }
             icon_button(mut v, "tile-remove-btn", .Close, s.i18n.text(.BoardRemoveLabel), 28.0, 28.0, .Ghost, .RemoveTile(index))
         }

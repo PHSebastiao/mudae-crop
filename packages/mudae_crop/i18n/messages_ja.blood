@@ -799,5 +799,15 @@ priv fn ja(key: Key) -> str {
         .UploadCopyAll => "{count} 件のリンクをコピー",
         .ShortcutsDragCardKey => "中ボタン",
         .ShortcutsDragCard => "タイルをドラッグして並べ替え",
+        // --- personagem e comando $ai ---
+        .CharacterLabel => "キャラ",
+        .CharacterUseAll => "この名前をすべてのカードに使う",
+        .CharacterNone => "名前なし",
+        .CommandCopied => "{name} のコマンドをコピーしました · 画像 {count} 件",
+        .CommandCopy => "コマンドをコピー · リンク {count} 件",
+        .CommandCopyTurn => "コマンド {index}/{count} をコピー · {name}",
+        .HistoryCopyCommand => "$$ai コマンドをコピー",
+        .HistorySearchLabel => "キャラ名やファイル名で検索",
+        .HistorySearchNone => "見つかりませんでした。",
     }
 }

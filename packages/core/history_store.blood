@@ -62,6 +62,8 @@ pub struct OutputItem {
     pub thumb_path: str
     pub at_ms: u64
     pub detail: str
+    /// Personagem do Mudae a quem a imagem foi; vazio sem nome.
+    pub character: str
 }
 
 pub fn OutputItem.new(kind: OutputKind, title: str, link: str, path: str, post_id: str, thumb_path: str, at_ms: u64) -> OutputItem {
@@ -74,6 +76,7 @@ pub fn OutputItem.new(kind: OutputKind, title: str, link: str, path: str, post_i
         thumb_path: thumb_path.clone(),
         at_ms,
         detail: "",
+        character: "",
     }
 }
 
@@ -134,6 +137,12 @@ pub fn OutputHistory.describe_top(mut history: OutputHistory, path: str, detail:
     if history.items.is_empty() { return }
     history.items[0u64].path = path.clone()
     history.items[0u64].detail = detail.clone()
+}
+
+/// O personagem do item do topo.
+pub fn OutputHistory.name_top(mut history: OutputHistory, character: str) {
+    if history.items.is_empty() { return }
+    history.items[0u64].character = character.clone()
 }
 
 /// Troca a prévia do item do topo.
@@ -198,6 +207,7 @@ priv fn parse_output_item(raw: std.json.Value) -> Option<OutputItem> {
         thumb_path: read_str_field(raw.clone(), "thumbPath"),
         at_ms: read_at_ms(raw.clone()),
         detail: read_str_field(raw.clone(), "detail"),
+        character: read_str_field(raw.clone(), "character"),
     })
 }
 
@@ -244,6 +254,7 @@ priv fn item_json(item: OutputItem) -> std.json.Value {
     out.push("thumbPath", .Str { value: item.thumb_path.clone() })
     out.push("atMs", std.json.Value.from_u64(item.at_ms))
     out.push("detail", .Str { value: item.detail.clone() })
+    if item.character.len() > 0u64 { out.push("character", .Str { value: item.character.clone() }) }
     out.finish()
 }
 

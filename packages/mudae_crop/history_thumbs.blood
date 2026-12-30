@@ -228,12 +228,14 @@ priv fn record_tile_upload(mut s: State, tile: Tile, link: str, post_id: str) {
     let (w, h) = tile.doc.output_size()
     let detail: str = if std.text.ascii_lower_str(link).ends_with(".png") { "$w×$h" } else { "" }
     mudae_crop.core.OutputHistory.describe_top(mut s.out_history, file, detail)
+    mudae_crop.core.OutputHistory.name_top(mut s.out_history, mudae_crop.core.clean_character(tile.character))
 }
 
 priv fn record_tile_export(mut s: State, tile: Tile, path: str) {
     let thumb: str = history_thumb_for(mut s, tile)
     record_export_history(mut s, tile.name.clone(), path)
     mudae_crop.core.OutputHistory.describe_top(mut s.out_history, path, "${tile.exp_w}×${tile.exp_h}")
+    mudae_crop.core.OutputHistory.name_top(mut s.out_history, mudae_crop.core.clean_character(tile.character))
     if thumb.len() > 0u64 { mudae_crop.core.OutputHistory.set_top_thumb(mut s.out_history, thumb) }
 }
 
@@ -328,8 +330,15 @@ pub fn short_link(link: str) -> str {
     link.clone()
 }
 
-/// O aviso depois de copiar: um link, vários (unidos por `$`) ou um caminho.
+/// O aviso depois de copiar: um comando `$ai`, um link, vários (unidos por
+/// `$`) ou um caminho.
 pub fn copied_words(s: State, text: str) -> str {
+    if text.starts_with("$$ai ") {
+        let parts: Vec<str> = []
+        for part in text.split(" $$ ") { parts.push(part.clone()) }
+        let who: str = parts[0u64][4u64..parts[0u64].len()].clone()
+        return s.i18n.render(mudae_crop.i18n.TextRef.new(.CommandCopied).text("name", who).uint("count", parts.len() - 1u64))
+    }
     if !text.starts_with("https://") {
         return s.i18n.render(mudae_crop.i18n.TextRef.new(.AppCopied).text("value", text))
     }
@@ -359,31 +368,10 @@ pub fn run_copy(mut s: State, text: str) needs { mudae_crop.os.Clip } {
     show_toast(mut s, words, !copied)
 }
 
-/// Links dos cards já enviados, na ordem da prancheta: em lote ou um a um.
-pub fn board_links(s: State) -> Vec<str> {
-    let out: Vec<str> = []
-    for tile in s.tiles.view_of() {
-        if tile.up_block.state is .Uploaded && tile.up_block.images.len() > 0u64 {
-            out.push(tile.up_block.images[0u64].link.clone())
-        }
-    }
-    out
-}
-
-/// Pede a cópia de todos eles, unidos por `$` como no original.
-pub fn copy_board_links(mut s: State) {
-    let joined: str = ""
-    for link in board_links(s).view_of() {
-        if joined.len() > 0u64 { joined.push("$") }
-        joined.push(link)
-    }
-    s.history_copy_link = joined
-}
-
 /// O link do card ativo, se já subiu.
 priv fn active_link(s: State) -> str {
     match active_tile(s) {
-        .Some(tile) => if tile.up_block.state is .Uploaded && tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" },
+        .Some(tile) => sent_link(tile),
         .None => "",
     }
 }

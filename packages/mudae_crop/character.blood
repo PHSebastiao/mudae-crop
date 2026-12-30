@@ -1,0 +1,222 @@
+/// O personagem de cada card: o campo no topo da saída, as sugestões e os
+/// comandos `$ai` que saem dele.
+namespace mudae_crop.app
+
+/// Quantas sugestões cabem na linha embaixo do campo.
+const CHARACTER_CHIPS: u64 = 3u64
+
+/// Digita o personagem do card ativo.
+priv fn set_character(mut s: State, text: str) {
+    if s.tiles.is_empty() { return }
+    let idx = mudae_crop.board.clamp_active(s.active, s.tiles.len())
+    s.tiles[idx].character = mudae_crop.core.typed_character(text)
+}
+
+/// O nome do card ativo passa a ser o de todos.
+priv fn character_for_all(mut s: State) {
+    let name: str = match active_tile(s) {
+        .Some(tile) => mudae_crop.core.clean_character(tile.character),
+        .None => return,
+    }
+    for i in 0..s.tiles.len() { s.tiles[i].character = name.clone() }
+}
+
+/// O nome a oferecer para todos: só quando há outro card com nome diferente.
+pub fn character_all_offered(s: State) -> bool {
+    let name: str = match active_tile(s) {
+        .Some(tile) => mudae_crop.core.clean_character(tile.character),
+        .None => return false,
+    }
+    if name.len() == 0u64 { return false }
+    for tile in s.tiles.view_of() {
+        if !mudae_crop.core.same_character(tile.character, name) { return true }
+    }
+    false
+}
+
+/// Nomes já usados que combinam com o que está escrito: os da prancheta
+/// primeiro, depois os do histórico, do mais recente ao mais antigo.
+pub fn character_suggestions(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(active) = active_tile(s) else { return out }
+    let typed: str = mudae_crop.core.fold_text(mudae_crop.core.clean_character(active.character))
+    let pool: Vec<str> = []
+    for tile in s.tiles.view_of() {
+        if tile.id != active.id { pool.push(tile.character.clone()) }
+    }
+    for i in 0..mudae_crop.core.OutputHistory.len(s.out_history) {
+        match mudae_crop.core.OutputHistory.at(s.out_history, i) {
+            .Some(item) => pool.push(item.character),
+            .None => {}
+        }
+    }
+    for raw in pool.view_of() {
+        if out.len() >= CHARACTER_CHIPS { break }
+        let name: str = mudae_crop.core.clean_character(raw)
+        let folded: str = mudae_crop.core.fold_text(name)
+        if name.len() == 0u64 || folded == typed || !folded.contains(typed) { continue }
+        let known: bool = false
+        for have in out.view_of() { if mudae_crop.core.same_character(have, name) { known = true } }
+        if !known { out.push(name) }
+    }
+    out
+}
+
+/// O nome do card na tela: o personagem, ou o arquivo enquanto não há um.
+pub fn tile_title(tile: Tile) -> str {
+    let name: str = mudae_crop.core.clean_character(tile.character)
+    if name.len() > 0u64 { name } else { tile.name.clone() }
+}
+
+priv fn sent_link(tile: Tile) -> str {
+    if tile.up_block.state is .Uploaded && tile.up_block.images.len() > 0u64 { tile.up_block.images[0u64].link.clone() } else { "" }
+}
+
+/// Os comandos dos cards já enviados, na ordem da prancheta.
+pub fn board_commands(s: State) -> Vec<mudae_crop.core.AiCommand> {
+    let items: Vec<mudae_crop.core.NamedLink> = []
+    for tile in s.tiles.view_of() {
+        let link: str = sent_link(tile)
+        if link.len() > 0u64 { items.push(mudae_crop.core.NamedLink { character: tile.character.clone(), link }) }
+    }
+    mudae_crop.core.ai_commands(items.view_of())
+}
+
+/// O que copiar de um card: o comando, ou o link sem personagem.
+pub fn active_command(s: State) -> str {
+    match active_tile(s) {
+        .Some(tile) => mudae_crop.core.ai_command(tile.character, sent_link(tile)),
+        .None => "",
+    }
+}
+
+/// O comando da vez no botão de copiar: cada clique leva ao seguinte, porque
+/// o Mudae lê um comando por mensagem.
+pub fn command_turn(s: State, count: u64) -> u64 {
+    if count == 0u64 { 0u64 } else { s.command_at % count }
+}
+
+/// Copia o comando da vez e anda a fila.
+pub fn copy_board_command(mut s: State) {
+    let all = board_commands(s)
+    if all.is_empty() { return }
+    let at: u64 = command_turn(s, all.len())
+    s.history_copy_link = all[at].text.clone()
+    s.command_at = (at + 1u64) % all.len()
+}
+
+/// Fim do Enviar todos: o primeiro comando do lote já sai copiado e o botão
+/// fica no próximo.
+priv fn batch_command(mut s: State) -> str {
+    let items: Vec<mudae_crop.core.NamedLink> = []
+    for i in 0u64..s.sendall.generations.len() {
+        if s.sendall.blocks[i].state is .Uploaded {
+            let who: str = match find_generation(s, s.sendall.generations[i]) {
+                .Some(at) => s.tiles[at].character.clone(),
+                .None => "",
+            }
+            for img in s.sendall.blocks[i].images.view_of() {
+                items.push(mudae_crop.core.NamedLink { character: who.clone(), link: img.link.clone() })
+            }
+        }
+    }
+    let all = mudae_crop.core.ai_commands(items.view_of())
+    if all.is_empty() { return "" }
+    let first: str = all[0u64].text.clone()
+    let board = board_commands(s)
+    s.command_at = 0u64
+    for i in 0..board.len() {
+        if mudae_crop.core.same_character(board[i].character, all[0u64].character) { s.command_at = (i + 1u64) % board.len(); break }
+    }
+    first
+}
+
+/// O texto do botão que copia tudo o que já subiu.
+pub fn copy_all_label(s: State, all: [mudae_crop.core.AiCommand]) -> str {
+    let at: u64 = command_turn(s, all.len())
+    let one = all[at]
+    if all.len() == 1u64 {
+        let key: mudae_crop.i18n.Key = if one.character.len() > 0u64 { .CommandCopy } else { .UploadCopyAll }
+        return s.i18n.render(mudae_crop.i18n.TextRef.new(key).uint("count", one.links))
+    }
+    let who: str = if one.character.len() > 0u64 { one.character.clone() } else { s.i18n.text(.CharacterNone) }
+    s.i18n.render(mudae_crop.i18n.TextRef.new(.CommandCopyTurn).uint("index", at + 1u64).uint("count", all.len()).text("name", who))
+}
+
+/// Os itens do histórico que combinam com a busca: posição na lista inteira.
+pub fn history_matches(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let query: str = mudae_crop.core.fold_text(s.history_query)
+    let want = query.trim()
+    for i in 0..mudae_crop.core.OutputHistory.len(s.out_history) {
+        match mudae_crop.core.OutputHistory.at(s.out_history, i) {
+            .Some(item) => {
+                if want.len() == 0u64 || mudae_crop.core.fold_text("${item.character}\n${item.title}\n${item.link}").contains(want) { out.push(i) }
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+/// O campo do nome, com a dica por cima enquanto está vazio.
+priv fn draw_character_field(s: State, tile: Tile, w: f32, hint: bool, mut v: ui.View<Msg>) {
+    let label: str = s.i18n.text(.CharacterLabel)
+    let field_style = field_box_style(mut v)
+    let hint_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
+    v.stack("character-field", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.field(
+            "character-name",
+            label,
+            tile.character.clone(),
+            ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, style: field_style },
+            |move text: str| -> Msg { .CharacterChanged(text) },
+        )
+        // Enter passa ao próximo card com o campo ainda na mão.
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .CharacterNext)
+        if hint && tile.character.len() == 0u64 {
+            v.row("character-hint", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.text("character-hint-text", label, hint_style)
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// O campo do personagem e, embaixo, o que ajuda agora: nomes já usados ou
+/// levar este a todos os cards. Na janela baixa o campo mora na linha do
+/// formato e aqui só fica a ajuda.
+priv fn draw_character(s: State, tile: Tile, w: f32, mut v: ui.View<Msg>) {
+    let names = character_suggestions(s)
+    let for_all: bool = names.is_empty() && character_all_offered(s)
+    let with_field: bool = !output_compact(s)
+    if !with_field && !for_all && names.is_empty() { return }
+    let label_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_dim(), .Left)
+    let label: str = s.i18n.text(.CharacterLabel)
+    let label_w: f32 = v.measure_text(label, ui.Font.aligned(mudae_crop.theme.FONT_LABEL, ui.FACE_REGULAR, .Left)) + 2.0
+    v.col("character", ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Start, gap: 4.0 }) { mut v =>
+        if with_field {
+            v.row("character-row", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("character-label", label, label_style)
+                draw_character_field(s, tile, w - label_w - 8.0, false, mut v)
+            }
+        }
+        let chip_style = tone_style(mut v, .Soft, .Center, 8.0, 8.0, false)
+        let chip_font = ui.Font.aligned(mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, .Center)
+        if for_all {
+            v.button_box("character-all", s.i18n.text(.CharacterUseAll), .Fixed { pt: w }, .Fixed { pt: 26.0 }, chip_style, .CharacterForAll)
+        } else if !names.is_empty() {
+            v.row("character-chips", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                let left: f32 = w
+                for i in 0..names.len() {
+                    let shown: str = fit_words(mut v, names[i], mudae_crop.theme.FONT_BODY, ui.FACE_MEDIUM, w - 20.0)
+                    let need: f32 = v.measure_text(shown, chip_font) + 18.0
+                    if need <= left {
+                        v.button_box("character-chip-$i", shown, .Fixed { pt: need }, .Fixed { pt: 26.0 }, chip_style, .CharacterPicked(names[i].clone()))
+                        left -= need + 4.0
+                    }
+                }
+            }
+        }
+    }
+}

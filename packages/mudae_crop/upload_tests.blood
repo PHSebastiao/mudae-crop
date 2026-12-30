@@ -194,7 +194,7 @@ test "a linha do link some no prazo e espera o ponteiro sair dela" {
     assert !mudae_crop.app.sync_result_rows(mut s, 14_000u64, false)
     assert mudae_crop.app.result_row_wait_ms(s, 14_000u64, 60_000u64) == 60_000u64
     // O link continua valendo para o Copiar links da prancheta.
-    assert mudae_crop.app.board_links(s).len() == 1u64
+    assert mudae_crop.app.board_commands(s).len() == 1u64
 }
 
 test "mudar uma opção apaga a linha do link na hora, e enviar de novo a traz" {
