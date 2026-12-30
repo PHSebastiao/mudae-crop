@@ -1,0 +1,264 @@
+/// A sessão que o app oferece de volta ao abrir: de onde veio cada card, os
+/// ajustes dele, o personagem e o link já enviado. Nunca guarda pixels.
+///
+/// Leitura leniente como a do histórico: JSON quebrado é sessão vazia, campo
+/// ruim vira o padrão e um card sem origem é pulado. O núcleo não toca em
+/// disco.
+namespace mudae_crop.core
+
+pub const SESSION_VERSION: u64 = 1u64
+
+/// O recorte vai em milésimos de pixel, para o arquivo só ter inteiros.
+const SESSION_RECT_UNIT: f64 = 1000.0
+
+@derive(Eq)
+pub struct SessionCard {
+    /// Arquivo de origem (o da pessoa, ou a cópia nossa de uma imagem colada).
+    pub path: str
+    /// Link de origem; vazio para arquivo.
+    pub url: str
+    pub name: str
+    pub character: str
+    /// Trecho e velocidade vêm daqui também, embora a tela os guarde à parte.
+    pub doc: Doc
+    /// Taxa de saída de um vídeo, em mil avos; 0 fora de vídeo.
+    pub fps_milli: u32
+    pub link: str
+    pub post_id: str
+}
+
+@derive(Eq)
+pub struct Session {
+    pub cards: Vec<SessionCard>
+    pub active: u64
+}
+
+pub fn Session.empty() -> Session {
+    Session { cards: [], active: 0u64 }
+}
+
+priv fn mode_tag(mode: ScaleMode) -> str {
+    match mode {
+        .Fit => "fit",
+        .Pad => "pad",
+        .FullWidth => "width",
+        .FullHeight => "height",
+    }
+}
+
+priv fn int(value: u32) -> std.json.Value {
+    std.json.Value.from_u64(value.to_u64())
+}
+
+priv fn list(move values: Vec<std.json.Value>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for value in values.view_of() { items.push(value.clone()) }
+    std.json.Value.List { items }
+}
+
+priv fn milli(value: f64) -> std.json.Value {
+    std.json.Value.from_i64(std.f64.round(value * SESSION_RECT_UNIT).to_i64())
+}
+
+pub fn encode_doc(doc: Doc) -> std.json.Value {
+    let out = std.json.object()
+    let rect = doc.crop.rect
+    out.push("ratio", .Str { value: doc.ratio.normalized().label() })
+    out.push("mode", .Str { value: mode_tag(doc.crop.mode) })
+    out.push("turns", int(doc.crop.quarter_turns.to_u32()))
+    out.push("rect", list([milli(rect.x), milli(rect.y), milli(rect.w), milli(rect.h)]))
+    out.push("pad", .Str { value: rgb_to_hex(doc.pad_color) })
+    out.push("border", .Str { value: rgb_to_hex(doc.border.color) })
+    out.push("borderWidth", int(doc.border.width))
+    out.push("sharpness", int(doc.sharpness.to_u32()))
+    out.push("waifu", .Bool { value: doc.upscale.enabled })
+    out.push("waifuDenoise", int(doc.upscale.denoise.to_u32()))
+    out.push("waifuScale", int(doc.upscale.scale.to_u32()))
+    match doc.trim {
+        .Some(span) => out.push("trim", list([int(span.start), int(span.end)])),
+        .None => {}
+    }
+    out.push("speed", int(doc.speed.percent.to_u32()))
+    if !doc.frame_edits.is_empty() {
+        // [quadro] removido, [quadro, ms] com outra duração.
+        let edits: Vec<std.json.Value> = []
+        for edit in doc.frame_edits.view_of() {
+            match edit {
+                .Remove { index } => edits.push(list([int(index)])),
+                .Delay { index, delay_ms } => edits.push(list([int(index), int(delay_ms)])),
+            }
+        }
+        out.push("frames", list(move edits))
+    }
+    match doc.out {
+        .Native => {},
+        .Card { scale } => out.push("card", int(scale.to_u32())),
+        .Custom { w, h, locked } => {
+            out.push("size", list([int(w), int(h)]))
+            out.push("sizeLocked", .Bool { value: locked })
+        },
+    }
+    out.finish()
+}
+
+priv fn num_of(value: std.json.Value) -> Option<f64> {
+    match value.as_f64() {
+        .Some(n) => if std.f64.is_finite(n) && n >= -1.0e12 && n <= 1.0e12 { .Some(n) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn read_u32(root: std.json.Value, key: str, fallback: u32) -> u32 {
+    match root.get_view(key) {
+        .Some(value) => match num_of(value.to_owned()) {
+            .Some(n) => if n < 0.0 || n > std.u32.MAX.to_f64() { fallback } else { n.to_u32() },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn read_u8(root: std.json.Value, key: str, fallback: u8) -> u8 {
+    let n: u32 = read_u32(root, key, fallback.to_u32())
+    if n > 255u32 { fallback } else { n.to_u8() }
+}
+
+priv fn nums_of(value: std.json.Value) -> Vec<f64> {
+    let out: Vec<f64> = []
+    match value {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                match num_of(item.clone()) {
+                    .Some(n) => out.push(n),
+                    .None => return [],
+                }
+            }
+        },
+        _ => {}
+    }
+    out
+}
+
+priv fn read_nums(root: std.json.Value, key: str) -> Vec<f64> {
+    match root.get_view(key) {
+        .Some(value) => nums_of(value.to_owned()),
+        .None => [],
+    }
+}
+
+/// Faixa que cabe em `u32`; a validade para a origem é do `Doc.normalize`.
+priv fn all_u32(nums: [f64]) -> bool {
+    for n in nums { if n < 0.0 || n > std.u32.MAX.to_f64() { return false } }
+    true
+}
+
+priv fn read_edits(root: std.json.Value) -> Vec<FrameEdit> {
+    let out: Vec<FrameEdit> = []
+    let .Some(value) = root.get_view("frames") else { return out }
+    match value.to_owned() {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                let nums: Vec<f64> = nums_of(item.clone())
+                if !all_u32(nums.view_of()) { continue }
+                if nums.len() == 1u64 { out.push(.Remove { index: nums[0u64].to_u32() }) }
+                if nums.len() == 2u64 { out.push(.Delay { index: nums[0u64].to_u32(), delay_ms: nums[1u64].to_u32() }) }
+            }
+        },
+        _ => {}
+    }
+    out
+}
+
+pub fn parse_doc(root: std.json.Value) -> Doc {
+    let doc = Doc.default()
+    doc.ratio = Ratio.parse(read_str_field(root, "ratio")).unwrap_or(doc.ratio)
+    doc.crop.mode = ScaleMode.parse(read_str_field(root, "mode")).unwrap_or(doc.crop.mode)
+    doc.crop.quarter_turns = read_u8(root, "turns", 0u8) % 4u8
+    let rect: Vec<f64> = read_nums(root, "rect")
+    if rect.len() == 4u64 {
+        doc.crop.rect = RectF { x: rect[0u64] / SESSION_RECT_UNIT, y: rect[1u64] / SESSION_RECT_UNIT, w: rect[2u64] / SESSION_RECT_UNIT, h: rect[3u64] / SESSION_RECT_UNIT }
+    }
+    doc.pad_color = Rgb.from_hex(read_str_field(root, "pad")).unwrap_or(doc.pad_color)
+    doc.border = Border {
+        color: Rgb.from_hex(read_str_field(root, "border")).unwrap_or(doc.border.color),
+        width: read_u32(root, "borderWidth", doc.border.width),
+    }
+    doc.sharpness = read_u8(root, "sharpness", 0u8)
+    doc.upscale = Upscale {
+        enabled: read_bool(root, "waifu", false),
+        denoise: read_u8(root, "waifuDenoise", doc.upscale.denoise),
+        scale: read_u8(root, "waifuScale", doc.upscale.scale),
+    }
+    let trim: Vec<f64> = read_nums(root, "trim")
+    if trim.len() == 2u64 && all_u32(trim.view_of()) {
+        doc.trim = .Some(Span { start: trim[0u64].to_u32(), end: trim[1u64].to_u32() })
+    }
+    let speed: u32 = read_u32(root, "speed", DEFAULT_SPEED_PERCENT.to_u32())
+    if speed <= std.u16.MAX.to_u32() { doc.speed = Speed { percent: speed.to_u16() } }
+    doc.frame_edits = read_edits(root)
+    let size: Vec<f64> = read_nums(root, "size")
+    if size.len() == 2u64 && all_u32(size.view_of()) {
+        doc.out = .Custom { w: size[0u64].to_u32(), h: size[1u64].to_u32(), locked: read_bool(root, "sizeLocked", true) }
+    } else {
+        let card: u8 = read_u8(root, "card", 0u8)
+        if card > 0u8 { doc.out = .Card { scale: card } }
+    }
+    doc
+}
+
+pub fn encode_session(session: Session) -> str {
+    let cards: Vec<std.json.Value> = []
+    for card in session.cards.view_of() {
+        let out = std.json.object()
+        for (key, value) in [("path", card.path.clone()), ("url", card.url.clone()), ("name", card.name.clone()), ("character", card.character.clone()), ("link", card.link.clone()), ("postId", card.post_id.clone())] {
+            if value.len() > 0u64 { out.push(key, .Str { value: value.clone() }) }
+        }
+        if card.fps_milli > 0u32 { out.push("fps", int(card.fps_milli)) }
+        out.push("doc", encode_doc(card.doc))
+        cards.push(out.finish())
+    }
+    let root = std.json.object()
+    root.push("version", std.json.Value.from_u64(SESSION_VERSION))
+    root.push("active", std.json.Value.from_u64(session.active))
+    root.push("cards", list(move cards))
+    let text: str = std.json.encode(root.finish())
+    text.push("\n")
+    text
+}
+
+pub fn parse_session(raw: str) -> Session {
+    let root: std.json.Value = try {
+        std.json.Value.parse(raw)?
+    } catch {
+        std.json.Bad { .. } => return Session.empty(),
+    }
+    let session = Session.empty()
+    let .Some(value) = root.get_view("cards") else { return session }
+    match value.to_owned() {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                let one: std.json.Value = item.clone()
+                let path: str = read_str_field(one, "path")
+                let url: str = read_str_field(one, "url")
+                if path.len() == 0u64 && url.len() == 0u64 { continue }
+                let doc: Doc = match one.get_view("doc") {
+                    .Some(raw_doc) => parse_doc(raw_doc.to_owned()),
+                    .None => Doc.default(),
+                }
+                session.cards.push(SessionCard {
+                    path,
+                    url,
+                    name: read_str_field(one, "name"),
+                    character: clean_character(read_str_field(one, "character")),
+                    doc,
+                    fps_milli: read_u32(one, "fps", 0u32),
+                    link: read_str_field(one, "link"),
+                    post_id: read_str_field(one, "postId"),
+                })
+            }
+        },
+        _ => {}
+    }
+    session.active = read_u32(root, "active", 0u32).to_u64()
+    session
+}

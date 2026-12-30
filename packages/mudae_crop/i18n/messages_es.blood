@@ -809,5 +809,7 @@ priv fn es(key: Key) -> str {
         .HistoryCopyCommand => "Copiar comando $$ai",
         .HistorySearchLabel => "Buscar por personaje o archivo",
         .HistorySearchNone => "No se encontró nada.",
+        .SessionContinue => "Continuar donde lo dejaste · tarjetas: {count}",
+        .SessionDiscard => "Descartar la sesión anterior",
     }
 }

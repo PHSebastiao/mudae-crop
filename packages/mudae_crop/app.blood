@@ -176,6 +176,9 @@ pub enum Msg {
     CharacterForAll
     CharacterNext
     HistorySearch(str)
+    /// Reabrir a prancheta da vez passada, ou não oferecer mais.
+    SessionRestore
+    SessionDiscard
     HistoryCopy(u64)
     HistoryOpen(u64)
     HistoryReveal(u64)
@@ -315,6 +318,10 @@ pub struct Tile {
     pub name: str
     /// Personagem do Mudae a quem a imagem vai; vazio enquanto não há um.
     pub character: str
+    /// Cópia nossa de uma imagem colada, para a sessão reabrir.
+    pub kept_path: str
+    /// O card guardado, até o GIF dele ser lido de novo.
+    pub restore: Option<mudae_crop.core.SessionCard>
     pub phase: TilePhase
     pub generation: u64
     /// Identidade na prancheta e no depósito do histórico: os dois nascem
@@ -448,6 +455,8 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
     Tile {
         name,
         character: "",
+        kept_path: "",
+        restore: .None,
         phase: .Importing,
         generation,
         id: generation,
@@ -779,6 +788,13 @@ pub struct State {
     pub history_query: str
     /// O próximo comando do botão de copiar.
     pub command_at: u64
+    /// Sessão guardada (`session.blood`): onde, o último texto gravado, a
+    /// próxima conferência e a oferta da vez passada.
+    pub session_path: str
+    pub session_dir: str
+    pub session_saved: str
+    pub session_check_ms: u64
+    pub session_offer: Option<mudae_crop.core.Session>
     pub history_copy_link: str
     pub history_open_link: str
     pub history_reveal_path: str
@@ -941,6 +957,11 @@ pub fn State.new(locale: mudae_crop.i18n.Locale) -> State {
         history_clear_confirm: false,
         history_query: "",
         command_at: 0u64,
+        session_path: "",
+        session_dir: "",
+        session_saved: "",
+        session_check_ms: 0u64,
+        session_offer: .None,
         history_copy_link: "",
         history_open_link: "",
         history_reveal_path: "",
@@ -1395,6 +1416,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CharacterForAll => character_for_all(mut s),
         .CharacterNext => activate_tile(mut s, mudae_crop.board.cycle_active(s.active, s.tiles.len(), 1i64)),
         .HistorySearch(text) => s.history_query = text,
+        .SessionRestore => restore_session(mut s),
+        .SessionDiscard => discard_session(mut s),
         .HistoryCopy(index) => history_copy_at(mut s, index),
         .HistoryOpen(index) => history_open_at(mut s, index),
         .HistoryReveal(index) => history_reveal_at(mut s, index),
@@ -3940,6 +3963,7 @@ pub fn begin_import_bytes(mut s: State, move name: str, move bytes: Vec<u8>) -> 
     let tile = fresh_tile(move name, ticket.generation)
     tile.source_bytes = bytes
     tile.has_bytes = true
+    keep_pasted(mut s, mut tile)
     append_tile(mut s, move tile)
     reset_panels(mut s)
     ticket.generation
@@ -4375,6 +4399,7 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             ffmpeg: "",
                             ffprobe: "",
                         })
+                        restore_anim(mut tile, s.now_ms)
                     }
                 },
                 .VideoReady { merged, fps_milli, source_fps_milli, duration_ms, start_ms, path, ffmpeg, ffprobe, .. } => {
@@ -4415,6 +4440,7 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                             ffmpeg,
                             ffprobe,
                         })
+                        restore_anim(mut tile, s.now_ms)
                     }
                 },
                 .AnimFrame { frame, rev, full, preview_w, preview_h, pixels, raw, .. } => {
@@ -4655,6 +4681,36 @@ pub fn anim_step_speed(mut s: State, up: bool, now_ms: u64) {
     }
 }
 
+/// O vídeo remedido em `target` mil avos de quadro por segundo: trecho
+/// inteiro, cache vazio e de volta ao quadro 0.
+priv fn retime_video(tile: Tile, move anim: AnimTile, target: u32, now_ms: u64) -> AnimTile {
+    let anim = anim
+    let index = mudae_crop.anim.index_video(tile.src_w, tile.src_h, anim.duration_ms, anim.source_fps_milli, target)
+    let delays: Vec<u32> = []
+    for info in index.merged.view_of() {
+        delays.push(info.delay_ms)
+    }
+    anim.fps_milli = target
+    anim.merged = index.merged
+    anim.source_merged = anim.merged.clone()
+    anim.delays = delays
+    anim.trim_start = 0u32
+    anim.trim_end = if index.frame_count > 0u32 { index.frame_count - 1u32 } else { 0u32 }
+    anim.displayed_frame = 0u32
+    anim.cache = mudae_crop.anim.FrameCache.default()
+    if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
+        let cache = anim.cache
+        cache.insert(0u32, tile.preview_pixels.clone())
+        anim.cache = cache
+    }
+    anim.pending = []
+    let anim = anim_rebuild(move anim)
+    let player = anim.player
+    player.seek_frame(anim.timeline, 0u32, now_ms)
+    anim.player = player
+    anim
+}
+
 /// Um degrau da redução de taxa do vídeo (issue #53): a escada é a do
 /// `anim` (a saída corrente, depois 30/25/20/15/10). Trocar a taxa
 /// remede o trecho na taxa nova — contagem de quadros, atrasos e
@@ -4674,36 +4730,7 @@ pub fn anim_step_video_fps(mut s: State, down: bool, now_ms: u64) {
                     if anim.is_video {
                         let target = mudae_crop.anim.step_video_fps(anim.source_fps_milli, anim.fps_milli, down)
                         if target != anim.fps_milli {
-                            let index = mudae_crop.anim.index_video(
-                                tile.src_w,
-                                tile.src_h,
-                                anim.duration_ms,
-                                anim.source_fps_milli,
-                                target,
-                            )
-                            let delays: Vec<u32> = []
-                            for info in index.merged.view_of() {
-                                delays.push(info.delay_ms)
-                            }
-                            let anim = anim
-                            anim.fps_milli = target
-                            anim.merged = index.merged
-                            anim.source_merged = anim.merged.clone()
-                            anim.delays = delays
-                            anim.trim_start = 0u32
-                            anim.trim_end = if index.frame_count > 0u32 { index.frame_count - 1u32 } else { 0u32 }
-                            anim.displayed_frame = 0u32
-                            anim.cache = mudae_crop.anim.FrameCache.default()
-                            if tile.preview_w > 0u32 && tile.preview_pixels.len() > 0u64 {
-                                let cache = anim.cache
-                                cache.insert(0u32, tile.preview_pixels.clone())
-                                anim.cache = cache
-                            }
-                            anim.pending = []
-                            let anim = anim_rebuild(move anim)
-                            let player = anim.player
-                            player.seek_frame(anim.timeline, 0u32, now_ms)
-                            anim.player = player
+                            let anim = retime_video(tile, move anim, target, now_ms)
                             tile.doc.frame_edits = []
                             doc_after = .Some(tile.doc.clone())
                             tile.anim = .Some(anim)
@@ -8618,6 +8645,12 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         _ => {}
     }
     open_paths_into(mut state, open_paths.view_of())
+    state.session_path = session_file_path()
+    state.session_dir = session_files_dir()
+    match read_settings_file(state.session_path.clone()) {
+        .Some(text) => offer_session(mut state, text),
+        .None => {}
+    }
     let motion_reduced_applied = false
     state.drop_supported = mudae_crop.os.supports_file_drop()
     state.show_limitations = mudae_crop.os.is_linux() && mudae_crop.os.wayland_display_present(std.sys.Env.var("WAYLAND_DISPLAY"))
@@ -8789,6 +8822,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             // holofote ainda não assentou no alvo.
             let wait_ms: u64 = tour_wait_ms(state, now_poll_ms, wait_ms)
             let wait_ms: u64 = result_row_wait_ms(state, now_poll_ms, wait_ms)
+            let wait_ms: u64 = session_wait_ms(state, now_poll_ms, wait_ms)
             // Busca do GIF em andamento (issue #85): o progresso anda sem
             // evento de janela, então a espera encurta.
             let wait_ms: u64 = if opt_any_running(state) && wait_ms > 200u64 { 200u64 } else { wait_ms }
@@ -9142,6 +9176,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
             let on_result: bool = is_result_button(ui.Scene.hovered(w)) || is_result_button(ui.Scene.focused(w))
             if sync_result_rows(mut state, pal_sync_now_ms, on_result) { ui.Scene.invalidate(mut w) }
             state.wall_ms = (std.sys.Clock.wall().ns / 1000000i64).to_u64()
+            session_tick(mut state, pal_sync_now_ms, n > 0u64)
             // Destaque aberto pelo gesto/botão (sem relógio confiável no
             // `on`): carimba o início da transição aqui e redesenha
             // enquanto ela corre.
@@ -10581,6 +10616,11 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
         std.sync.Channel.close(probe_outcomes)
         for task in move tasks {
             let _ = std.tasks.Task.join_ok(move task)
+        }
+        // Com o trabalhador já parado, a última mudança entra aqui.
+        match take_session_text(mut state) {
+            .Some(text) => { let _ = write_text_file(state.session_path, text) },
+            .None => {}
         }
         0u8
     }

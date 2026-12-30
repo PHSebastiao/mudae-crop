@@ -1,0 +1,150 @@
+/// Continuar de onde parou: guardar, oferecer, reabrir e limpar.
+namespace mudae_crop.session_tests
+
+priv fn send(mut s: mudae_crop.app.State, move msg: mudae_crop.app.Msg) {
+    let _ = mudae_crop.app.on(mut s, move msg, ui.Cmds.new())
+}
+
+priv fn fresh() -> mudae_crop.app.State {
+    let s = mudae_crop.app.State.new(.PtBr)
+    s.session_path = "/c/session.json"
+    s.session_dir = "/c/session"
+    s.wall_ms = 5000u64
+    s
+}
+
+priv fn done(mut s: mudae_crop.app.State, generation: u64, kind: mudae_crop.import.SourceKind) {
+    assert mudae_crop.app.apply_import_outcome(mut s, mudae_crop.app.ImportOutcome.Done {
+        generation, kind, src_w: 180u32, src_h: 280u32, preview_w: 1u32, preview_h: 1u32,
+        pixels: [1u8, 2u8, 3u8, 255u8], source_pixels: Vec.filled(180u64 * 280u64 * 4u64, 9u8),
+    })
+}
+
+/// Dez quadros de 100 ms.
+priv fn ten_frames(mut s: mudae_crop.app.State, generation: u64) {
+    let merged: Vec<mudae_crop.anim.MergedInfo> = []
+    for i in 0u32..10u32 { merged.push(mudae_crop.anim.MergedInfo { source_start: i, delay_ms: 100u32, source_count: 1u32 }) }
+    assert mudae_crop.app.apply_import_outcome(mut s, mudae_crop.app.ImportOutcome.AnimReady { generation, merged, loop_count: .None })
+}
+
+/// O texto que o app gravaria agora.
+priv fn saved(s: mudae_crop.app.State) -> str {
+    mudae_crop.core.encode_session(mudae_crop.app.session_of(s))
+}
+
+test "fechar no meio e reabrir devolve ajustes, personagem, link e o GIF editado" {
+    let s = fresh()
+    let gens = mudae_crop.app.begin_import_paths(mut s, ["/a.png", "/b.gif"], .Append)
+    done(mut s, gens[0u64], .Png)
+    done(mut s, gens[1u64], .Gif)
+    ten_frames(mut s, gens[1u64])
+    s.tiles[0u64].character = "Rem"
+    s.tiles[0u64].up_block.state = .Uploaded
+    s.tiles[0u64].up_block.post_id = "P9"
+    s.tiles[0u64].up_block.images = [mudae_crop.chest.UploadedImage { image_id: "z", link: "https://x/1.png" }]
+    s.tiles[1u64].doc.sharpness = 30u8
+    s.tiles[1u64].doc.frame_edits = [.Remove { index: 2u32 }]
+    s.active = 1u64
+    match std.mem.replace(mut s.tiles[1u64].anim, .None) {
+        .Some(anim) => {
+            let anim = anim
+            anim.trim_start = 1u32
+            anim.trim_end = 6u32
+            anim.player.speed_percent = 200u16
+            s.tiles[1u64].anim = .Some(anim)
+        },
+        .None => assert false,
+    }
+    let text: str = saved(s)
+
+    let b = fresh()
+    mudae_crop.app.offer_session(mut b, text)
+    assert mudae_crop.app.session_offered(b) == 2u64
+    send(mut b, .SessionRestore)
+    assert b.tiles.len() == 2u64 && b.active == 1u64
+    assert mudae_crop.app.session_offered(b) == 0u64
+    assert b.tiles[0u64].character == "Rem" && b.tiles[0u64].source_path == "/a.png"
+    assert mudae_crop.app.active_command(b) == ""
+    b.active = 0u64
+    assert mudae_crop.app.active_command(b) == "$$ai Rem $$ https://x/1.png"
+    b.active = 1u64
+    // Fechar antes de o GIF voltar não perde nada.
+    assert saved(b) == text
+    done(mut b, b.tiles[0u64].generation, .Png)
+    done(mut b, b.tiles[1u64].generation, .Gif)
+    assert saved(b) == text
+    ten_frames(mut b, b.tiles[1u64].generation)
+    assert saved(b) == text
+    assert b.tiles[1u64].doc.sharpness == 30u8
+    let .Some(anim) = b.tiles[1u64].anim else { assert false; return }
+    assert anim.merged.len() == 9u64 && anim.trim_start == 1u32 && anim.trim_end == 6u32
+    assert anim.player.speed_percent == 200u16 && anim.displayed_frame == 1u32
+    // O lote reaberto é um passo só.
+    assert mudae_crop.app.undo_board(mut b)
+    assert b.tiles.is_empty()
+}
+
+test "a sessão só é gravada quando muda, e a oferta não se apaga sozinha" {
+    let s = fresh()
+    let gens = mudae_crop.app.begin_import_paths(mut s, ["/a.png"], .Append)
+    done(mut s, gens[0u64], .Png)
+    mudae_crop.app.session_tick(mut s, 1_000u64, true)
+    assert s.thumb_jobs.is_empty()
+    assert mudae_crop.app.session_wait_ms(s, 1_500u64, 60_000u64) == 500u64
+    mudae_crop.app.session_tick(mut s, 2_000u64, false)
+    assert s.thumb_jobs.len() == 1u64
+    let .Text { path, text } = s.thumb_jobs[0u64] else { assert false; return }
+    assert path == "/c/session.json"
+    let text: str = text.clone()
+    // Parado, não acorda nem grava de novo.
+    assert mudae_crop.app.session_wait_ms(s, 2_000u64, 60_000u64) == 60_000u64
+    mudae_crop.app.session_tick(mut s, 3_000u64, true)
+    mudae_crop.app.session_tick(mut s, 4_000u64, false)
+    assert s.thumb_jobs.len() == 1u64
+
+    let b = fresh()
+    mudae_crop.app.offer_session(mut b, text)
+    assert mudae_crop.app.take_session_text(mut b) is .None
+    send(mut b, .SessionDiscard)
+    let .Some(empty) = mudae_crop.app.take_session_text(mut b) else { assert false; return }
+    assert mudae_crop.core.parse_session(empty).cards.is_empty()
+}
+
+test "abrir com arquivos não oferece a sessão antiga" {
+    let s = fresh()
+    let _ = mudae_crop.app.begin_import_paths(mut s, ["/a.png"], .Append)
+    let from = saved(s)
+    mudae_crop.app.offer_session(mut s, from)
+    assert mudae_crop.app.session_offered(s) == 0u64
+}
+
+test "imagem colada ganha cópia; link reabre pelo link" {
+    let s = fresh()
+    let _ = mudae_crop.app.begin_import_bytes(mut s, "colada", [1u8, 2u8])
+    let _ = mudae_crop.app.begin_import_link(mut s, "https://x/y.png")
+    let .Bytes { path, bytes } = s.thumb_jobs[0u64] else { assert false; return }
+    assert path == "/c/session/p-5000-1.img" && bytes.len() == 2u64
+    let session = mudae_crop.app.session_of(s)
+    assert session.cards[0u64].path == path && session.cards[0u64].name == "colada"
+    assert session.cards[1u64].url == "https://x/y.png" && session.cards[1u64].path == ""
+    let b = fresh()
+    mudae_crop.app.offer_session(mut b, saved(s))
+    let .PruneKept { dir, keep } = b.thumb_jobs[0u64] else { assert false; return }
+    assert dir == "/c/session" && keep.contains(path)
+    send(mut b, .SessionRestore)
+    assert b.tiles[0u64].source_path == path && b.tiles[0u64].name == "colada"
+    assert b.tiles[1u64].source_url == "https://x/y.png" && b.tiles[1u64].source_path == ""
+    assert saved(b) == saved(s)
+}
+
+test "a limpeza só apaga cópias nossas sem uso" {
+    let ok = provide { std.sys.MemFs() } {
+        for name in ["p-1-1.img", "p-1-2.img", "foto.png"] {
+            let _ = mudae_crop.app.run_thumb_job(.Bytes { path: "/c/session/$name", bytes: [7u8] })
+        }
+        let _ = mudae_crop.app.run_thumb_job(.Text { path: "/c/session.json", text: "oi" })
+        let _ = mudae_crop.app.run_thumb_job(.PruneKept { dir: "/c/session", keep: ["/c/session/p-1-1.img"] })
+        std.sys.Fs.exists("/c/session/p-1-1.img")? && !std.sys.Fs.exists("/c/session/p-1-2.img")? && std.sys.Fs.exists("/c/session/foto.png")? && std.sys.Fs.read_text("/c/session.json")? == "oi"
+    }
+    assert ok
+}

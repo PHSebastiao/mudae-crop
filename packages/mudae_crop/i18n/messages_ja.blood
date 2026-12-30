@@ -809,5 +809,7 @@ priv fn ja(key: Key) -> str {
         .HistoryCopyCommand => "$$ai コマンドをコピー",
         .HistorySearchLabel => "キャラ名やファイル名で検索",
         .HistorySearchNone => "見つかりませんでした。",
+        .SessionContinue => "前回の続きから · カード {count} 枚",
+        .SessionDiscard => "前回のセッションを破棄",
     }
 }

@@ -1,0 +1,234 @@
+/// Continuar de onde parou: o app guarda a prancheta enquanto ela muda e a
+/// oferece de volta na abertura seguinte, inclusive depois de um travamento.
+///
+/// Só os caminhos e os ajustes são guardados (`core/session.blood`). Imagem
+/// colada não tem arquivo: ganha uma cópia em `session/`, ao lado do
+/// `session.json`, apagada quando nenhuma sessão a usa mais.
+namespace mudae_crop.app
+
+/// Descanso depois de um evento antes de conferir se algo mudou.
+const SESSION_CHECK_MS: u64 = 1_000u64
+
+/// Caminho do `session.json`, ao lado do `settings.json`.
+pub fn session_file_path() -> str needs { std.sys.Env } {
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "session.json", "mudae-crop-session.json")
+}
+
+/// Pasta das cópias de imagens coladas.
+pub fn session_files_dir() -> str needs { std.sys.Env } {
+    config_file_path(std.sys.Env.var("HOME"), std.sys.Env.var("USERPROFILE"), "session", "mudae-crop-session")
+}
+
+/// Só estas a limpeza apaga.
+pub fn is_kept_name(name: str) -> bool {
+    name.starts_with("p-") && name.ends_with(".img")
+}
+
+/// Uma imagem colada ganha a cópia dela; sem pasta (testes), nada.
+priv fn keep_pasted(mut s: State, mut tile: Tile) {
+    if s.session_dir.len() == 0u64 { return }
+    s.thumb_seq += 1u64
+    tile.kept_path = "${s.session_dir}/p-${s.wall_ms}-${s.thumb_seq}.img"
+    s.thumb_jobs.push(ThumbJob.Bytes { path: tile.kept_path.clone(), bytes: tile.source_bytes.clone() })
+}
+
+/// O que guardar de um card; `None` quando não há como reabrir a origem.
+priv fn session_card_of(tile: Tile) -> Option<mudae_crop.core.SessionCard> {
+    let path: str = if tile.kept_path.len() > 0u64 { tile.kept_path.clone() } else { tile.source_path.clone() }
+    if path.len() == 0u64 && tile.source_url.len() == 0u64 { return .None }
+    let doc = tile.doc.clone()
+    let fps: u32 = 0u32
+    match tile.anim {
+        .Some(anim) => {
+            let last: u32 = if anim.merged.is_empty() { 0u32 } else { (anim.merged.len() - 1u64).to_u32() }
+            doc.trim = if anim.trim_start == 0u32 && anim.trim_end >= last { .None } else { .Some(mudae_crop.core.Span { start: anim.trim_start, end: anim.trim_end }) }
+            doc.speed = mudae_crop.core.Speed { percent: anim.player.speed_percent }
+            if anim.is_video { fps = anim.fps_milli }
+        },
+        // O GIF ainda não voltou (ou o arquivo sumiu): vale o que veio da
+        // sessão, para fechar agora não perder os ajustes.
+        .None => match tile.restore {
+            .Some(old) => {
+                doc.trim = old.doc.trim
+                doc.speed = old.doc.speed
+                doc.frame_edits = old.doc.frame_edits.clone()
+                fps = old.fps_milli
+            },
+            .None => {}
+        },
+    }
+    .Some(mudae_crop.core.SessionCard {
+        path: if tile.source_url.len() > 0u64 { "" } else { path },
+        url: tile.source_url.clone(),
+        name: tile.name.clone(),
+        character: mudae_crop.core.clean_character(tile.character),
+        doc,
+        fps_milli: fps,
+        link: sent_link(tile),
+        post_id: if sent_link(tile).len() > 0u64 { tile.up_block.post_id.clone() } else { "" },
+    })
+}
+
+pub fn session_of(s: State) -> mudae_crop.core.Session {
+    let session = mudae_crop.core.Session.empty()
+    for i in 0..s.tiles.len() {
+        match session_card_of(s.tiles[i]) {
+            .Some(card) => {
+                if i == s.active { session.active = session.cards.len() }
+                session.cards.push(card)
+            },
+            .None => {}
+        }
+    }
+    session
+}
+
+/// Carrega o que a sessão passada deixou. Com arquivos já abrindo pela linha
+/// de comando não há oferta: a prancheta já começou.
+pub fn offer_session(mut s: State, text: str) {
+    let session = mudae_crop.core.parse_session(text)
+    let keep: Vec<str> = []
+    for card in session.cards.view_of() { keep.push(card.path.clone()) }
+    s.thumb_jobs.push(ThumbJob.PruneKept { dir: s.session_dir.clone(), keep })
+    s.session_saved = text.clone()
+    s.session_offer = if session.cards.is_empty() || !s.tiles.is_empty() { .None } else { .Some(session) }
+}
+
+/// Quantos cards a oferta traz de volta; zero sem oferta.
+pub fn session_offered(s: State) -> u64 {
+    match s.session_offer {
+        .Some(session) => session.cards.len(),
+        .None => 0u64,
+    }
+}
+
+/// O texto a gravar agora, se mudou. Enquanto a oferta está na tela, a sessão
+/// guardada fica como está.
+pub fn take_session_text(mut s: State) -> Option<str> {
+    if s.tiles.is_empty() && s.session_offer is .Some(_) { return .None }
+    s.session_offer = .None
+    let text: str = mudae_crop.core.encode_session(session_of(s))
+    if text == s.session_saved { return .None }
+    s.session_saved = text.clone()
+    .Some(text)
+}
+
+/// Um evento marca a conferência; vencido o descanso, ela roda uma vez e o
+/// app volta a dormir.
+pub fn session_tick(mut s: State, now_ms: u64, had_event: bool) {
+    if s.session_path.len() == 0u64 { return }
+    if had_event && s.session_check_ms == 0u64 { s.session_check_ms = now_ms + SESSION_CHECK_MS }
+    if s.session_check_ms == 0u64 || now_ms < s.session_check_ms { return }
+    s.session_check_ms = 0u64
+    match take_session_text(mut s) {
+        .Some(text) => s.thumb_jobs.push(ThumbJob.Text { path: s.session_path.clone(), text }),
+        .None => {}
+    }
+}
+
+pub fn session_wait_ms(s: State, now_ms: u64, wait_ms: u64) -> u64 {
+    if s.session_check_ms == 0u64 { return wait_ms }
+    let left: u64 = if s.session_check_ms > now_ms { s.session_check_ms - now_ms } else { 1u64 }
+    std.num.min<u64>(left, wait_ms)
+}
+
+pub fn discard_session(mut s: State) {
+    s.session_offer = .None
+}
+
+/// Reabre os cards guardados: um lote só (um Ctrl+Z desfaz), cada um com os
+/// ajustes, o personagem e o link que tinha.
+pub fn restore_session(mut s: State) {
+    let offer: Option<mudae_crop.core.Session> = std.mem.replace(mut s.session_offer, .None)
+    let .Some(session) = offer else { return }
+    let paths: Vec<str> = []
+    for card in session.cards.view_of() { paths.push(if card.url.len() > 0u64 { card.url.clone() } else { card.path.clone() }) }
+    let gens: Vec<u64> = begin_import_paths(mut s, paths, .Append)
+    for i in 0..gens.len() {
+        let .Some(at) = find_generation(s, gens[i]) else { continue }
+        match take_at(mut s, at) {
+            .Some(tile) => {
+                let tile = tile
+                let card = session.cards[i].clone()
+                if card.name.len() > 0u64 { tile.name = card.name.clone() }
+                tile.character = card.character.clone()
+                tile.source_url = card.url.clone()
+                tile.source_path = card.path.clone()
+                if is_kept_name(file_name_of(card.path.clone())) { tile.kept_path = card.path.clone() }
+                tile.doc = card.doc.clone()
+                // Trecho, velocidade e quadros esperam o GIF ser lido.
+                tile.doc.trim = .None
+                tile.doc.speed = mudae_crop.core.Speed.one()
+                tile.doc.frame_edits = []
+                if card.link.len() > 0u64 {
+                    tile.up_block.state = .Uploaded
+                    tile.up_block.post_id = card.post_id.clone()
+                    tile.up_block.images = [mudae_crop.chest.UploadedImage { image_id: "", link: card.link.clone() }]
+                    tile.sent_row.gone = true
+                }
+                tile.restore = .Some(card)
+                put_at(mut s, at, move tile)
+            },
+            .None => {}
+        }
+    }
+    if session.active < s.tiles.len() { s.active = session.active }
+    reset_panels(mut s)
+}
+
+/// O GIF (ou vídeo) de um card reaberto acabou de ser lido: volta a taxa, os
+/// quadros editados, o trecho e a velocidade.
+priv fn restore_anim(mut tile: Tile, now_ms: u64) {
+    if tile.anim is .None { return }
+    let taken: Option<mudae_crop.core.SessionCard> = std.mem.replace(mut tile.restore, .None)
+    let .Some(card) = taken else { return }
+    if card.fps_milli > 0u32 {
+        match std.mem.replace(mut tile.anim, .None) {
+            .Some(anim) => {
+                tile.anim = .Some(if anim.is_video && anim.fps_milli != card.fps_milli { retime_video(tile, move anim, card.fps_milli, now_ms) } else { move anim })
+            },
+            .None => {}
+        }
+    }
+    let frames: u32 = match tile.anim {
+        .Some(anim) => anim.merged.len().to_u32(),
+        .None => 1u32,
+    }
+    tile.doc.frame_edits = card.doc.normalize(mudae_crop.core.SourceInfo { width: tile.src_w, height: tile.src_h, frames }).frame_edits
+    if !tile.doc.frame_edits.is_empty() { replay_frame_edits(mut tile, now_ms) }
+    match std.mem.replace(mut tile.anim, .None) {
+        .Some(anim) => {
+            let anim = anim
+            let last: u32 = if anim.merged.is_empty() { 0u32 } else { (anim.merged.len() - 1u64).to_u32() }
+            match card.doc.trim {
+                .Some(span) => {
+                    anim.trim_end = std.num.min<u32>(span.end, last)
+                    anim.trim_start = std.num.min<u32>(span.start, anim.trim_end)
+                },
+                .None => {}
+            }
+            let player = anim.player
+            player.set_speed(anim.timeline, std.num.clamp<u16>(card.doc.speed.percent, SPEED_PRESETS[0u64], SPEED_PRESETS[4u64]), now_ms)
+            anim.player = player
+            let anim = anim_rebuild(move anim)
+            let player = anim.player
+            player.seek_frame(anim.timeline, 0u32, now_ms)
+            anim.player = player
+            anim.displayed_frame = anim.trim_start
+            tile.anim = .Some(anim)
+        },
+        .None => {}
+    }
+    tile.est_dirty = true
+}
+
+/// O convite na tela vazia.
+priv fn draw_session_offer(s: State, mut v: ui.View<Msg>) {
+    let count: u64 = session_offered(s)
+    if count == 0u64 { return }
+    let label: str = s.i18n.render(mudae_crop.i18n.TextRef.new(.SessionContinue).uint("count", count))
+    v.row("session-offer", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        label_button(mut v, "session-continue", .Clock, label, .Hug, 34.0, .Soft, .SessionRestore)
+        icon_button(mut v, "session-discard", .Close, s.i18n.text(.SessionDiscard), 34.0, 34.0, .Ghost, .SessionDiscard)
+    }
+}

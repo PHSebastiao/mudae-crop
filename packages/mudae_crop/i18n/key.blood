@@ -813,6 +813,8 @@ pub enum Key {
     HistoryCopyCommand,
     HistorySearchLabel,
     HistorySearchNone,
+    SessionContinue,
+    SessionDiscard,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1625,5 +1627,7 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.HistoryCopyCommand)
     keys.push(Key.HistorySearchLabel)
     keys.push(Key.HistorySearchNone)
+    keys.push(Key.SessionContinue)
+    keys.push(Key.SessionDiscard)
     keys
 }

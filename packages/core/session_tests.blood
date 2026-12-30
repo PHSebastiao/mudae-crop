@@ -1,0 +1,43 @@
+/// Testes da sessão guardada: ida e volta de tudo e leitura leniente.
+namespace mudae_crop.core.tests
+
+priv fn full_doc() -> mudae_crop.core.Doc {
+    let doc = mudae_crop.core.Doc.default()
+    doc.ratio = .Custom { w: 7u32, h: 5u32 }
+    doc.crop = mudae_crop.core.Crop { rect: mudae_crop.core.RectF { x: 12.5, y: -3.25, w: 140.0, h: 100.125 }, mode: .Pad, quarter_turns: 3u8 }
+    doc.pad_color = mudae_crop.core.Rgb { r: 1u8, g: 171u8, b: 255u8 }
+    doc.border = mudae_crop.core.Border { color: mudae_crop.core.Rgb { r: 9u8, g: 0u8, b: 16u8 }, width: 5u32 }
+    doc.sharpness = 40u8
+    doc.upscale = mudae_crop.core.Upscale { enabled: true, denoise: 2u8, scale: 4u8 }
+    doc.trim = .Some(mudae_crop.core.Span { start: 3u32, end: 20u32 })
+    doc.speed = mudae_crop.core.Speed { percent: 200u16 }
+    doc.frame_edits = [.Remove { index: 4u32 }, .Delay { index: 7u32, delay_ms: 90u32 }]
+    doc.out = .Custom { w: 640u32, h: 480u32, locked: false }
+    doc
+}
+
+priv fn session_card(path: str, move doc: mudae_crop.core.Doc) -> mudae_crop.core.SessionCard {
+    mudae_crop.core.SessionCard { path: path.clone(), url: "", name: "a \"b\".png", character: "Rem", doc, fps_milli: 15000u32, link: "https://x/1.png", post_id: "P1" }
+}
+
+test "sessão vai e volta inteira" {
+    let card2 = mudae_crop.core.Doc.default()
+    card2.out = .Card { scale: 2u8 }
+    let from = mudae_crop.core.Session { cards: [session_card("C:\\fotos\\ação.gif", full_doc()), session_card("/b.png", card2)], active: 1u64 }
+    let back = mudae_crop.core.parse_session(mudae_crop.core.encode_session(from))
+    assert back == from
+}
+
+test "sessão quebrada ou sem origem não derruba nada" {
+    assert mudae_crop.core.parse_session("").cards.is_empty()
+    assert mudae_crop.core.parse_session("[1,2]").cards.is_empty()
+    assert mudae_crop.core.parse_session("{\"cards\":7}").cards.is_empty()
+    let some = mudae_crop.core.parse_session("{\"active\":-4,\"cards\":[3,{\"name\":\"x\"},{\"path\":\"/a.png\",\"doc\":{\"ratio\":\"zz\",\"rect\":[1,\"x\"],\"turns\":9,\"sharpness\":900,\"speed\":1e30,\"trim\":[-1,2],\"frames\":[[1],[2,3],[-4],5],\"card\":2}}]}")
+    assert some.cards.len() == 1u64 && some.active == 0u64
+    let doc = some.cards[0u64].doc.clone()
+    let want = mudae_crop.core.Doc.default()
+    want.crop.quarter_turns = 1u8
+    want.frame_edits = [.Remove { index: 1u32 }, .Delay { index: 2u32, delay_ms: 3u32 }]
+    want.out = .Card { scale: 2u8 }
+    assert doc == want
+}

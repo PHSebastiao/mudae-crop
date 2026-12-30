@@ -809,5 +809,7 @@ priv fn ru(key: Key) -> str {
         .HistoryCopyCommand => "Копировать команду $$ai",
         .HistorySearchLabel => "Поиск по персонажу или файлу",
         .HistorySearchNone => "Ничего не найдено.",
+        .SessionContinue => "Продолжить с того же места · карточек: {count}",
+        .SessionDiscard => "Удалить прошлый сеанс",
     }
 }

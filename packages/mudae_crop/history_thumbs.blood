@@ -26,6 +26,11 @@ pub enum ThumbJob {
     Load { path: str }
     /// Apaga de `dir` as miniaturas que o histórico não cita mais.
     Prune { dir: str, keep: Vec<str> }
+    /// A sessão guardada (`session.blood`): o texto, a cópia de uma imagem
+    /// colada e a limpeza das cópias sem uso.
+    Text { path: str, text: str }
+    Bytes { path: str, bytes: Vec<u8> }
+    PruneKept { dir: str, keep: Vec<str> }
 }
 
 pub struct ThumbOutcome {
@@ -130,7 +135,22 @@ priv fn load_thumb(path: str) -> ThumbOutcome needs { std.sys.Fs } {
     }
 }
 
-priv fn prune_thumbs(dir: str, keep: Vec<str>) needs { std.sys.Fs } {
+priv fn write_bytes_file(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.NotFound { .. } => false,
+    }
+}
+
+pub fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    write_bytes_file(path, std.bytes.of_str(text))
+}
+
+/// Apaga de `dir` os arquivos nossos (`ours`) que `keep` não cita.
+priv fn prune_files(dir: str, keep: Vec<str>, ours: fn(str) -> bool) needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = try {
         std.sys.Fs.list(dir)?
     } catch {
@@ -138,7 +158,7 @@ priv fn prune_thumbs(dir: str, keep: Vec<str>) needs { std.sys.Fs } {
     }
     for entry in entries.view_of() {
         let path: str = "$dir/${entry.name}"
-        if is_thumb_name(entry.name.clone()) && !keep.contains(path) {
+        if ours(entry.name) && !keep.contains(path) {
             let _ = try {
                 std.sys.Fs.remove(path)?
                 true
@@ -158,7 +178,19 @@ pub fn run_thumb_job(move job: ThumbJob) -> Option<ThumbOutcome> needs { std.sys
         },
         .Load { path } => .Some(load_thumb(path)),
         .Prune { dir, keep } => {
-            prune_thumbs(dir, keep)
+            prune_files(dir, keep, is_thumb_name)
+            .None
+        },
+        .Text { path, text } => {
+            let _ = write_text_file(path, text)
+            .None
+        },
+        .Bytes { path, bytes } => {
+            let _ = write_bytes_file(path, bytes.view_of())
+            .None
+        },
+        .PruneKept { dir, keep } => {
+            prune_files(dir, keep, is_kept_name)
             .None
         },
     }

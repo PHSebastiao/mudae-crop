@@ -809,5 +809,7 @@ priv fn zh_hans(key: Key) -> str {
         .HistoryCopyCommand => "复制 $$ai 命令",
         .HistorySearchLabel => "按角色或文件搜索",
         .HistorySearchNone => "未找到任何内容。",
+        .SessionContinue => "继续上次的编辑 · {count} 张卡片",
+        .SessionDiscard => "放弃上次的会话",
     }
 }

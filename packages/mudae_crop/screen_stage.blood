@@ -96,7 +96,7 @@ priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
     let win_h: f32 = v.height()
     // A moldura encolhe em janela baixa para o Abrir nunca sair da tela.
     let scale: f64 = if win_h > 0.0 {
-        std.num.clamp<f64>((win_h.to_f64() - 150.0) / FRAME_H.to_f64(), 0.7, 1.0)
+        std.num.clamp<f64>((win_h.to_f64() - (if session_offered(s) > 0u64 { 198.0 } else { 150.0 })) / FRAME_H.to_f64(), 0.7, 1.0)
     } else {
         1.0
     }
@@ -124,6 +124,7 @@ priv fn draw_empty(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        draw_session_offer(s, mut v)
         v.text("empty-formats", "PNG · JPG · GIF · WebP · MP4", faint_style)
         if s.show_limitations {
             v.col("limitations-row", ui.Box { w: .Fixed { pt: EMPTY_COPY_W }, h: .Hug, align: .Center }) { mut v =>
