@@ -405,6 +405,7 @@ pub fn draw_settings_panel(s: State, mut v: ui.View<Msg>) {
             segment(mut v, "settings-import-replace", s.i18n.text(.SettingsImportReplace), s.import_mode is .Replace, true, .SetImportMode(mudae_crop.core.ImportMode.Replace))
         }
         group_gap(mut v, "settings-gap-1", 2.0)
+        switch_row(mut v, "settings-face-row", "settings-face-toggle", s.i18n.text(.SettingsFaceCrop), s.core_settings.face_crop, true, inner, .FaceCropToggle)
         switch_row(mut v, "settings-motion-row", "settings-motion-toggle", s.i18n.text(.SettingsReducedMotionLabel), s.reduced_motion, true, inner, .ReducedMotionToggle)
         v.text_box("settings-motion-hint", s.i18n.text(.SettingsReducedMotionHint), .Fill, .Hug, meta_style)
         group_gap(mut v, "settings-gap-2", 2.0)

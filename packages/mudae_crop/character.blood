@@ -159,11 +159,10 @@ pub fn history_matches(s: State) -> Vec<u64> {
     out
 }
 
-/// O campo do nome, com a dica por cima enquanto está vazio.
-priv fn draw_character_field(s: State, tile: Tile, w: f32, hint: bool, mut v: ui.View<Msg>) {
+/// O campo do nome, que mostra o próprio rótulo enquanto está vazio.
+priv fn draw_character_field(s: State, tile: Tile, w: f32, mut v: ui.View<Msg>) {
     let label: str = s.i18n.text(.CharacterLabel)
     let field_style = field_box_style(mut v)
-    let hint_style = text_style(mut v, mudae_crop.theme.FONT_LABEL, mudae_crop.theme.text_faint(), .Left)
     v.stack("character-field", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
         v.field(
             "character-name",
@@ -174,12 +173,6 @@ priv fn draw_character_field(s: State, tile: Tile, w: f32, hint: bool, mut v: ui
         )
         // Enter passa ao próximo card com o campo ainda na mão.
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .CharacterNext)
-        if hint && tile.character.len() == 0u64 {
-            v.row("character-hint", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                v.text("character-hint-text", label, hint_style)
-            }
-            v.decorative()
-        }
     }
 }
 
@@ -198,7 +191,7 @@ priv fn draw_character(s: State, tile: Tile, w: f32, mut v: ui.View<Msg>) {
         if with_field {
             v.row("character-row", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0 }) { mut v =>
                 v.text("character-label", label, label_style)
-                draw_character_field(s, tile, w - label_w - 8.0, false, mut v)
+                draw_character_field(s, tile, w - label_w - 8.0, mut v)
             }
         }
         let chip_style = tone_style(mut v, .Soft, .Center, 8.0, 8.0, false)

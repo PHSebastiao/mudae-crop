@@ -1,0 +1,427 @@
+/// Detector de rosto de anime, para o recorte nascer em cima do personagem.
+///
+/// É uma cascata LBP clássica (a tabela é a `lbpcascade_animeface`, MIT, em
+/// `face_table.blood`): uma janela de 24×24 percorre a imagem reduzida em
+/// vários tamanhos, e cada etapa soma pontos de comparações de brilho; quem
+/// não alcança o mínimo da etapa sai na hora. Janelas aprovadas quase no
+/// mesmo lugar viram um grupo, e o tamanho do grupo é a confiança.
+/// Conta pura e serial: roda no trabalhador da importação.
+namespace mudae_crop.pixels
+
+/// Rosto encontrado, em pixels da origem. `votes` é quantas janelas
+/// concordaram; abaixo de `FACE_MIN_VOTES` o achado não serve.
+pub struct Face {
+    pub x: f64
+    pub y: f64
+    pub size: f64
+    pub votes: u32
+}
+
+/// Confiança mínima: nas amostras medidas, acertos ficam em geral acima
+/// disto e enganos (canecas, brasões) abaixo.
+pub const FACE_MIN_VOTES: u32 = 7u32
+
+/// Lado maior da cópia em que a busca acontece.
+priv const FACE_SEARCH_SIDE: u32 = 320u32
+priv const FACE_WINDOW: u32 = 24u32
+priv const FACE_GROUP_EPS: f64 = 0.2
+/// Cosseno e seno de 20°: cabeças inclinadas só aparecem com a cópia girada.
+priv const FACE_TILT_COS: f64 = 0.9396926207859084
+priv const FACE_TILT_SIN: f64 = 0.3420201433256687
+
+/// Imagem de um byte por pixel.
+priv struct Gray {
+    w: u32
+    h: u32
+    data: Vec<u8>
+}
+
+priv struct Hit {
+    x: f64
+    y: f64
+    size: f64
+}
+
+/// Reduz por média de blocos, sobre fundo branco, já em tons de cinza.
+priv fn shrink_gray(pixels: [u8], w: u32, h: u32) -> Gray {
+    let long = std.num.max<u32>(w, h)
+    let dw = if long <= FACE_SEARCH_SIDE { w } else { std.num.max<u32>(1u32, w * FACE_SEARCH_SIDE / long) }
+    let dh = if long <= FACE_SEARCH_SIDE { h } else { std.num.max<u32>(1u32, h * FACE_SEARCH_SIDE / long) }
+    let data: Vec<u8> = Vec.filled<u8>(dw.to_u64() * dh.to_u64(), 0u8)
+    let y: u32 = 0u32
+    while y < dh {
+        let y0 = y * h / dh
+        let y1 = std.num.max<u32>(y0 + 1u32, (y + 1u32) * h / dh)
+        let x: u32 = 0u32
+        while x < dw {
+            let x0 = x * w / dw
+            let x1 = std.num.max<u32>(x0 + 1u32, (x + 1u32) * w / dw)
+            let sum: u64 = 0u64
+            let sy = y0
+            while sy < y1 {
+                let at = (sy.to_u64() * w.to_u64() + x0.to_u64()) * 4u64
+                let sx = x0
+                while sx < x1 {
+                    let luma = pixels[at].to_u32() * 4899u32
+                        + pixels[at + 1u64].to_u32() * 9617u32
+                        + pixels[at + 2u64].to_u32() * 1868u32
+                    let a = pixels[at + 3u64].to_u32()
+                    let grey = (luma + 8192u32) >> 14u32
+                    sum += ((grey * a + 255u32 * (255u32 - a) + 127u32) / 255u32).to_u64()
+                    at += 4u64
+                    sx += 1u32
+                }
+                sy += 1u32
+            }
+            let count = ((x1 - x0) * (y1 - y0)).to_u64()
+            data[y.to_u64() * dw.to_u64() + x.to_u64()] = ((sum + count / 2u64) / count).to_u8()
+            x += 1u32
+        }
+        y += 1u32
+    }
+    Gray { w: dw, h: dh, data }
+}
+
+/// Espalha os tons pela faixa inteira; sem isto imagens lavadas não passam.
+priv fn equalize(mut img: Gray) {
+    let counts: Vec<u32> = Vec.filled<u32>(256u64, 0u32)
+    for v in img.data.view_of() { counts[v.to_u64()] += 1u32 }
+    let first: u64 = 0u64
+    while first < 255u64 && counts[first] == 0u32 { first += 1u64 }
+    let total = img.data.len().to_u32()
+    if counts[first] >= total { return }
+    let scale = 255.0 / (total - counts[first]).to_f64()
+    let table: Vec<u8> = Vec.filled<u8>(256u64, 0u8)
+    let sum: u32 = 0u32
+    let i = first + 1u64
+    while i < 256u64 {
+        sum += counts[i]
+        table[i] = std.num.min<f64>(255.0, std.f64.round(sum.to_f64() * scale)).to_u8()
+        i += 1u64
+    }
+    let p: u64 = 0u64
+    let n = img.data.len()
+    while p < n {
+        img.data[p] = table[img.data[p].to_u64()]
+        p += 1u64
+    }
+}
+
+/// Amostra bilinear; fora da imagem devolve cinza médio.
+priv fn sample(img: Gray, x: f64, y: f64) -> f64 {
+    let fx = std.f64.floor(x)
+    let fy = std.f64.floor(y)
+    if fx < 0.0 || fy < 0.0 { return 128.0 }
+    let x0 = fx.to_u32()
+    let y0 = fy.to_u32()
+    if x0 + 1u32 >= img.w || y0 + 1u32 >= img.h { return 128.0 }
+    let at = y0.to_u64() * img.w.to_u64() + x0.to_u64()
+    let below = at + img.w.to_u64()
+    let tx = x - fx
+    let ty = y - fy
+    let top = img.data[at].to_f64() * (1.0 - tx) + img.data[at + 1u64].to_f64() * tx
+    let bottom = img.data[below].to_f64() * (1.0 - tx) + img.data[below + 1u64].to_f64() * tx
+    top * (1.0 - ty) + bottom * ty
+}
+
+/// Gira 20° (`sin` positivo ou negativo) numa tela quadrada que cabe tudo.
+priv fn tilt(img: Gray, sin: f64) -> Gray {
+    let w = img.w.to_f64()
+    let h = img.h.to_f64()
+    let side = std.f64.sqrt(w * w + h * h).to_u32()
+    let data: Vec<u8> = Vec.with_capacity<u8>(side.to_u64() * side.to_u64())
+    let half = side.to_f64() / 2.0
+    let y: u32 = 0u32
+    while y < side {
+        let dy = y.to_f64() - half
+        let x: u32 = 0u32
+        while x < side {
+            let (sx, sy) = untilt(x.to_f64() - half, dy, sin)
+            data.push(std.f64.round(sample(img, sx + w / 2.0, sy + h / 2.0)).to_u8())
+            x += 1u32
+        }
+        y += 1u32
+    }
+    Gray { w: side, h: side, data }
+}
+
+/// Da tela girada de volta para a reta, ambas medidas a partir do centro.
+priv fn untilt(dx: f64, dy: f64, sin: f64) -> (f64, f64) {
+    if sin == 0.0 { return (dx, dy) }
+    (FACE_TILT_COS * dx - sin * dy, sin * dx + FACE_TILT_COS * dy)
+}
+
+/// Soma acumulada da imagem reduzida `scale` vezes, com uma linha e uma
+/// coluna de zeros antes. Devolve também o passo entre linhas.
+priv fn integral_at(img: Gray, w: u32, h: u32) -> (Vec<u32>, u64) {
+    let stride = w.to_u64() + 1u64
+    let sums: Vec<u32> = Vec.filled<u32>(stride * (h.to_u64() + 1u64), 0u32)
+    let rx = img.w.to_f64() / w.to_f64()
+    let ry = img.h.to_f64() / h.to_f64()
+    let max_x = (img.w - 1u32).to_f64()
+    let max_y = (img.h - 1u32).to_f64()
+    let same = w == img.w && h == img.h
+    // Colunas de origem e pesos (0..256) são os mesmos em toda linha.
+    let cols: Vec<u64> = []
+    let mixes: Vec<u32> = []
+    let c: u32 = 0u32
+    while c < w {
+        let sx = std.num.clamp<f64>((c.to_f64() + 0.5) * rx - 0.5, 0.0, max_x)
+        let base = std.f64.floor(sx)
+        cols.push(base.to_u64())
+        mixes.push(std.f64.round((sx - base) * 256.0).to_u32())
+        c += 1u32
+    }
+    let step_w = img.w.to_u64()
+    let y: u32 = 0u32
+    while y < h {
+        let sy = std.num.clamp<f64>((y.to_f64() + 0.5) * ry - 0.5, 0.0, max_y)
+        let row = std.f64.floor(sy)
+        let my = std.f64.round((sy - row) * 256.0).to_u32()
+        let top = row.to_u64() * step_w
+        let bottom = if row + 1.0 <= max_y { top + step_w } else { top }
+        let line: u32 = 0u32
+        let out = (y.to_u64() + 1u64) * stride + 1u64
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let v: u32 = if same {
+                img.data[top + x].to_u32()
+            } else {
+                let a = cols[x]
+                let b = if a + 1u64 < step_w { a + 1u64 } else { a }
+                let mx = mixes[x]
+                let t = img.data[top + a].to_u32() * (256u32 - mx) + img.data[top + b].to_u32() * mx
+                let u = img.data[bottom + a].to_u32() * (256u32 - mx) + img.data[bottom + b].to_u32() * mx
+                (t * (256u32 - my) + u * my + 32768u32) >> 16u32
+            }
+            line += v
+            sums[out + x] = sums[out + x - stride] + line
+            x += 1u64
+        }
+        y += 1u32
+    }
+    (sums, stride)
+}
+
+/// Passa uma janela pela cascata: devolve quantas etapas ela venceu.
+priv fn stages_passed(sums: [u32], corners: [u64], at: u64) -> u32 {
+    let stage: u64 = 0u64
+    let stump: u64 = 0u64
+    while stage < 20u64 {
+        let end = stump + FACE_STAGE_SIZES[stage].to_u64()
+        let total: i32 = 0i32
+        while stump < end {
+            // Dezesseis cantos da grade 3×3; cada célula é a soma de quatro.
+            let c = FACE_STUMP_CELLS[stump].to_u64() * 16u64
+            let p0 = sums[at + corners[c]]
+            let p1 = sums[at + corners[c + 1u64]]
+            let p2 = sums[at + corners[c + 2u64]]
+            let p3 = sums[at + corners[c + 3u64]]
+            let p4 = sums[at + corners[c + 4u64]]
+            let p5 = sums[at + corners[c + 5u64]]
+            let p6 = sums[at + corners[c + 6u64]]
+            let p7 = sums[at + corners[c + 7u64]]
+            let p8 = sums[at + corners[c + 8u64]]
+            let p9 = sums[at + corners[c + 9u64]]
+            let p10 = sums[at + corners[c + 10u64]]
+            let p11 = sums[at + corners[c + 11u64]]
+            let p12 = sums[at + corners[c + 12u64]]
+            let p13 = sums[at + corners[c + 13u64]]
+            let p14 = sums[at + corners[c + 14u64]]
+            let p15 = sums[at + corners[c + 15u64]]
+            let mid = p10 + p5 - p6 - p9
+            let code: u32 = 0u32
+            if p5 + p0 - p1 - p4 >= mid { code += 128u32 }
+            if p6 + p1 - p2 - p5 >= mid { code += 64u32 }
+            if p7 + p2 - p3 - p6 >= mid { code += 32u32 }
+            if p11 + p6 - p7 - p10 >= mid { code += 16u32 }
+            if p15 + p10 - p11 - p14 >= mid { code += 8u32 }
+            if p14 + p9 - p10 - p13 >= mid { code += 4u32 }
+            if p13 + p8 - p9 - p12 >= mid { code += 2u32 }
+            if p9 + p4 - p5 - p8 >= mid { code += 1u32 }
+            let word = FACE_STUMP_BITS[stump * 8u64 + (code >> 5u32).to_u64()]
+            let inside = (word >> (code & 31u32)) & 1u32 == 1u32
+            total += FACE_STUMP_POINTS[stump * 2u64 + (if inside { 0u64 } else { 1u64 })]
+            stump += 1u64
+        }
+        if total < FACE_STAGE_LIMITS[stage] { return stage.to_u32() }
+        stage += 1u64
+    }
+    20u32
+}
+
+/// Onde caem os dezesseis cantos de cada medida, para um passo de linha.
+priv fn corner_offsets(stride: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(642u64 * 16u64)
+    let f: u64 = 0u64
+    while f < 642u64 {
+        let cell = FACE_CELLS[f]
+        let x = (cell & 255u32).to_u64()
+        let y = ((cell >> 8u32) & 255u32).to_u64()
+        let w = ((cell >> 16u32) & 255u32).to_u64()
+        let h = (cell >> 24u32).to_u64()
+        let r: u64 = 0u64
+        while r < 4u64 {
+            let c: u64 = 0u64
+            while c < 4u64 {
+                out.push((y + r * h) * stride + x + c * w)
+                c += 1u64
+            }
+            r += 1u64
+        }
+        f += 1u64
+    }
+    out
+}
+
+/// Todas as janelas aprovadas, em todos os tamanhos.
+priv fn scan(img: Gray) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let factor: f64 = 1.0
+    loop {
+        let w = std.f64.round(img.w.to_f64() / factor).to_u32()
+        let h = std.f64.round(img.h.to_f64() / factor).to_u32()
+        if w <= FACE_WINDOW || h <= FACE_WINDOW { break }
+        let (sums, stride) = integral_at(img, w, h)
+        let corners = corner_offsets(stride)
+        let view = sums.view_of()
+        let offsets = corners.view_of()
+        let step: u32 = if factor >= 2.0 { 1u32 } else { 2u32 }
+        let y: u32 = 0u32
+        while y < h - FACE_WINDOW {
+            let x: u32 = 0u32
+            while x < w - FACE_WINDOW {
+                let passed = stages_passed(view, offsets, y.to_u64() * stride + x.to_u64())
+                if passed == 20u32 {
+                    hits.push(Hit {
+                        x: x.to_f64() * factor,
+                        y: y.to_f64() * factor,
+                        size: FACE_WINDOW.to_f64() * factor,
+                    })
+                }
+                // Reprovada já na primeira etapa: a vizinha também não é.
+                x += if passed == 0u32 { step * 2u32 } else { step }
+            }
+            y += step
+        }
+        factor *= 1.1
+    }
+    hits
+}
+
+priv fn close(a: Hit, b: Hit) -> bool {
+    let delta = FACE_GROUP_EPS * std.num.min<f64>(a.size, b.size)
+    std.f64.abs(a.x - b.x) <= delta
+        && std.f64.abs(a.y - b.y) <= delta
+        && std.f64.abs(a.x + a.size - b.x - b.size) <= delta
+        && std.f64.abs(a.y + a.size - b.y - b.size) <= delta
+}
+
+/// Junta janelas vizinhas (direta ou indiretamente) e devolve a média de
+/// cada grupo com votos suficientes, no centro do rosto.
+priv fn group_hits(hits: Vec<Hit>) -> Vec<Face> {
+    let n = hits.len()
+    let owner: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < n {
+        owner.push(i)
+        i += 1u64
+    }
+    let a: u64 = 0u64
+    while a < n {
+        let b: u64 = a + 1u64
+        while b < n {
+            if owner[a] != owner[b] && close(hits[a], hits[b]) {
+                let from = owner[b]
+                let to = owner[a]
+                let k: u64 = 0u64
+                while k < n {
+                    if owner[k] == from { owner[k] = to }
+                    k += 1u64
+                }
+            }
+            b += 1u64
+        }
+        a += 1u64
+    }
+    let out: Vec<Face> = []
+    let g: u64 = 0u64
+    while g < n {
+        let votes: u32 = 0u32
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        let size: f64 = 0.0
+        let k: u64 = 0u64
+        while k < n {
+            if owner[k] == g {
+                votes += 1u32
+                x += hits[k].x
+                y += hits[k].y
+                size += hits[k].size
+            }
+            k += 1u64
+        }
+        if votes >= FACE_MIN_VOTES {
+            let count = votes.to_f64()
+            let mean = size / count
+            out.push(Face { x: x / count + mean / 2.0, y: y / count + mean / 2.0, size: mean, votes })
+        }
+        g += 1u64
+    }
+    out
+}
+
+/// O rosto principal de uma imagem RGBA, ou nada quando não há confiança.
+/// Com vários, vence o maior; a cópia girada só é tentada se a reta falhar.
+pub fn find_face(pixels: [u8], w: u32, h: u32) -> Option<Face> {
+    if w == 0u32 || h == 0u32 { return .None }
+    if pixels.len() < w.to_u64() * h.to_u64() * 4u64 { return .None }
+    let img = shrink_gray(pixels, w, h)
+    equalize(mut img)
+    let kx = w.to_f64() / img.w.to_f64()
+    let ky = h.to_f64() / img.h.to_f64()
+    let best: Option<Face> = largest(group_hits(scan(img)))
+    if best is .None {
+        let tilts: [f64; 2] = [-FACE_TILT_SIN, FACE_TILT_SIN]
+        let t: u64 = 0u64
+        while t < 2u64 {
+            let turned = tilt(img, tilts[t])
+            let half = turned.w.to_f64() / 2.0
+            match largest(group_hits(scan(turned))) {
+                .Some(found) => {
+                    let better = match best {
+                        .Some(old) => found.votes > old.votes,
+                        .None => true,
+                    }
+                    if better {
+                        let (dx, dy) = untilt(found.x - half, found.y - half, tilts[t])
+                        best = .Some(Face {
+                            x: dx + img.w.to_f64() / 2.0,
+                            y: dy + img.h.to_f64() / 2.0,
+                            size: found.size,
+                            votes: found.votes,
+                        })
+                    }
+                },
+                .None => {},
+            }
+            t += 1u64
+        }
+    }
+    match best {
+        .Some(face) => .Some(Face { x: face.x * kx, y: face.y * ky, size: face.size * kx, votes: face.votes }),
+        .None => .None,
+    }
+}
+
+priv fn largest(faces: Vec<Face>) -> Option<Face> {
+    let best: Option<Face> = .None
+    for face in faces.view_of() {
+        let better = match best {
+            .Some(old) => face.size > old.size,
+            .None => true,
+        }
+        if better { best = .Some(Face { x: face.x, y: face.y, size: face.size, votes: face.votes }) }
+    }
+    best
+}

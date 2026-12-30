@@ -811,5 +811,6 @@ priv fn ja(key: Key) -> str {
         .HistorySearchNone => "見つかりませんでした。",
         .SessionContinue => "前回の続きから · カード {count} 枚",
         .SessionDiscard => "前回のセッションを破棄",
+        .SettingsFaceCrop => "切り抜きを顔に合わせる",
     }
 }

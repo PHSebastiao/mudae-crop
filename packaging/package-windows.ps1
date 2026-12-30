@@ -10,7 +10,7 @@
 #
 # Uso (a partir da raiz do repo, com LF):
 #   ./packaging/package-windows.ps1 -ExePath <mudae_crop.exe> `
-#     -Version 1.0.0 -OutDir <dir> -WorkDir <dir> `
+#     -Version 1.1.0 -OutDir <dir> -WorkDir <dir> `
 #     -BloodVersion <v> -BloodCommit <c> -GitSha <sha> -RunId <id>
 param(
     [Parameter(Mandatory = $true)][string]$ExePath,
@@ -163,11 +163,18 @@ Elementos do pacote e suas licenças:
 
 $(if ($Variant -eq 'full') { $ffmpegSection } else { $ffmpegAbsentSection })
 
+4) Detector de rosto de anime (tabela lbpcascade_animeface, compilada no
+   aplicativo) — Copyright (C) 2011 nagadomi@nurs.or.jp, licença MIT.
+   Texto completo em packages/pixels/face_table.blood e em
+   licenses/lbpcascade-animeface-MIT.txt.
+   Origem: https://github.com/nagadomi/lbpcascade_animeface
+
 Os SHA-256 acima são os pinos do empacotamento (packaging/auxiliaries.json)
 e os mesmos valores compilados no aplicativo (packages/os/auxiliary.blood):
 em execução, o app confere o SHA-256 dos auxiliares empacotados antes de
 rodá-los; um arquivo divergente não é executado.
 "@
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'lbpcascade-animeface-MIT.txt') -Destination $licDir
     Set-Content -LiteralPath (Join-Path $licDir 'THIRD-PARTY-NOTICES.txt') -Value $notices -Encoding utf8
 
     $readme = @"

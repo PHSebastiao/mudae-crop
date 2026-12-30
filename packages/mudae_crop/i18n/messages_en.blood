@@ -811,5 +811,6 @@ priv fn en(key: Key) -> str {
         .HistorySearchNone => "Nothing found.",
         .SessionContinue => "Continue where you left off · Tiles: {count}",
         .SessionDiscard => "Discard the previous session",
+        .SettingsFaceCrop => "Center the crop on the face",
     }
 }

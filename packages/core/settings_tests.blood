@@ -25,6 +25,7 @@ priv fn full_settings() -> mudae_crop.core.Settings {
         tour_seen: true,
         editor_tour_seen: true,
         reduced_motion: true,
+        face_crop: false,
         window: mudae_crop.core.WindowGeometry { width: 1400u32, height: 900u32, x: .Some(40), y: .Some(-20) },
     }
 }
@@ -183,6 +184,7 @@ test "window geometry defaults, sanitizes per axis and round-trips (issue #66)" 
         tour_seen: false,
         editor_tour_seen: false,
         reduced_motion: false,
+        face_crop: false,
         window: geo,
     })
     assert text.contains("\"windowWidth\":1500")

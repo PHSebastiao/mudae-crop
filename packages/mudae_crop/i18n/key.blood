@@ -815,6 +815,7 @@ pub enum Key {
     HistorySearchNone,
     SessionContinue,
     SessionDiscard,
+    SettingsFaceCrop,
 }
 
 /// Todas as chaves na ordem de referência (pt-BR). Usada pelos testes e por
@@ -1629,5 +1630,6 @@ pub fn Key.all() -> Vec<Key> {
     keys.push(Key.HistorySearchNone)
     keys.push(Key.SessionContinue)
     keys.push(Key.SessionDiscard)
+    keys.push(Key.SettingsFaceCrop)
     keys
 }

@@ -1,0 +1,48 @@
+/// Detector de rosto contra duas imagens pequenas (`testdata/face/`), com a
+/// posição conferida no OpenCV sobre a mesma cascata.
+namespace mudae_crop.pixels.tests
+
+priv fn face_in(path: str) -> Option<mudae_crop.pixels.Face> needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let decoded = image.decode(std.sys.Fs.read(path)?, image.Caps.default())?
+    mudae_crop.pixels.find_face(decoded.pixels.view_of(), decoded.w, decoded.h)
+}
+
+priv fn face_near(a: f64, b: f64, slack: f64) -> bool { std.f64.abs(a - b) <= slack }
+
+test "rosto: acha o rosto de pé onde a referência acha" {
+    provide { std.sys.SystemFs } {
+        let .Some(face) = face_in("packages/pixels/testdata/face/upright.png")? else {
+            assert false
+            return
+        }
+        assert face_near(face.x, 366.0, 8.0)
+        assert face_near(face.y, 64.0, 8.0)
+        assert face_near(face.size, 78.0, 12.0)
+        assert face.votes >= mudae_crop.pixels.FACE_MIN_VOTES
+    }
+}
+
+test "rosto: cabeça inclinada aparece com a imagem girada" {
+    provide { std.sys.SystemFs } {
+        let .Some(face) = face_in("packages/pixels/testdata/face/tilted.png")? else {
+            assert false
+            return
+        }
+        assert face_near(face.x, 122.0, 14.0)
+        assert face_near(face.y, 132.0, 14.0)
+    }
+}
+
+test "rosto: paisagem, cor chapada e entradas degeneradas não têm rosto" {
+    provide { std.sys.SystemFs } {
+        assert face_in("bench/corpus/png-16x9-landscape-1920x1080.png")? is .None
+        assert face_in("bench/corpus/png-9x14-portrait-450x700.png")? is .None
+    }
+    let flat: Vec<u8> = Vec.filled<u8>(64u64 * 64u64 * 4u64, 200u8)
+    assert mudae_crop.pixels.find_face(flat.view_of(), 64u32, 64u32) is .None
+    assert mudae_crop.pixels.find_face(flat.view_of(), 1u32, 4096u32) is .None
+    assert mudae_crop.pixels.find_face(flat.view_of(), 4096u32, 1u32) is .None
+    assert mudae_crop.pixels.find_face(flat.view_of(), 0u32, 64u32) is .None
+    // Vetor menor que as dimensões prometem: recusa em vez de estourar.
+    assert mudae_crop.pixels.find_face(flat.view_of(), 65u32, 64u32) is .None
+}

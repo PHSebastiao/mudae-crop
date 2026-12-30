@@ -199,6 +199,34 @@ pub fn clamp_rect(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> 
     clamp_rect_f64(bounds, ratio.value(), mode, rect)
 }
 
+/// Altura em que o ponto de interesse fica no recorte: um rosto pede mais
+/// espaço embaixo do que em cima.
+const FOCUS_HEIGHT: f64 = 0.42
+
+/// Desliza o recorte, sem mudar o tamanho, para o ponto da origem (sem giro)
+/// ficar no meio e um pouco acima do centro, até onde a imagem deixa. Só no
+/// modo Cobrir: nos outros a imagem inteira é o assunto.
+pub fn Doc.focus(doc: Doc, source: SourceInfo, x: f64, y: f64) -> Doc {
+    let out = doc.normalize(source)
+    if !(out.crop.mode is .Fit) || !std.f64.is_finite(x) || !std.f64.is_finite(y) { return out }
+    let w = source.width.to_f64()
+    let h = source.height.to_f64()
+    let (px, py) = match out.crop.quarter_turns {
+        1u8 => (h - y, x),
+        2u8 => (w - x, h - y),
+        3u8 => (y, w - x),
+        _ => (x, y),
+    }
+    let rect = out.crop.rect
+    out.crop.rect = clamp_rect(rotated_size(source, out.crop.quarter_turns), out.ratio, .Fit, RectF {
+        x: px - rect.w / 2.0,
+        y: py - rect.h * FOCUS_HEIGHT,
+        w: rect.w,
+        h: rect.h,
+    })
+    out
+}
+
 /// Derived zoom readout: the mode's zoom-1 width divided by the rect width.
 /// Never stored in the document.
 pub fn rect_zoom(bounds: SizeF, ratio: Ratio, mode: ScaleMode, rect: RectF) -> f64 {

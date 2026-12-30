@@ -1016,7 +1016,7 @@ priv fn draw_output_column(s: State, mut v: ui.View<Msg>) {
                                 segment(mut v, "output-format-png", s.i18n.text(.ExportFormatPng), !eff_gif, true, .SetFormatPng)
                                 segment(mut v, "output-format-gif", s.i18n.text(.ExportFormatGif), eff_gif, gif_ok, .SetFormatGif)
                             }
-                            if compact { draw_character_field(s, tile, inner_w - format_w - 8.0, true, mut v) }
+                            if compact { draw_character_field(s, tile, inner_w - format_w - 8.0, mut v) }
                         }
                         if compact { draw_character(s, tile, inner_w, mut v) }
                         draw_export_section(s, tile, inner_w, mut v)

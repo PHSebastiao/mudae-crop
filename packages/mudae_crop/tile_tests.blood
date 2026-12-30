@@ -118,6 +118,7 @@ priv fn tile_of(mut s: mudae_crop.app.State) -> mudae_crop.app.Tile {
                 character: "",
                 kept_path: "",
                 restore: .None,
+                face: .None,
 
                 opt: mudae_crop.app.TileOpt.new(),
                 sent_row: mudae_crop.app.ResultRow.new(),

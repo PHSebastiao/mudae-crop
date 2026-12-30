@@ -196,6 +196,7 @@ pub enum Msg {
     CloseTopOverlay
     SetLanguage(mudae_crop.i18n.Locale)
     ReducedMotionToggle
+    FaceCropToggle
     /// Aviso de versão nova (issue #68): checar agora, abrir a página da
     /// release no navegador e pular a versão anunciada.
     CheckUpdate
@@ -322,6 +323,8 @@ pub struct Tile {
     pub kept_path: str
     /// O card guardado, até o GIF dele ser lido de novo.
     pub restore: Option<mudae_crop.core.SessionCard>
+    /// Centro do rosto achado na importação, em pixels da origem.
+    pub face: Option<(f64, f64)>
     pub phase: TilePhase
     pub generation: u64
     /// Identidade na prancheta e no depósito do histórico: os dois nascem
@@ -457,6 +460,7 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
         character: "",
         kept_path: "",
         restore: .None,
+        face: .None,
         phase: .Importing,
         generation,
         id: generation,
@@ -554,6 +558,8 @@ priv fn fresh_tile(move name: str, generation: u64) -> Tile {
 /// janela. `generation` é o bilhete: vencido, o resultado é descartado.
 pub enum ImportOutcome {
     Progress { generation: u64, stage: u8, percent: u64 }
+    /// Rosto achado na imagem, logo antes do `Done` dela.
+    Face { generation: u64, x: f64, y: f64 }
     Done {
         generation: u64
         kind: mudae_crop.import.SourceKind
@@ -1449,6 +1455,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CloseTopOverlay => close_top_overlay(mut s),
         .SetLanguage(locale) => set_language(mut s, locale),
         .ReducedMotionToggle => toggle_reduced_motion(mut s),
+        .FaceCropToggle => {
+            s.core_settings.face_crop = !s.core_settings.face_crop
+            s.settings_save_requested = true
+        },
         .CheckUpdate => request_update_check(mut s),
         .OpenReleasePage => open_release_page(mut s),
         .SkipUpdateVersion => skip_update_version(mut s),
@@ -1615,7 +1625,7 @@ pub fn set_active_ratio(mut s: State, ratio: mudae_crop.core.Ratio) {
                 let clean_ratio = ratio.normalized()
                 tile.doc.ratio = clean_ratio
                 tile.doc.crop.rect = mudae_crop.core.base_rect(bounds, clean_ratio, tile.doc.crop.mode)
-                tile.doc = tile.doc.normalize(source)
+                tile.doc = face_doc(tile, source)
                 let after = tile.doc.clone()
                 sync_custom_texts(mut tile)
                 if tile.adjust { tile_request_adjust(mut tile) } else { tile_after_gesture(mut tile, true) }
@@ -1642,7 +1652,7 @@ pub fn set_active_scale_mode(mut s: State, mode: mudae_crop.core.ScaleMode) {
                 let bounds = mudae_crop.crop.bounds_of(tile.doc, source)
                 tile.doc.crop.mode = mode
                 tile.doc.crop.rect = mudae_crop.core.base_rect(bounds, tile.doc.ratio, mode)
-                tile.doc = tile.doc.normalize(source)
+                tile.doc = face_doc(tile, source)
                 let after = tile.doc.clone()
                 sync_custom_texts(mut tile)
                 if tile.adjust { tile_request_adjust(mut tile) } else { tile_after_gesture(mut tile, true) }
@@ -4269,12 +4279,32 @@ pub fn outcome_redraws(s: State, outcome: ImportOutcome) -> bool {
     }
 }
 
+/// O `Doc` do card com o recorte sobre o rosto, quando há um; senão, só
+/// normalizado.
+priv fn face_doc(tile: Tile, source: mudae_crop.core.SourceInfo) -> mudae_crop.core.Doc {
+    match tile.face {
+        .Some((x, y)) => tile.doc.focus(source, x, y),
+        .None => tile.doc.normalize(source),
+    }
+}
+
+/// Procura o rosto do primeiro quadro, só para card que ainda não tem
+/// recorte e com a opção ligada.
+priv fn first_face(wanted: bool, doc: mudae_crop.core.Doc, pixels: Vec<u8>, w: u32, h: u32) -> Option<(f64, f64)> {
+    if !wanted || doc.crop.rect.is_valid() { return .None }
+    match mudae_crop.pixels.find_face(pixels.view_of(), w, h) {
+        .Some(face) => .Some((face.x, face.y)),
+        .None => .None,
+    }
+}
+
 /// Aplica um resultado de tarefa ao estado. Bilhete vencido (ou de outro
 /// bloco) é descartado e devolve `false`; o chamador libera a vaga da fila
 /// nos dois casos.
 pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
     let generation: u64 = match outcome {
         .Progress { generation, .. } => generation,
+        .Face { generation, .. } => generation,
         .Done { generation, .. } => generation,
         .Failed { generation, .. } => generation,
         .AnimReady { generation, .. } => generation,
@@ -4306,6 +4336,7 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     if percent > tile.progress { tile.progress = percent }
                     tile.stage = stage
                 },
+                .Face { x, y, .. } => tile.face = .Some((x, y)),
                 .Done { kind, src_w, src_h, preview_w, preview_h, pixels, source_pixels, .. } => {
                     tile.phase = .Ready
                     tile.kind = .Some(kind)
@@ -4318,7 +4349,13 @@ pub fn apply_import_outcome(mut s: State, move outcome: ImportOutcome) -> bool {
                     // O recorte nasce normalizado da origem sobre o Doc
                     // herdado do ativo (P2): moldura/preenchimento/borda/
                     // exportação ficam, o retângulo se refaz para a origem.
-                    tile.doc = tile.doc.normalize(mudae_crop.core.SourceInfo.still(src_w, src_h))
+                    // Card reaberto já traz o recorte dele: o rosto só
+                    // conta para o que nasce agora.
+                    tile.doc = if tile.doc.crop.rect.is_valid() {
+                        tile.doc.normalize(mudae_crop.core.SourceInfo.still(src_w, src_h))
+                    } else {
+                        face_doc(tile, mudae_crop.core.SourceInfo.still(src_w, src_h))
+                    }
                     tile.large = src_w.to_u64() * src_h.to_u64() >= mudae_crop.board.LARGE_PIXELS
                     sync_custom_texts(mut tile)
                     tile.est_dirty = true
@@ -6468,6 +6505,8 @@ pub struct ImportJob {
     pub doc: mudae_crop.core.Doc
     pub tex_w: u32
     pub tex_h: u32
+    /// Procurar o rosto para o recorte inicial.
+    pub face_crop: bool
 }
 
 /// Repórter do download: enquanto a tarefa baixa, lê o `ProgressSlot` a
@@ -6828,6 +6867,7 @@ priv fn import_worker(
     let path = job.path
     let url = job.url
     let job_curl_program = job.curl_program
+    let job_face_crop = job.face_crop
     let job_app_dir = job.app_dir
     let job_temp_dir = job.temp_dir
     let bytes = job.bytes
@@ -7019,6 +7059,14 @@ priv fn import_worker(
                         }
                         let first_pixels: Vec<u8> = frames[0].pixels.clone()
                         let source_pixels = first_pixels.clone()
+                        // Card novo: o recorte nasce em cima do rosto, se houver um.
+                        let doc = match first_face(job_face_crop, doc, source_pixels, info.width, info.height) {
+                            .Some((face_x, face_y)) => {
+                                send_outcome(sink, .Face { generation, x: face_x, y: face_y }, host)
+                                doc.focus(mudae_crop.core.SourceInfo.still(info.width, info.height), face_x, face_y)
+                            },
+                            .None => doc,
+                        }
                         let decoded_first = mudae_crop.import.DecodedFirst { kind, width: info.width, height: info.height, pixels: first_pixels }
                         let preview = mudae_crop.import.render_first_preview(decoded_first, doc, tex_w, tex_h)
                         if !gen_is_current(live_gen, generation) {
@@ -7082,6 +7130,14 @@ priv fn import_worker(
     let src_h = first.height
     // A origem decodificada fica guardada no bloco (conta-gotas e gestos).
     let source_pixels = first.pixels.clone()
+    // Card novo: o recorte nasce em cima do rosto, se houver um.
+    let doc = match first_face(job_face_crop, doc, source_pixels, src_w, src_h) {
+        .Some((face_x, face_y)) => {
+            send_outcome(sink, .Face { generation, x: face_x, y: face_y }, host)
+            doc.focus(mudae_crop.core.SourceInfo.still(src_w, src_h), face_x, face_y)
+        },
+        .None => doc,
+    }
     let preview = mudae_crop.import.render_first_preview(first, doc, tex_w, tex_h)
     if !gen_is_current(live_gen, generation) {
         continue
@@ -9226,6 +9282,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                 drain_i += 1u64
                 let gen_of = match outcome {
                     .Progress { generation, .. } => generation,
+                    .Face { generation, .. } => generation,
                     .Done { generation, .. } => generation,
                     .Failed { generation, .. } => generation,
                     .AnimReady { generation, .. } => generation,
@@ -9844,6 +9901,7 @@ pub fn run_open(move open_paths: Vec<str>) -> u8 needs { ui.WindowHost, HostPost
                                             doc: tile.doc.clone(),
                                             tex_w,
                                             tex_h,
+                                            face_crop: state.core_settings.face_crop,
                                         }
                                         let queued = std.sync.Channel.send(jobs, move job)
                                         match queued {

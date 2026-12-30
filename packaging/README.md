@@ -37,7 +37,7 @@ direto (PowerShell, a partir da raiz, com arquivos em LF):
 
 ```powershell
 ./packaging/package-windows.ps1 -ExePath <mudae_crop.exe> `
-  -Version 1.0.0 -OutDir <saída> -WorkDir <trabalho> `
+  -Version 1.1.0 -OutDir <saída> -WorkDir <trabalho> `
   -BloodVersion <v> -BloodCommit <c> -GitSha <sha> -RunId <id>
 ```
 

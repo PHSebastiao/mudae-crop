@@ -181,6 +181,7 @@ stage_variant() {
   install -m 0755 "$W_ROOT/waifu2x-ncnn-vulkan" "$stage/bin/waifu2x-ncnn-vulkan"
   cp -r "$W_ROOT"/models-* "$stage/bin/" 2>/dev/null || true
   install -m 0644 "$W_ROOT/LICENSE" "$stage/licenses/waifu2x-ncnn-vulkan-MIT.txt"
+  install -m 0644 packaging/lbpcascade-animeface-MIT.txt "$stage/licenses/lbpcascade-animeface-MIT.txt"
   if [ -n "$WGPU_LICENSE_DIR" ]; then
     install -m 0644 "$WGPU_LICENSE_DIR/LICENSE.MIT" "$stage/licenses/wgpu-native-MIT.txt"
     install -m 0644 "$WGPU_LICENSE_DIR/LICENSE.APACHE" "$stage/licenses/wgpu-native-APACHE.txt"
@@ -233,6 +234,12 @@ Elementos do pacote e suas licenças:
    6aed50955d934ac36049ba8d002034841633ae02), com a troca de uma linha
    em src/conv.rs descrita em packaging/build-wgpu-economical.sh:
    primeiros blocos de memória de GPU de 8 MiB, não 128 MiB.
+
+5) Detector de rosto de anime (tabela lbpcascade_animeface, compilada no
+   aplicativo) — Copyright (C) 2011 nagadomi@nurs.or.jp, licença MIT.
+   Texto completo em packages/pixels/face_table.blood e em
+   licenses/lbpcascade-animeface-MIT.txt.
+   Origem: https://github.com/nagadomi/lbpcascade_animeface
 
 Os SHA-256 acima são os pinos do empacotamento
 (packaging/auxiliaries-linux.json) e os mesmos valores compilados no

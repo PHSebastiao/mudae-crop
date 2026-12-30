@@ -12,10 +12,11 @@
 ## O que faz
 
 - **Traz** imagens, GIFs e vídeos por arquivo, arrastar e soltar ou Ctrl+V, vários de uma vez.
-- **Enquadra** cada um na proporção do card, com zoom, rotação e moldura ajustável.
+- **Enquadra** cada um na proporção do card, com zoom, rotação e moldura ajustável; o recorte já nasce em cima do rosto do personagem quando encontra um.
 - **Ajusta** borda (com a paleta de cores tirada da própria imagem) e nitidez, e amplia com waifu2x.
 - **Edita GIFs**: trecho, velocidade, quadros e otimização para caber num tamanho.
-- **Exporta** PNG ou GIF, um card ou todos, ou **envia** ao Image Chest e copia os links prontos para o `$ai`.
+- **Exporta** PNG ou GIF, um card ou todos, ou **envia** ao Image Chest. Com o nome do personagem no card, copia o comando `$ai` pronto.
+- **Continua de onde parou**: se o app fechar no meio, a prancheta volta com os ajustes.
 
 Em português, inglês, espanhol, russo, japonês e chinês. Tudo roda no seu computador: a rede só é usada para enviar ao Image Chest, e para procurar versão nova quando você aperta o botão.
 
@@ -44,7 +45,7 @@ Baixe em [Releases](https://github.com/PHSebastiao/mudae-crop/releases/latest):
 packages/
   mudae_crop/   o app: entry único (sem args abre a janela; `render` é o CLI), telas, tema, i18n (6 idiomas)
   core/         Doc, M1/M2, geometria com gesto, histórico, nomes, settings, limites — caps: nenhuma
-  pixels/       render (Lanczos/bicúbica/LOD), nitidez, borda, paleta — caps: .Scheduler
+  pixels/       render (Lanczos/bicúbica/LOD), nitidez, borda, paleta, detector de rosto — caps: .Scheduler
   anim/ gif/ net/ chest/   GIF e quadros, rede e envio ao Image Chest
   os/           serviços do sistema; o único lugar com C (native/)
   ui/           cópia local reduzida do pkg/ui v0.0.19 que o app compila (com o upload persistente)

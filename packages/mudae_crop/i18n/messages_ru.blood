@@ -811,5 +811,6 @@ priv fn ru(key: Key) -> str {
         .HistorySearchNone => "Ничего не найдено.",
         .SessionContinue => "Продолжить с того же места · карточек: {count}",
         .SessionDiscard => "Удалить прошлый сеанс",
+        .SettingsFaceCrop => "Центрировать кадр по лицу",
     }
 }

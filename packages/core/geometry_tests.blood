@@ -721,3 +721,26 @@ test "zoom and offset readouts derive from the rect and never stored" (seed: u64
         assert rect_ok(bounds, r, mode, rect)
     }
 }
+
+test "focus: o recorte desliza até o rosto sem mudar de tamanho nem sair da imagem" {
+    // Paisagem: a janela 9:14 ocupa a altura toda e só anda de lado.
+    let wide = mudae_crop.core.SourceInfo.still(2000u32, 700u32)
+    let doc = mudae_crop.core.Doc.default().focus(wide, 1500.0, 200.0)
+    assert rect_close(doc.crop.rect, mudae_crop.core.RectF { x: 1275.0, y: 0.0, w: 450.0, h: 700.0 }, 0.001)
+    // Rosto na beirada: para na beirada.
+    let edge = mudae_crop.core.Doc.default().focus(wide, 1990.0, 200.0)
+    assert close(edge.crop.rect.x, 1550.0, 0.001)
+    // Em pé: anda na vertical, com o rosto um pouco acima do meio.
+    let tall = mudae_crop.core.SourceInfo.still(450u32, 2000u32)
+    let up = mudae_crop.core.Doc.default().focus(tall, 100.0, 1000.0)
+    assert rect_close(up.crop.rect, mudae_crop.core.RectF { x: 0.0, y: 706.0, w: 450.0, h: 700.0 }, 0.001)
+    // Com a imagem girada, o ponto gira junto.
+    let turned = mudae_crop.core.Doc.default()
+    turned.crop.quarter_turns = 1u8
+    let turned = turned.focus(tall, 100.0, 1500.0)
+    assert rect_close(turned.crop.rect, mudae_crop.core.RectF { x: 500.0 - 289.285714 / 2.0, y: 0.0, w: 289.285714, h: 450.0 }, 0.001)
+    // Fora do modo Cobrir nada se move.
+    let pad = mudae_crop.core.Doc.default()
+    pad.crop.mode = .Pad
+    assert pad.focus(wide, 1500.0, 200.0).crop.rect == pad.normalize(wide).crop.rect
+}

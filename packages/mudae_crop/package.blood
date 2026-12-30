@@ -17,7 +17,7 @@
 /// vêm travados em `package.lock`.
 Package {
     name: "mudae_crop"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "mudae_crop.main"
     windows: Windows { icon: "mudae-crop.ico", product: "Mudae Crop", description: "Mudae Crop" }
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock]

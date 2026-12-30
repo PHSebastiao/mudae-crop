@@ -811,5 +811,6 @@ priv fn es(key: Key) -> str {
         .HistorySearchNone => "No se encontró nada.",
         .SessionContinue => "Continuar donde lo dejaste · tarjetas: {count}",
         .SessionDiscard => "Descartar la sesión anterior",
+        .SettingsFaceCrop => "Centrar el recorte en la cara",
     }
 }
